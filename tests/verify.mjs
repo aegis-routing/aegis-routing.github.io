@@ -764,7 +764,7 @@ function makeStatsFixture(overrides = {}) {
 const DEFAULT_MIHOMO_FILES = {
   'mihomo/yandex-domain.txt': '+.yandex.ru\n+.xn--d1acpjx3f.xn--p1ai\n+.kinopoisk.ru\n',
   'mihomo/yandex-ip.txt': '77.88.55.242/32\n77.88.0.0/18\n2a02:6b8::/32\n',
-  'mihomo/ru-services-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.ozon.ru\n',
+  'mihomo/ru-services-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.ozon.ru\n+.www.genotek.ru\n+.lk.genotek.ru\n',
   'mihomo/ru-services-ip.txt': '194.186.207.0/24\n',
   'mihomo/vk-domain.txt': '+.vk.com\n+.mail.ru\n+.vkplay.ru\n+.aliexpress.ru\n+.cian.ru\n',
   'mihomo/vk-ip.txt': '87.240.128.0/18\n2a00:1fa0::/32\n',
@@ -1666,10 +1666,11 @@ describe('3. Behavioral DOM & Logic Suite', () => {
     try {
       await flush();
 
-      // stats.json 503 -> Повторить button in #meta and #stats -> flip to 200 -> recovers.
+      // stats.json 503 -> Повторить button in #meta (with gx-chip--tag) and #stats -> flip to 200 -> recovers.
       const metaRetry = findButtonByText(env2.$('meta'), 'Повторить');
       const statsRetry = findButtonByText(env2.$('stats'), 'Повторить');
       assert.ok(metaRetry, '#meta error UI must render a Повторить button');
+      assert.ok(metaRetry.classList.contains('gx-chip--tag'), '#meta retry button must have .gx-chip--tag to suppress ::before dot');
       assert.ok(statsRetry, '#stats error UI must render a Повторить button');
       failStats = false;
       statsRetry.click();
@@ -1945,6 +1946,15 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         }
       }
 
+      // Subdomain-only apex miss (e.g. genotek.ru when only +.www.genotek.ru / +.lk.genotek.ru exist) shows subdomain note.
+      const subRes = await runLookupQuery(env, 'genotek.ru');
+      assert.equal(subRes.hidden, false, 'Subdomain-only miss must display result');
+      assert.equal(subRes.querySelectorAll('.ae-match--hit').length, 0, 'genotek.ru apex must remain a miss (not false hit)');
+      assert.match(subRes.textContent, /Нет ни в одном списке/i);
+      assert.match(subRes.textContent, /поддомен/i, 'Subdomain-only miss must mention matching subdomains');
+      assert.ok(subRes.textContent.includes('+.www.genotek.ru'), 'Subdomain-only miss must include sample subdomain rule');
+      assert.ok(subRes.textContent.includes('Другие сервисы рунета'), 'Subdomain-only miss must name the list containing subdomains');
+
       // Invalid queries show hint (neither hit nor "not in any list").
       for (const bad of ['999.1.1.1', 'hello']) {
         const res = await runLookupQuery(env, bad);
@@ -1994,6 +2004,31 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       if (env.$('lookup-res').hidden) { await sleep(110); await flush(12); }
       assert.equal(env.$('lookup-in').value, 'vkplay.ru', 'Clicking vk@vkplay.ru chip must populate vkplay.ru');
       assert.ok(env.$('lookup-res').querySelector('.ae-match--hit'), 'Lookup for vkplay.ru must hit');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Mobile #jump bar syncs on scroll and hides when #res scrolls above viewport', async () => {
+    const env = createSandbox({ phone: true });
+    try {
+      await flush();
+      const res = env.$('res');
+      const jump = env.$('jump');
+
+      // #res below viewport -> #jump becomes visible on scroll tick.
+      res._rect.top = 1200;
+      env.window.dispatchEvent(new MockEvent('scroll'));
+      await sleep(15);
+      await flush();
+      assert.equal(jump.hidden, false, '#jump must show on phone when #res is below viewport');
+
+      // Fast scroll past #res to footer (#res above viewport) -> #jump hides.
+      res._rect.top = -200;
+      env.window.dispatchEvent(new MockEvent('scroll'));
+      await sleep(15);
+      await flush();
+      assert.equal(jump.hidden, true, '#jump must hide on phone when #res is scrolled above viewport');
     } finally {
       env.cleanup();
     }
