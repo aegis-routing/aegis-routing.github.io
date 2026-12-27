@@ -138,6 +138,7 @@ body { overflow-x: hidden; }
 .ae-res__head { display: grid; gap: 4px; }
 .ae-res__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
 .ae-res__acts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+@media (min-width: 768px) { .ae-res__acts { margin-block: -2px; } }
 .ae-res__sub { padding-left: 40px; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-2); }
 .ae-out { display: grid; gap: var(--card-gap); min-width: 0; }
 .ae-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 22px; }
