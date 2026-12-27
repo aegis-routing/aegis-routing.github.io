@@ -37,7 +37,7 @@ body { overflow-x: hidden; }
 }
 
 /* ── Page grid ───────────────────────────────────────────────────────────── */
-.ae-page { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; align-items: start; padding: 20px 16px 96px; }
+.ae-page { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; align-items: start; padding: 20px 16px calc(96px + env(safe-area-inset-bottom, 0px)); }
 .ae-head { grid-column: 1 / -1; order: 0; display: grid; min-width: 0; }
 /* .ae-cols holds the two columns. Below 1024 it and .ae-left dissolve (display: contents), so the cards
    take their order in the page grid; gap is inherited all the way down to .ae-right. */
@@ -136,6 +136,8 @@ body { overflow-x: hidden; }
 /* ── Result ──────────────────────────────────────────────────────────────── */
 .ae-res:focus { outline: none; }
 .ae-res__head { display: grid; gap: 4px; }
+.ae-res__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.ae-res__acts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .ae-res__sub { padding-left: 40px; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-2); }
 .ae-out { display: grid; gap: var(--card-gap); min-width: 0; }
 .ae-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 22px; }
@@ -147,9 +149,10 @@ body { overflow-x: hidden; }
 [data-device="phone"] .ae-btns > .ga-btn { width: 100%; }
 .ae-steps .gx-code { max-height: 340px; overflow: auto; }
 [data-device="phone"] .ae-steps .gx-code { flex-direction: column; }
+.ae-wg-fb { margin-top: 8px; min-width: 0; }
 .ae-kv { padding: 2px 14px; border-radius: var(--r-field); background: var(--tile-bg); }
 .ae-loading { font-size: var(--fs-sm); color: var(--text-2); }
-.ga-btn--copy.is-done > .gm { color: var(--success-text); }
+.ga-btn--copy.is-done > .gm, .ga-btn--tertiary.is-done > .gm, .ga-btn--ghost.is-done > .gm { color: var(--success-text); }
 
 /* Happ / INCY link tile */
 .ae-link { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: center; padding: 16px; border-radius: var(--r-tile); background: var(--tile-bg); }
@@ -188,6 +191,46 @@ body { overflow-x: hidden; }
 .ae-muted { color: var(--text-2); }
 .ae-small { font-size: var(--fs-sm); color: var(--text-2); }
 
+/* ── Domain/IP lookup & Service explorer inside «Что в списках» ──────────── */
+.ae-lookup { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--separator); min-width: 0; }
+.ae-lookup__head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
+.ae-lookup__title { font: 500 var(--fs-sm)/1.4 var(--font); color: var(--foreground); }
+.ae-lookup .gx-search-in > input::-webkit-search-cancel-button { display: none; }
+.ae-lookup__clear { width: 28px; height: 28px; flex: none; margin-right: -6px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+.ae-lookup__clear:hover { background: var(--surface-3); color: var(--foreground); }
+.ae-lookup__clear:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+[data-device="phone"] .ae-lookup__clear { width: 36px; height: 36px; margin-right: -8px; }
+.ae-lookup__res { display: grid; gap: 8px; min-width: 0; }
+.ae-match { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-field); background: var(--tile-bg); font-size: var(--fs-sm); line-height: 1.45; min-width: 0; }
+.ae-match--hit { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.ae-match__row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.ae-match__code { font-family: var(--mono); font-size: 12.5px; color: var(--foreground); overflow-wrap: anywhere; }
+.ae-match p { text-wrap: pretty; overflow-wrap: anywhere; }
+.ae-match > .ga-btn { justify-self: start; }
+
+.ae-explorer { display: grid; gap: 8px; min-width: 0; }
+.ae-sites { border-radius: var(--r-field); background: var(--tile-bg); padding: 10px 14px; min-width: 0; }
+.ae-sites > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none;
+  font: 500 var(--fs-sm)/1.4 var(--font); color: var(--foreground); min-height: 24px; }
+.ae-sites > summary::-webkit-details-marker { display: none; }
+.ae-sites > summary::after { content: ""; width: 14px; height: 14px; flex: none; background: var(--text-2);
+  -webkit-mask: url(ds/assets/icons/chevron-down.svg) center / contain no-repeat; mask: url(ds/assets/icons/chevron-down.svg) center / contain no-repeat;
+  transition: transform var(--dur) var(--ease); }
+.ae-sites[open] > summary::after { transform: rotate(180deg); }
+.ae-sites > summary:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--r-tag); }
+[data-device="phone"] .ae-sites > summary { min-height: 44px; }
+.ae-sites__body { display: grid; gap: 12px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--separator); }
+.ae-sites__grp { display: grid; gap: 6px; min-width: 0; }
+.ae-sites__h { font: 500 var(--fs-xs)/1.3 var(--font); color: var(--text-2); }
+.ae-sites__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ae-sites__chips .gx-chip { font-family: var(--mono); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.ae-sites__chips .gx-chip--tag { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.ae-sites__chips .gx-chip--warning { background: var(--warning-soft); color: var(--warning-text); box-shadow: none; }
+.ae-sites__chips .gx-chip--warning:hover { color: var(--warning-text); box-shadow: inset 0 0 0 1px var(--warning); }
+[data-device="phone"] .ae-sites__chips .gx-chip { min-height: 28px; padding: 0 10px; }
+
 /* ── «Как собираются списки» ─────────────────────────────────────────────── */
 .ae-how__cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (min-width: 768px) { .ae-how__cols { gap: 20px; } }
@@ -206,7 +249,7 @@ body { overflow-x: hidden; }
 .ae-foot__links { display: flex; flex-wrap: wrap; gap: 0 20px; }
 
 /* ── Phone bar «Правила готовы · Показать» ───────────────────────────────── */
-.ae-jump { position: fixed; left: 72px; right: 12px; bottom: 12px; z-index: 50; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px;
+.ae-jump { position: fixed; left: 72px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 50; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px;
   border-radius: var(--r-card); background: var(--surface-raised); box-shadow: var(--overlay-shadow); }
 .ae-dog-off .ae-jump { left: 12px; }
 .ae-jump__t { flex: 1; min-width: 0; display: grid; }
@@ -241,10 +284,10 @@ body { overflow-x: hidden; }
   background: var(--club-purple); border: 2px solid var(--club-lime); border-right: 0; border-radius: 10px 0 0 10px; cursor: pointer; }
 .ae-dog-tab .ae-face { display: block; width: 24px; height: 24px; border-radius: 50%; background-size: 320%; background-repeat: no-repeat; }
 /* Phone: after ✕ the tab waits bottom-left like iwtsy («язычок … вниз-влево»), above the «Правила готовы» bar. */
-[data-device="phone"] .ae-dog-tab { top: auto; right: auto; left: 0; bottom: 80px; padding: 0 3px 0 0;
+[data-device="phone"] .ae-dog-tab { top: auto; right: auto; left: 0; bottom: calc(80px + env(safe-area-inset-bottom, 0px)); padding: 0 3px 0 0;
   border-left: 0; border-right: 2px solid var(--club-lime); border-radius: 0 10px 10px 0; }
 
-.ae-dog-mini { position: fixed; left: 12px; bottom: 12px; z-index: 55; width: 48px; height: 48px; pointer-events: none; }
+.ae-dog-mini { position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 55; width: 48px; height: 48px; pointer-events: none; }
 .ae-dog-mini .ae-face { display: block; width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--club-lime); background-color: var(--club-purple);
   background-size: 260%; background-repeat: no-repeat; box-shadow: 0 6px 16px rgba(0, 0, 0, .4); animation: dogbob 3.4s ease-in-out infinite; }
 .ae-dog-mini__x { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
@@ -281,3 +324,10 @@ body { overflow-x: hidden; }
 .ae-dog-mini .ae-face[data-sticker="ch-online"] { background-position: 0.0% 15.9%; }
 .ae-dog-mini .ae-face[data-sticker="ch-tochna"] { background-position: 33.8% 30.5%; }
 .ae-dog-mini .ae-face[data-sticker="ch-na_stile"] { background-position: 28.9% 1.3%; }
+
+/* ── Print ───────────────────────────────────────────────────────────────── */
+@media print {
+  .ae-dog, .ae-dog-tab, .ae-dog-mini, .ae-jump, .ae-lookup, .ae-res__acts { display: none !important; }
+  .ae-left, .ae-right { position: static !important; }
+  .ae-steps .gx-code, .ae-full .gx-code { max-height: none; overflow: visible; }
+}

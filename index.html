@@ -3,11 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://raw.githubusercontent.com; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>Генератор маршрутизации к сервисам рунета — Aegis</title>
 <meta name="description" content="Генератор маршрутизации к сервисам рунета — Яндексу, ВК, банкам, маркетплейсам и другим: готовые правила для Xray, mihomo, Happ, INCY, Hiddify, Karing, Shadowrocket, AmneziaVPN, WireGuard, 3X-UI.">
+<link rel="canonical" href="https://aegis-routing.github.io/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:url" content="https://aegis-routing.github.io/">
+<meta property="og:title" content="Генератор маршрутизации к сервисам рунета — Aegis">
+<meta property="og:description" content="Генератор маршрутизации к сервисам рунета — Яндексу, ВК, банкам, маркетплейсам и другим: готовые правила для Xray, mihomo, Happ, INCY, Hiddify, Karing, Shadowrocket, AmneziaVPN, WireGuard, 3X-UI.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23007da4' fill-rule='evenodd' d='M9.208 12.346c-.485 1-.953 1.154-1.208 1.154s-.723-.154-1.208-1.154c-.372-.768-.647-1.858-.749-3.187a21 21 0 0 0 3.914 0c-.102 1.329-.377 2.419-.75 3.187m.788-4.699C9.358 7.714 8.69 7.75 8 7.75s-1.358-.036-1.996-.103c.037-1.696.343-3.075.788-3.993C7.277 2.654 7.745 2.5 8 2.5s.723.154 1.208 1.154c.445.918.75 2.297.788 3.993m1.478 1.306c-.085 1.516-.375 2.848-.836 3.874a5.5 5.5 0 0 0 2.843-4.364c-.621.199-1.295.364-2.007.49m1.918-2.043c-.572.204-1.21.379-1.901.514-.056-1.671-.354-3.14-.853-4.251a5.5 5.5 0 0 1 2.754 3.737m-8.883.514c.056-1.671.354-3.14.853-4.251A5.5 5.5 0 0 0 2.608 6.91c.572.204 1.21.379 1.901.514M2.52 8.463a5.5 5.5 0 0 0 2.843 4.364c-.46-1.026-.75-2.358-.836-3.874a15.5 15.5 0 0 1-2.007-.49M15 8A7 7 0 1 0 1 8a7 7 0 0 0 14 0'/%3E%3C/svg%3E">
+<link rel="preload" href="ds/fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="ds/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="ds/css/tokens.css">
 <link rel="stylesheet" href="ds/brands/goamnezia.css">
 <link rel="stylesheet" href="ds/css/components.css">
@@ -55,12 +63,12 @@
       </div>
       <div class="ae-groups" role="radiogroup" aria-labelledby="s2-h" id="apps">
         <div class="ae-group">
-          <p class="ae-sub"><i class="gm gm--phone gm--sm" aria-hidden="true"></i>На устройстве</p>
-          <div class="ae-grid ae-grid--apps" id="apps-c"></div>
+          <p class="ae-sub" id="apps-c-h"><i class="gm gm--phone gm--sm" aria-hidden="true"></i>На устройстве</p>
+          <div class="ae-grid ae-grid--apps" id="apps-c" role="group" aria-labelledby="apps-c-h"></div>
         </div>
         <div class="ae-group">
-          <p class="ae-sub"><i class="gm gm--server gm--sm" aria-hidden="true"></i>На сервере</p>
-          <div class="ae-grid ae-grid--apps" id="apps-s"></div>
+          <p class="ae-sub" id="apps-s-h"><i class="gm gm--server gm--sm" aria-hidden="true"></i>На сервере</p>
+          <div class="ae-grid ae-grid--apps" id="apps-s" role="group" aria-labelledby="apps-s-h"></div>
         </div>
       </div>
     </section>
@@ -78,6 +86,8 @@
     <section class="gx-card ae-stats" id="stats-card" aria-labelledby="st-h">
       <h2 id="st-h" class="gx-card__title">Что в списках</h2>
       <div id="stats"><p class="ae-muted">Загружаю…</p></div>
+      <div class="ae-lookup" id="lookup"></div>
+      <div class="ae-explorer" id="explorer" hidden></div>
       <p class="ae-small">Подробно по каждому сервису — в <a href="https://github.com/anten-ka/aegis/blob/main/summary.md" target="_blank" rel="noopener">сводке сборки</a>.</p>
     </section>
   </div>
@@ -85,13 +95,17 @@
   <div class="ae-right" id="right">
     <section class="gx-card ae-res" id="res" tabindex="-1" aria-labelledby="res-h">
       <div class="ae-res__head">
-        <div class="ae-h">
-          <span class="gx-step__n"><i class="gm gm--phone gm--sm" id="res-ic" aria-hidden="true"></i></span>
-          <h2 id="res-h">Правила</h2>
+        <div class="ae-res__bar">
+          <div class="ae-h">
+            <span class="gx-step__n"><i class="gm gm--phone gm--sm" id="res-ic" aria-hidden="true"></i></span>
+            <h2 id="res-h">Правила</h2>
+          </div>
+          <div class="ae-res__acts" id="res-acts"></div>
         </div>
         <p class="ae-res__sub" id="res-sub"></p>
       </div>
-      <div class="ae-out" id="out" aria-live="polite"></div>
+      <p class="ae-sr" id="sr-live" role="status" aria-live="polite"></p>
+      <div class="ae-out" id="out"></div>
     </section>
   </div>
   </div>
