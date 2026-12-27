@@ -70,10 +70,19 @@ const st = { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true,
 // Время обновления на сервере — случайное, один раз на открытие страницы: чтобы не все
 // серверы шли за файлами в одну минуту.
 const CRON = { m: Math.floor(Math.random() * 60), h: 4 + Math.floor(Math.random() * 3) };
+const LIST_KEYS = Object.keys(LISTS);
+const APP_KEYS = Object.keys(APPS);
+const SITE_RE = /^[a-z0-9@._*-]{1,80}$/;
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
+const PUBLIC_2LD = new Set(['com.ru', 'net.ru', 'org.ru', 'gov.ru', 'msk.ru', 'spb.ru', 'co.il', 'com.ua', 'com.tr', 'com.ge', 'com.am', 'co.uk', 'pp.ru', 'ac.ru', 'edu.ru']);
+const CACHE_TTL = 5 * 60 * 1000;
+const textCache = new Map();
 let stats = null;
 let statsDone = false;  // stats.json answered (or failed): only then the stats card is redrawn
+let statsLoading = false;
 let gen = 0;  // номер отрисовки: ответ от прежней не должен лечь в новую
 let resEmpty = false, resBelow = false;  // for the phone bar «Правила готовы»
+let lookupIdx = null, lookupIdxPromise = null, lookupGen = 0, lookupTimer = 0;
 
 const $ = (id) => document.getElementById(id);
 const MQ = {
@@ -84,14 +93,39 @@ const MQ = {
 };
 const isPhone = () => MQ.phone.matches;
 
-async function getText(f) {
-  const r = await fetch(RAW + f, { cache: 'no-store' });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.text();
+async function fetchWithTimeout(url, ms = 15000) {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = ctrl ? setTimeout(() => ctrl.abort(), ms) : 0;
+  try {
+    return await fetch(url, ctrl ? { cache: 'no-store', signal: ctrl.signal } : { cache: 'no-store' });
+  } finally {
+    clearTimeout(t);
+  }
+}
+function evictText(f) {
+  textCache.delete(f);
+}
+function getText(f, fresh = false) {
+  const now = Date.now();
+  if (fresh) textCache.delete(f);
+  const hit = textCache.get(f);
+  if (hit && now - hit.ts < CACHE_TTL) return hit.promise;
+  let entry;
+  const promise = fetchWithTimeout(RAW + f).then((r) => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.text();
+  }).catch((err) => {
+    if (textCache.get(f) === entry) textCache.delete(f);
+    throw err;
+  });
+  entry = { ts: now, promise };
+  textCache.set(f, entry);
+  return promise;
 }
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
     if (k === 'class') e.className = v; else e.setAttribute(k, v);
   }
   for (const k of kids.flat(Infinity)) if (k != null && k !== '' && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
@@ -99,32 +133,106 @@ function el(tag, attrs, ...kids) {
 }
 const iconCls = (name, sm) => 'gm gm--' + name + (sm ? ' gm--sm' : '');
 const icon = (name, sm) => el('i', { class: iconCls(name, sm), 'aria-hidden': 'true' });
-function copyBtn(label, getValue, cls) {
-  const sm = cls.includes('ga-btn--copy');
-  const ic = icon('copy', sm), t = el('span', {}, label);
+function retryBtn(onClick) {
+  const b = el('button', { class: 'ga-btn ga-btn--tertiary ga-btn--sm', type: 'button' }, icon('refresh', true), 'Повторить');
+  b.addEventListener('click', onClick);
+  return b;
+}
+function copyBtn(label, getValue, cls, opts = {}) {
+  const sm = cls.includes('ga-btn--copy') || cls.includes('ga-btn--sm');
+  const baseIcon = opts.icon || 'copy';
+  const ic = icon(baseIcon, sm), t = el('span', {}, label);
   const b = el('button', { class: cls, type: 'button' }, ic, t);
-  let timer = 0;
-  const show = (done, text) => { b.classList.toggle('is-done', done); ic.className = iconCls(done ? 'check' : 'copy', sm); t.textContent = text; };
+  let timer = 0, busy = false;
+  const show = (done, text) => { b.classList.toggle('is-done', done); ic.className = iconCls(done ? 'check' : baseIcon, sm); t.textContent = text; };
   b.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
     clearTimeout(timer);
-    try { await navigator.clipboard.writeText(await getValue()); show(true, 'Скопировано'); }
-    catch (e) { show(false, 'Не вышло — выделите и скопируйте'); }
-    timer = setTimeout(() => show(false, label), 2000);
+    let busyTimer = 0;
+    let got = null, fetchErr = null;
+    try {
+      const res = getValue();
+      if (res && typeof res.then === 'function') {
+        busyTimer = setTimeout(() => b.setAttribute('aria-busy', 'true'), 120);
+        const textPromise = res.then(
+          (v) => { got = String(v); return got; },
+          (err) => { fetchErr = err; throw err; }
+        );
+        textPromise.catch(() => {});
+        if (typeof ClipboardItem === 'function' && navigator.clipboard && typeof navigator.clipboard.write === 'function') {
+          const p = textPromise.then((s) => new Blob([s], { type: 'text/plain' }));
+          p.catch(() => {});
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'text/plain': p })]);
+            if (got == null && !fetchErr) await textPromise;
+            if (fetchErr) throw fetchErr;
+            show(true, 'Скопировано');
+          } catch (clipErr) {
+            if (got == null && !fetchErr) {
+              try { await textPromise; } catch (_) { /* fetchErr already recorded */ }
+            }
+            if (!fetchErr && got != null) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(got);
+                show(true, 'Скопировано');
+              } else {
+                throw clipErr;
+              }
+            } else {
+              throw fetchErr || clipErr;
+            }
+          }
+        } else {
+          await textPromise;
+          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+          await navigator.clipboard.writeText(got);
+          show(true, 'Скопировано');
+        }
+      } else {
+        got = String(res);
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+        await navigator.clipboard.writeText(got);
+        show(true, 'Скопировано');
+      }
+    } catch (e) {
+      if (fetchErr) show(false, 'Ошибка сети — повторите');
+      else if (got != null && typeof opts.onFallback === 'function') { opts.onFallback(got); show(false, 'Показано ниже — скопируйте'); }
+      else show(false, 'Не вышло — выделите и скопируйте');
+    } finally {
+      clearTimeout(busyTimer);
+      b.removeAttribute('aria-busy');
+      busy = false;
+      timer = setTimeout(() => show(false, label), 2000);
+    }
   });
   return b;
 }
 function code(text) {
   return el('div', { class: 'gx-code' }, el('code', {}, text), copyBtn('Копировать', () => text, 'ga-btn ga-btn--copy'));
 }
+function fmtBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return Math.round(bytes) + ' Б';
+  if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + ' КБ';
+  return (bytes / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' МБ';
+}
 // Скачивание: raw.githubusercontent.com — другой адрес, там атрибут download не работает, и
 // вместо файла открывался текст. Поэтому файл берём fetch и отдаём как Blob; не вышло — ссылка.
 function dl(file, label) {
   const name = file.split('/').pop();
-  const a = el('a', { class: 'ga-btn ga-btn--tertiary', href: PUB + file, download: name }, icon('download'), label || ('Скачать ' + name));
+  const sz = !label && stats && stats.files && stats.files[file] && Number.isFinite(stats.files[file].size) && stats.files[file].size >= 0
+    ? ' (' + fmtBytes(stats.files[file].size) + ')' : '';
+  const a = el('a', { class: 'ga-btn ga-btn--tertiary', href: PUB + file, download: name }, icon('download'), label || ('Скачать ' + name + sz));
+  let busy = false;
   a.addEventListener('click', async (e) => {
+    if ((e.button != null && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    if (busy) return;
+    busy = true;
+    a.setAttribute('aria-busy', 'true');
     try {
-      const r = await fetch(RAW + file, { cache: 'no-store' });
+      const r = await fetchWithTimeout(RAW + file);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const u = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/octet-stream' }));
       const t = el('a', { href: u, download: name });
@@ -132,6 +240,9 @@ function dl(file, label) {
       setTimeout(() => URL.revokeObjectURL(u), 30000);
     } catch (err) {
       window.open(PUB + file, '_blank', 'noopener');
+    } finally {
+      a.removeAttribute('aria-busy');
+      busy = false;
     }
   });
   return a;
@@ -145,11 +256,40 @@ function al(tone, ic, b, ...rest) {
     el('span', { class: 'gx-al__icon' }, icon(ic, true)),
     el('div', { class: 'gx-al__body' }, el('p', { class: 'gx-al__text' }, b ? el('b', {}, b) : null, b && rest.length ? ' ' : null, rest)));
 }
+function alBtns(tone, ic, b, btns, ...rest) {
+  return el('div', { class: 'gx-al gx-al--' + tone },
+    el('span', { class: 'gx-al__icon' }, icon(ic, true)),
+    el('div', { class: 'gx-al__body' },
+      el('p', { class: 'gx-al__text' }, b ? el('b', {}, b) : null, b && rest.length ? ' ' : null, rest),
+      btns && btns.length ? el('div', { class: 'gx-al__btns' }, btns) : null));
+}
 const note = (...t) => al('plain', 'info', '', ...t);
-const kv = (rows) => el('div', { class: 'gx-kv ae-kv' }, rows.map(([k, v]) => el('div', { class: 'gx-kv__row' },
+function kvCopyBtn(k, v) {
+  const ic = icon('copy', true);
+  const b = el('button', { type: 'button', class: 'gx-kv__copy', 'aria-label': 'Копировать ' + k, title: 'Копировать' }, ic);
+  let timer = 0;
+  const show = (done) => {
+    b.classList.toggle('is-done', done);
+    ic.className = iconCls(done ? 'check' : 'copy', true);
+    b.title = done ? 'Скопировано' : 'Копировать';
+  };
+  b.addEventListener('click', async () => {
+    clearTimeout(timer);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(String(v));
+      show(true);
+    } catch (e) {
+      show(false);
+    }
+    timer = setTimeout(() => show(false), 2000);
+  });
+  return b;
+}
+const kv = (rows) => el('div', { class: 'gx-kv ae-kv' }, rows.map(([k, v, copyable]) => el('div', { class: 'gx-kv__row' },
   el('div', { class: 'gx-kv__k' }, k),
   el('div', { class: 'gx-kv__v gx-kv__v--mono gx-kv__v--wrap' }, el('span', { class: 'gx-kv__text' }, v)),
-  el('div', { class: 'gx-kv__end' }))));
+  el('div', { class: 'gx-kv__end' }, copyable ? kvCopyBtn(k, v) : null))));
 // С какими подключениями (WireGuard, AmneziaWG) действуют правила — по документации и коду приложений,
 // проверено на устройстве только INCY (iPhone, 12.11.2026). Текст и источники для каждой карточки.
 const PROTO = {
@@ -196,15 +336,105 @@ const protoNote = (app) => {
   p[1].forEach(([t, u], i) => { if (i) refs.push(', '); refs.push(link(t, u)); });
   return note(el('b', {}, 'WireGuard и AmneziaWG.'), ' ', p[0], ' Источники: ', refs, '.');
 };
-const count = (f) => (stats && stats.files && stats.files[f]) ? stats.files[f].count : null;
-const n = (x) => (x == null ? '—' : Number(x).toLocaleString('ru-RU'));
-const sel = () => Object.keys(LISTS).filter((k) => st.lists.includes(k));
+const count = (f) => (stats && stats.files && stats.files[f] && Number.isFinite(Number(stats.files[f].count))) ? Number(stats.files[f].count) : null;
+const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : Number(x).toLocaleString('ru-RU'));
+const sel = () => LIST_KEYS.filter((k) => st.lists.includes(k));
 const combo = () => sel().join('_');
 const joinRu = (a) => (a.length < 3 ? a.join(' и ') : a.slice(0, -1).join(', ') + ' и ' + a[a.length - 1]);
 const plural = (x, one, few, many) => {
   const m10 = x % 10, m100 = x % 100;
   return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many;
 };
+
+// ── URL hash deep-linking ─────────────────────────────────────────────────────────────────
+function isDefaultState() {
+  const s = sel();
+  return s.length === 1 && s[0] === 'yandex' && st.app === 'xray' && st.act === 'direct' &&
+    st.dom && st.ip && st.xray === 'ext' && st.wg === 'compact';
+}
+function buildHash(explicit = false) {
+  if (!explicit && isDefaultState()) return '';
+  const s = sel();
+  const parts = [
+    'lists=' + (s.length ? s.join(',') : 'none'),
+    'app=' + st.app,
+  ];
+  if (explicit || APPS[st.app].acts.length > 1) parts.push('act=' + st.act);
+  if (DOMIP.includes(st.app) && (explicit || !st.dom || !st.ip)) {
+    parts.push('dom=' + (st.dom ? '1' : '0'), 'ip=' + (st.ip ? '1' : '0'));
+  }
+  if (st.app === 'xray' && (explicit || st.xray !== 'ext')) parts.push('xray=' + st.xray);
+  if (st.app === 'wg' && (explicit || st.wg !== 'compact')) parts.push('wg=' + st.wg);
+  return parts.join('&');
+}
+function readHash(fromEvent = false) {
+  const raw = (typeof location !== 'undefined' && location.hash ? location.hash : '').replace(/^#/, '');
+  if (!raw) {
+    if (!fromEvent) return false;
+    Object.assign(st, { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true, wg: 'compact', xray: 'ext' });
+    return true;
+  }
+  if (!raw.includes('=')) return false;
+  const p = new URLSearchParams(raw);
+  const next = { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true, wg: 'compact', xray: 'ext' };
+  if (p.has('lists')) {
+    const lv = p.get('lists').trim();
+    if (lv === 'none') {
+      next.lists = [];
+    } else {
+      const picked = [];
+      for (const item of lv.split(',')) {
+        if (LIST_KEYS.includes(item) && !picked.includes(item)) picked.push(item);
+      }
+      if (picked.length) next.lists = picked;
+    }
+  }
+  if (p.has('app')) {
+    const a = p.get('app');
+    if (APP_KEYS.includes(a)) next.app = a;
+  }
+  const acts = APPS[next.app].acts;
+  if (p.has('act') && acts.includes(p.get('act'))) next.act = p.get('act');
+  else if (!acts.includes(next.act)) next.act = acts[0];
+  if (p.has('dom')) {
+    const d = p.get('dom');
+    if (d === '0' || d === '1') next.dom = d === '1';
+  }
+  if (p.has('ip')) {
+    const i = p.get('ip');
+    if (i === '0' || i === '1') next.ip = i === '1';
+  }
+  if (p.has('xray')) {
+    const x = p.get('xray');
+    if (x === 'ext' || x === 'inline') next.xray = x;
+  }
+  if (p.has('wg')) {
+    const w = p.get('wg');
+    if (w === 'compact' || w === 'full') next.wg = w;
+  }
+  Object.assign(st, next);
+  return true;
+}
+function syncHash() {
+  try {
+    if (typeof history === 'undefined' || typeof history.replaceState !== 'function' || typeof location === 'undefined') return;
+    const h = buildHash(false);
+    history.replaceState(null, '', h ? '#' + h : (location.pathname || '') + (location.search || ''));
+  } catch (e) { /* history may be restricted */ }
+}
+function buildShare() {
+  const acts = $('res-acts');
+  if (!acts) return;
+  const shareUrl = () => {
+    const base = (location.origin && location.origin !== 'null')
+      ? location.origin + (location.pathname || '') + (location.search || '')
+      : (location.href ? location.href.split('#')[0] : (location.pathname || '') + (location.search || ''));
+    return base + '#' + buildHash(true);
+  };
+  const b = copyBtn('Ссылка на набор', shareUrl, 'ga-btn ga-btn--tertiary ga-btn--sm', { icon: 'link' });
+  b.id = 'share-btn';
+  acts.replaceChildren(b);
+}
 
 // ── Step tiles: built once, render() only updates their state, so focus never jumps. ──────
 function buildTiles() {
@@ -236,12 +466,13 @@ function buildTiles() {
   radioKeys($('action'), chooseAct);
 }
 function chooseApp(k) {
+  if (st.app === k) return;
   st.app = k;
   if (!APPS[k].acts.includes(st.act)) st.act = APPS[k].acts[0];
   render();
 }
 function chooseAct(k) {
-  if (!APPS[st.app].acts.includes(k)) return;
+  if (!APPS[st.app].acts.includes(k) || st.act === k) return;
   st.act = k;
   render();
 }
@@ -257,7 +488,7 @@ function radioKeys(group, choose) {
     if (e.key === 'Home') next = all.find(ok);
     else if (e.key === 'End') next = [...all].reverse().find(ok);
     else if (dir) for (let s = 1; s <= all.length; s++) { const b = all[(i + dir * s + all.length * s) % all.length]; if (ok(b)) { next = b; break; } }
-    if (!next) return;
+    if (!next || next === e.target) return;
     e.preventDefault();
     choose(next.dataset.k);
     next.focus();
@@ -277,7 +508,7 @@ function buildExtra() {
     const hint = el('span', { class: 'gx-hint', id: 'seg-' + key + '-h' });
     const btns = opts.map(([v, t]) => {
       const b = el('button', { type: 'button', 'data-v': v }, t);
-      b.addEventListener('click', () => { st[key] = v; render(); });
+      b.addEventListener('click', () => { if (st[key] === v) return; st[key] = v; render(); });
       return b;
     });
     X[key] = { btns, hint, opts };
@@ -291,7 +522,9 @@ function buildExtra() {
   $('extra').replaceChildren(X.domip, X.xrayBox, X.wgBox);
 }
 
-function render() {
+function render(opts = {}) {
+  const sync = opts.sync !== false;
+  const announce = opts.announce !== false;
   const app = APPS[st.app];
   for (const b of $('lists').querySelectorAll('[data-k]')) b.setAttribute('aria-checked', String(st.lists.includes(b.dataset.k)));
   for (const b of $('apps').querySelectorAll('[data-k]')) {
@@ -324,6 +557,9 @@ function render() {
     X[key].hint.textContent = X[key].opts.find((o) => o[0] === st[key])[2];
   }
   renderOut();
+  if (sync) syncHash();
+  if (announce && $('sr-live')) $('sr-live').textContent = $('res-h').textContent + '. ' + $('res-sub').textContent;
+  refreshLookup();
 }
 
 // One step = li.gx-step; parts go in a fixed order: text, links, kv, text2, buttons, note, code, node, note2.
@@ -363,22 +599,32 @@ function mihomoYaml(action) {
 }
 // Async parts go into a display:contents box, so they line up in the step like its other parts.
 const asyncBox = () => el('div', { class: 'ae-contents' });
-async function inlineXray(box, outbound, my) {
+async function inlineXray(box, outbound, my, fresh = false) {
+  const lists = sel(), useDom = st.dom, useIp = st.ip;
+  const domFiles = useDom ? lists.map((t) => 'mihomo/' + t + '-domain.txt') : [];
+  const ipFiles = useIp ? lists.map((t) => 'mihomo/' + t + '-ip.txt') : [];
   box.replaceChildren(el('p', { class: 'ae-loading' }, 'Собираю правило из свежих списков…'));
   try {
-    const dom = [], ip = [];
-    for (const t of sel()) {
-      if (st.dom) dom.push(...(await getText('mihomo/' + t + '-domain.txt')).split('\n').filter(Boolean).map((d) => 'domain:' + d.replace(/^\+\./, '')));
-      if (st.ip) ip.push(...(await getText('mihomo/' + t + '-ip.txt')).split('\n').filter(Boolean));
-    }
+    const [domTexts, ipTexts] = await Promise.all([
+      Promise.all(domFiles.map((f) => getText(f, fresh))),
+      Promise.all(ipFiles.map((f) => getText(f, fresh))),
+    ]);
     if (my !== gen) return;
+    const dom = domTexts.flatMap((t) => t.split(/\r?\n/).filter(Boolean).map((d) => 'domain:' + d.replace(/^\+\./, '')));
+    const ip = ipTexts.flatMap((t) => t.split(/\r?\n/).filter(Boolean));
     const r = [];
     if (dom.length) r.push(JSON.stringify({ type: 'field', domain: dom, outboundTag: outbound }));
     if (ip.length) r.push(JSON.stringify({ type: 'field', ip, outboundTag: outbound }));
     box.replaceChildren(code(r.join(',\n')),
       el('p', { class: 'ae-note' }, 'В правиле ' + n(dom.length) + ' доменов и ' + n(ip.length) + ' сетей. Оно не обновляется само — пересоберите раз в неделю-две.'));
   } catch (e) {
-    if (my === gen) box.replaceChildren(note('Не удалось скачать списки. Обновите страницу или возьмите файлы geo.'));
+    if (my !== gen) return;
+    const retry = retryBtn(() => {
+      if (my !== gen) return;
+      for (const f of [...domFiles, ...ipFiles]) evictText(f);
+      inlineXray(box, outbound, my, true);
+    });
+    box.replaceChildren(alBtns('plain', 'info', '', [retry], 'Не удалось скачать списки. Повторите попытку или возьмите файлы geo.'));
   }
 }
 
@@ -419,16 +665,23 @@ function linkBlock(box, url, appName, ecl, my) {
         : 'QR не построился — откройте ссылку или скопируйте её.')),
     el('details', { class: 'ae-full' }, el('summary', {}, 'Ссылка целиком'), el('div', { class: 'gx-code' }, el('code', {}, url))));
 }
-async function happBlock(box, file, my) {
+async function happBlock(box, file, my, fresh = false) {
   box.replaceChildren(el('p', { class: 'ae-loading' }, 'Готовлю ссылку…'));
   try {
-    const t = await getText(file);
+    const t = await getText(file, fresh);
     JSON.parse(t);
     let bin = '';
     for (const b of new TextEncoder().encode(t)) bin += String.fromCharCode(b);
     linkBlock(box, 'happ://routing/onadd/' + btoa(bin), 'Happ', 'L', my);
   } catch (e) {
-    if (my === gen) box.replaceChildren(note('Не удалось скачать профиль. Обновите страницу.'));
+    evictText(file);
+    if (my !== gen) return;
+    const retry = retryBtn(() => {
+      if (my !== gen) return;
+      evictText(file);
+      happBlock(box, file, my, true);
+    });
+    box.replaceChildren(alBtns('plain', 'info', '', [retry], 'Не удалось скачать профиль.'));
   }
 }
 // «Откуда эти шаги» (what the steps rest on, with a chip if not checked on a device) and «Документация».
@@ -498,11 +751,15 @@ function renderOut() {
     case 'xray': {
       const ob = direct ? 'direct' : 'block';
       if (st.xray === 'ext') {
+        const urlRows = [];
+        if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
+        if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
         list = steps(
           { t: 'Скачайте файлы и положите их в каталог ресурсов Xray — там он ищет файлы из ext: (документация Xray):',
             btns: [st.ip ? dl('xray/aegis-ip.dat') : null, st.dom ? dl('xray/aegis-site.dat') : null],
             note: 'v2rayN — папка bin рядом с программой. v2rayNG — экран «Файлы ресурсов» → «Добавить URL»: в «Название» — ' +
-              'точное имя файла (aegis-ip.dat, aegis-site.dat), в URL — ссылка на файл, затем «Загрузить файлы».' },
+              'точное имя файла (aegis-ip.dat, aegis-site.dat), в URL — ссылка на файл, затем «Загрузить файлы».',
+            node: el('details', { class: 'ae-full' }, el('summary', {}, 'Ссылки на файлы (для v2rayNG)'), kv(urlRows)) },
           { t: 'Добавьте правило маршрутизации ' + (direct ? 'с выходом напрямую (direct)' : 'с выходом-заглушкой (blackhole; в v2rayN и v2rayNG его тег — block)') +
             ' и поставьте его выше правила «всё в прокси»:', code: xrayRules(ob) },
           { t: 'Раз в неделю-две скачивайте файлы заново (в v2rayNG — снова «Загрузить файлы»): списки обновляются каждый день.' },
@@ -605,10 +862,14 @@ function renderOut() {
     case 'wg': {
       const f = 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
       const c = count(f);
+      const fb = el('div', { class: 'ae-wg-fb', hidden: '' });
       list = steps(
         { t: 'Откройте файл конфигурации (.conf) и найдите в разделе [Peer] строку AllowedIPs.' },
         { t: 'Замените её строкой из файла' + (c ? ' (записей: ' + n(c) + ')' : '') + ':',
-          btns: [dl(f), copyBtn('Копировать строку', () => getText(f), 'ga-btn ga-btn--primary')] },
+          btns: [dl(f), copyBtn('Копировать строку', () => getText(f), 'ga-btn ga-btn--primary', {
+            onFallback: (val) => { fb.hidden = false; fb.removeAttribute('hidden'); fb.replaceChildren(code(val)); },
+          })],
+          node: fb },
         { t: 'Сохраните и переподключитесь. Подходит и для AmneziaWG: строка та же.' },
         { t: 'Linux (wg-quick) и роутер: в строке есть и адрес вашего VPN-сервера, а wg-quick ведёт каждую её запись (кроме 0.0.0.0/0 и ::/0) ' +
           'в туннель — до сервера пакеты тоже уйдут в туннель, и соединение не поднимется. Добавьте до сервера маршрут мимо туннеля ' +
@@ -625,9 +886,9 @@ function renderOut() {
     case '3xui': {
       const u = updater('/usr/local/x-ui/bin', 'x-ui', 'в папку Xray панели');
       const rows = [];
-      if (st.dom) rows.push(['Домены', sel().map((t) => 'ext:aegis-site.dat:' + t).join(',')]);
-      if (st.ip) rows.push(['IP', sel().map((t) => 'ext:aegis-ip.dat:' + t).join(',')]);
-      rows.push(['Исходящее (Outbound Tag)', 'blocked']);
+      if (st.dom) rows.push(['Домены', sel().map((t) => 'ext:aegis-site.dat:' + t).join(','), true]);
+      if (st.ip) rows.push(['IP', sel().map((t) => 'ext:aegis-ip.dat:' + t).join(','), true]);
+      rows.push(['Исходящее (Outbound Tag)', 'blocked', true]);
       list = steps(u[0],
         { t: 'В панели откройте настройки Xray, вкладку правил маршрутизации, и добавьте правило:', kv: rows,
           t2: 'Поставьте правило выше остальных, сохраните и перезапустите Xray.', note: 'То же в шаблоне конфигурации, в routing.rules:', code: xrayRules('blocked') },
@@ -664,16 +925,27 @@ function renderStats() {
   const meta = $('meta');
   const box = $('stats');
   if (!stats) {
-    meta.replaceChildren(chip('info', 'Сведения о списках не загрузились — файлы при этом доступны.'));
-    box.replaceChildren(el('p', { class: 'ae-muted' }, 'Нет данных.'));
+    const retryChip = el('button', { type: 'button', class: 'gx-chip gx-chip--tag' }, icon('refresh', true), el('span', {}, 'Повторить'));
+    retryChip.addEventListener('click', loadStats);
+    meta.replaceChildren(chip('info', 'Сведения о списках не загрузились — файлы при этом доступны.'), retryChip);
+    box.replaceChildren(alBtns('plain', 'info', '', [retryBtn(loadStats)], 'Не удалось загрузить сведения о списках.'));
     return;
   }
-  const d = new Date(stats.generated * 1000);
-  meta.replaceChildren(chip('clock', 'Обновлено ', el('b', {}, d.toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' }))),
-    chip('refresh', 'Обновляется ', el('b', {}, 'раз в сутки')));
-  const rows = Object.values(stats.lists || {});
+  const chips = [];
+  if (Number.isFinite(stats.generated) && stats.generated > 0) {
+    const d = new Date(stats.generated * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      chips.push(chip('clock', 'Обновлено ', el('b', {}, d.toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' }))));
+      if (Date.now() / 1000 - stats.generated > 3 * 86400) {
+        chips.push(el('span', { class: 'gx-chip gx-chip--warning' }, el('span', {}, 'Сборка старше 3 дней')));
+      }
+    }
+  }
+  chips.push(chip('refresh', 'Обновляется ', el('b', {}, 'раз в сутки')));
+  meta.replaceChildren(...chips);
+  const rows = Object.values((stats.lists && typeof stats.lists === 'object') ? stats.lists : {}).filter((v) => v && typeof v === 'object');
   if (isPhone()) {
-    box.replaceChildren(el('div', { class: 'ae-rows' }, rows.map((v) => el('div', {}, el('b', {}, v.title),
+    box.replaceChildren(el('div', { class: 'ae-rows' }, rows.map((v) => el('div', {}, el('b', {}, v.title || ''),
       el('span', {}, 'IPv4 ' + n(v.v4) + ' · IPv6 ' + n(v.v6) + ' · доменов ' + n(v.domains)),
       el('span', {}, 'своих сетей целиком ' + n(v.whole) + ' · адресов точечно ' + n(v.point))))));
     return;
@@ -681,7 +953,7 @@ function renderStats() {
   const heads = ['', 'Своих сетей целиком', 'Адресов точечно', 'Строк IPv4', 'Строк IPv6', 'Доменов'];
   box.replaceChildren(el('table', { class: 'ae-tbl' },
     el('thead', {}, el('tr', {}, heads.map((h) => el('th', { scope: 'col' }, h)))),
-    el('tbody', {}, rows.map((v) => el('tr', {}, el('th', { scope: 'row' }, v.title),
+    el('tbody', {}, rows.map((v) => el('tr', {}, el('th', { scope: 'row' }, v.title || ''),
       [v.whole, v.point, v.v4, v.v6, v.domains].map((c) => el('td', {}, n(c))))))));
 }
 // Сайты «ВК», которые не порталы VK, — из stats.json (lists.vk.outside): текст не отстанет от сборки.
@@ -689,7 +961,7 @@ function renderListsNote() {
   const out = stats && stats.lists && stats.lists.vk && stats.lists.vk.outside;
   // Старый stats.json (без поля) — остаётся текст из index.html; пустой список — строки нет.
   if (!Array.isArray(out)) return;
-  const names = out.filter((x) => typeof x === 'string' && /^[a-z0-9@._*-]{1,80}$/.test(x));
+  const names = out.filter((x) => typeof x === 'string' && SITE_RE.test(x));
   if (!names.length) { $('lists-note').hidden = !out.length; return; }
   $('lists-note').hidden = false;
   $('lists-note-t').textContent = 'В списке «ВК» есть и сайты, которые не порталы VK: ' + joinRu(names) +
@@ -701,10 +973,428 @@ function refreshCounts() {
     const sl = stats && stats.lists && stats.lists[b.dataset.k];
     if (!sl) continue;
     const h = b.querySelector('.ae-pick__h');
-    h.replaceChildren(el('span', {}, n(sl.v4 + sl.v6) + ' сетей и адресов'),
-      el('span', {}, n(sl.domains) + ' ' + plural(sl.domains, 'домен', 'домена', 'доменов')));
+    const tot = sl.v4 != null && sl.v6 != null && Number.isFinite(Number(sl.v4)) && Number.isFinite(Number(sl.v6))
+      ? Number(sl.v4) + Number(sl.v6) : null;
+    const domN = sl.domains != null && Number.isFinite(Number(sl.domains)) ? Number(sl.domains) : null;
+    h.replaceChildren(el('span', {}, n(tot) + ' сетей и адресов'),
+      el('span', {}, n(domN) + ' ' + (domN == null ? 'доменов' : plural(domN, 'домен', 'домена', 'доменов'))));
     h.hidden = false;
   }
+}
+
+// ── Domain / IP lookup & Service Explorer inside #stats-card ──────────────────────────────
+const MASK32 = (1n << 32n) - 1n;
+const MASK128 = (1n << 128n) - 1n;
+function cidrMask(bits, pre) {
+  if (pre === 0) return 0n;
+  const all = bits === 32 ? MASK32 : MASK128;
+  return (all << BigInt(bits - pre)) & all;
+}
+function parseIPv4(s) {
+  if (typeof s !== 'string') return null;
+  const parts = s.split('.');
+  if (parts.length !== 4) return null;
+  let val = 0n;
+  for (const p of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(p)) return null;
+    const num = Number(p);
+    if (num > 255) return null;
+    val = (val << 8n) | BigInt(num);
+  }
+  return val;
+}
+function parseIPv6(s) {
+  if (typeof s !== 'string' || !s.includes(':') || s.includes(':::') || s.includes('%')) return null;
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (part, allowV4) => {
+    if (!part) return [];
+    const segs = part.split(':');
+    const out = [];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (allowV4 && i === segs.length - 1 && seg.includes('.')) {
+        const v4 = parseIPv4(seg);
+        if (v4 === null) return null;
+        out.push(Number((v4 >> 16n) & 0xffffn), Number(v4 & 0xffffn));
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(seg)) return null;
+        out.push(parseInt(seg, 16));
+      }
+    }
+    return out;
+  };
+  const left = parseSide(halves[0], halves.length === 1);
+  if (!left) return null;
+  let groups;
+  if (halves.length === 2) {
+    const right = parseSide(halves[1], true);
+    if (!right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...new Array(missing).fill(0), ...right];
+  } else {
+    if (left.length !== 8) return null;
+    groups = left;
+  }
+  let val = 0n;
+  for (const g of groups) val = (val << 16n) | BigInt(g);
+  return val;
+}
+function parseCidr(s) {
+  const slash = s.indexOf('/');
+  const addr = slash >= 0 ? s.slice(0, slash) : s;
+  const preStr = slash >= 0 ? s.slice(slash + 1) : null;
+  const v = addr.includes(':') ? 6 : 4;
+  const ip = v === 6 ? parseIPv6(addr) : parseIPv4(addr);
+  if (ip === null) return null;
+  const bits = v === 4 ? 32 : 128;
+  let pre = bits;
+  if (preStr !== null) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(preStr)) return null;
+    pre = Number(preStr);
+    if (pre < 0 || pre > bits) return null;
+  }
+  const mask = cidrMask(bits, pre);
+  return { v, net: ip & mask, mask, pre, raw: s };
+}
+function parseHostIp(s) {
+  const b6 = s.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
+  if (b6) {
+    if (b6[2] !== undefined && Number(b6[2]) > 65535) return null;
+    const ip = parseIPv6(b6[1]);
+    return ip === null ? null : { kind: 'ip', v: 6, net: ip, pre: 128, norm: b6[1].toLowerCase() };
+  }
+  const p4 = s.match(/^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$/);
+  if (p4) {
+    if (Number(p4[2]) > 65535) return null;
+    const ip = parseIPv4(p4[1]);
+    return ip === null ? null : { kind: 'ip', v: 4, net: ip, pre: 32, norm: p4[1] };
+  }
+  const c = parseCidr(s);
+  return c ? { kind: 'ip', v: c.v, net: c.net, pre: c.pre, norm: s.toLowerCase() } : null;
+}
+function parseQuery(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (s.length > 2048) return { kind: 'invalid' };
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+  if (!hasScheme) {
+    const directIp = parseHostIp(s);
+    if (directIp) return directIp;
+    const slash = s.indexOf('/');
+    if (slash > 0) {
+      const before = s.slice(0, slash);
+      if (parseIPv4(before) !== null || parseIPv6(before) !== null) return { kind: 'invalid' };
+    }
+  }
+  let h = s.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0];
+  if (!h || /\s/.test(h)) return { kind: 'invalid' };
+  const strippedIp = parseHostIp(h);
+  if (strippedIp) return strippedIp;
+  const pm = h.match(/^([^:]+):(\d{1,5})$/);
+  if (pm && Number(pm[2]) <= 65535) h = pm[1];
+  h = h.replace(/^(?:\*\.|\+\.)+/, '').replace(/\.$/, '').trim();
+  if (!h) return { kind: 'invalid' };
+  let host;
+  try {
+    host = new URL('https://' + h).hostname.toLowerCase();
+  } catch (e) {
+    return { kind: 'invalid' };
+  }
+  const tld = host.split('.').pop();
+  if (!HOST_RE.test(host) || /^\d+$/.test(tld) || tld.startsWith('-') || tld.endsWith('-')) return { kind: 'invalid' };
+  return { kind: 'domain', host };
+}
+function siteToQuery(site) {
+  const at = site.indexOf('@');
+  if (at < 0) return site;
+  const prefix = site.slice(0, at);
+  const tail = site.slice(at + 1);
+  if (tail.includes('.')) return tail;
+  if (prefix === 'yandex') return 'yandex.ru';
+  if (prefix === 'mailru') return 'mail.ru';
+  if (prefix === 'vk') return 'vk.com';
+  return tail;
+}
+function isVkOutsideDomain(host, ruleDomain) {
+  const out = stats && stats.lists && stats.lists.vk && stats.lists.vk.outside;
+  if (!Array.isArray(out)) return false;
+  for (const item of out) {
+    if (typeof item !== 'string' || !SITE_RE.test(item)) continue;
+    const d = siteToQuery(item).toLowerCase();
+    if (host === d || host.endsWith('.' + d) || ruleDomain === d || ruleDomain.endsWith('.' + d)) return true;
+  }
+  return false;
+}
+function ensureIndex(fresh = false) {
+  if (fresh) { lookupIdx = null; lookupIdxPromise = null; }
+  if (lookupIdx) return Promise.resolve(lookupIdx);
+  if (lookupIdxPromise) return lookupIdxPromise;
+  const p = Promise.all(LIST_KEYS.map(async (k) => {
+    const [domTxt, ipTxt] = await Promise.all([
+      getText('mihomo/' + k + '-domain.txt', fresh),
+      getText('mihomo/' + k + '-ip.txt', fresh),
+    ]);
+    const domains = [];
+    for (const line of domTxt.split(/\r?\n/)) {
+      const raw = line.trim();
+      if (!raw) continue;
+      const d = raw.replace(/^\+\./, '').toLowerCase();
+      if (d) domains.push({ d, raw: raw.startsWith('+.') ? raw : '+.' + d });
+    }
+    const v4 = [], v6 = [];
+    for (const line of ipTxt.split(/\r?\n/)) {
+      const raw = line.trim();
+      if (!raw) continue;
+      const c = parseCidr(raw);
+      if (c) (c.v === 4 ? v4 : v6).push(c);
+    }
+    return [k, { domains, v4, v6 }];
+  })).then((entries) => {
+    const idx = Object.fromEntries(entries);
+    if (lookupIdxPromise === p) lookupIdx = idx;
+    return idx;
+  }).catch((err) => {
+    if (lookupIdxPromise === p) lookupIdxPromise = null;
+    throw err;
+  });
+  lookupIdxPromise = p;
+  return p;
+}
+function renderLookupMatch(res, q, idx) {
+  const hits = [];
+  if (q.kind === 'domain') {
+    for (const k of LIST_KEYS) {
+      let best = null;
+      for (const r of idx[k].domains) {
+        if (q.host === r.d || q.host.endsWith('.' + r.d)) {
+          if (!best || r.d.length > best.d.length) best = r;
+        }
+      }
+      if (best) hits.push({ k, rule: best.raw, isPoint: false, isVkOutside: k === 'vk' && isVkOutsideDomain(q.host, best.d) });
+    }
+  } else {
+    for (const k of LIST_KEYS) {
+      let best = null;
+      const rules = q.v === 4 ? idx[k].v4 : idx[k].v6;
+      for (const r of rules) {
+        if ((q.net & r.mask) === r.net && q.pre >= r.pre) {
+          if (!best || r.pre > best.pre) best = r;
+        }
+      }
+      if (best) hits.push({ k, rule: best.raw, isPoint: (best.v === 4 && best.pre === 32) || (best.v === 6 && best.pre === 128), isVkOutside: false });
+    }
+  }
+  if (!hits.length) {
+    const subNotes = [];
+    if (q.kind === 'domain' && !PUBLIC_2LD.has(q.host)) {
+      const suf = '.' + q.host;
+      for (const k of LIST_KEYS) {
+        const subs = idx[k].domains.filter((r) => r.d.endsWith(suf));
+        if (!subs.length) continue;
+        const sample = subs.find((r) => r.d === 'www' + suf) || subs.reduce((a, b) => (b.d.length < a.d.length ? b : a));
+        subNotes.push(el('span', { class: 'gx-hint' },
+          'Сам ' + q.host + ' не включён, но в списке «' + LISTS[k] + '» есть ' + n(subs.length) + ' ' +
+          plural(subs.length, 'поддомен', 'поддомена', 'поддоменов') + ' (например, ',
+          el('code', { class: 'ae-match__code' }, sample.raw), ').'));
+      }
+    }
+    res.replaceChildren(el('div', { class: 'ae-match' },
+      el('div', { class: 'ae-match__row' }, el('b', {}, 'Нет ни в одном списке Aegis')),
+      subNotes,
+      q.kind === 'domain'
+        ? el('span', { class: 'gx-hint' }, 'Проверены списки доменов. Если сайт открывается по IP-адресу, он может попасть под правило по сетям.')
+        : null));
+    return;
+  }
+  res.replaceChildren(...hits.map((h) => {
+    const selected = st.lists.includes(h.k);
+    let actNode;
+    if (selected) {
+      actNode = el('span', { class: 'gx-hint' }, 'Уже выбран в шаге 1');
+    } else {
+      actNode = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm' }, 'Выбрать «' + LISTS[h.k] + '» в шаге 1');
+      actNode.addEventListener('click', () => {
+        if (!st.lists.includes(h.k)) {
+          st.lists = [...st.lists, h.k];
+          render();
+        }
+      });
+    }
+    return el('div', { class: 'ae-match ae-match--hit' },
+      el('div', { class: 'ae-match__row' },
+        el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, LISTS[h.k])),
+        h.isVkOutside ? el('span', { class: 'gx-chip gx-chip--warning' }, el('span', {}, 'не портал VK')) : null,
+        el('code', { class: 'ae-match__code' }, h.rule),
+        h.isPoint ? el('span', { class: 'gx-hint' }, '(точечный адрес)') : null),
+      el('div', { class: 'ae-match__row' }, actNode));
+  }));
+}
+function runLookup(fresh = false) {
+  const inp = $('lookup-in'), res = $('lookup-res');
+  if (!inp || !res) return;
+  const my = ++lookupGen;
+  const q = parseQuery(inp.value);
+  if (!q) {
+    res.hidden = true;
+    res.replaceChildren();
+    return;
+  }
+  res.hidden = false;
+  res.removeAttribute('hidden');
+  if (q.kind === 'invalid') {
+    res.replaceChildren(el('div', { class: 'ae-match' }, 'Введите домен (например, tbank.ru), IPv4 или IPv6-адрес.'));
+    return;
+  }
+  if (!fresh && lookupIdx) {
+    renderLookupMatch(res, q, lookupIdx);
+    return;
+  }
+  res.replaceChildren(el('div', { class: 'ae-match' }, el('span', { class: 'ae-loading' }, 'Загружаю списки для проверки…')));
+  ensureIndex(fresh).then((idx) => {
+    if (my !== lookupGen) return;
+    renderLookupMatch(res, q, idx);
+  }).catch(() => {
+    if (my !== lookupGen) return;
+    res.replaceChildren(el('div', { class: 'ae-match' },
+      el('div', { class: 'ae-match__row' }, 'Не удалось загрузить списки для проверки.'),
+      el('div', { class: 'ae-match__row' }, retryBtn(() => runLookup(true)))));
+  });
+}
+function refreshLookup() {
+  const inp = $('lookup-in'), res = $('lookup-res');
+  if (!inp || !res || !lookupIdx) return;
+  const q = parseQuery(inp.value);
+  if (q && q.kind !== 'invalid') {
+    res.hidden = false;
+    res.removeAttribute('hidden');
+    renderLookupMatch(res, q, lookupIdx);
+  }
+}
+function buildLookup() {
+  const box = $('lookup');
+  if (!box) return;
+  const inp = el('input', {
+    type: 'search', id: 'lookup-in',
+    placeholder: 'Например: tbank.ru, kinopoisk.ru, 77.88.55.242',
+    autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+    'aria-label': 'Проверить домен или IP-адрес по спискам Aegis',
+  });
+  const clr = el('button', { type: 'button', id: 'lookup-clear', class: 'ae-lookup__clear', hidden: '', 'aria-label': 'Очистить поиск' }, icon('xmark', true));
+  const res = el('div', { class: 'ae-lookup__res', id: 'lookup-res', 'aria-live': 'polite', hidden: '' });
+  inp.addEventListener('focus', () => { ensureIndex().catch(() => {}); });
+  inp.addEventListener('input', () => {
+    clr.hidden = !inp.value;
+    if (inp.value) clr.removeAttribute('hidden');
+    clearTimeout(lookupTimer);
+    if (!inp.value.trim()) { runLookup(); return; }
+    lookupTimer = setTimeout(() => runLookup(), 80);
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(lookupTimer); runLookup(); }
+    else if (e.key === 'Escape' && inp.value) {
+      e.preventDefault();
+      inp.value = '';
+      clr.hidden = true;
+      clearTimeout(lookupTimer);
+      runLookup();
+    }
+  });
+  clr.addEventListener('click', () => {
+    inp.value = '';
+    clr.hidden = true;
+    clearTimeout(lookupTimer);
+    runLookup();
+    inp.focus();
+  });
+  box.replaceChildren(
+    el('div', { class: 'ae-lookup__head' },
+      el('span', { class: 'ae-lookup__title' }, 'Проверить домен или IP'),
+      el('span', { class: 'gx-hint' }, 'покажет, в каком списке сайт или адрес')),
+    el('div', { class: 'gx-search-in' }, icon('search', true), inp, clr),
+    res);
+}
+function renderExplorer() {
+  const box = $('explorer');
+  if (!box) return;
+  if (!stats || !stats.lists || typeof stats.lists !== 'object') {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const vkOut = new Set(
+    Array.isArray(stats.lists.vk && stats.lists.vk.outside)
+      ? stats.lists.vk.outside.filter((x) => typeof x === 'string' && SITE_RE.test(x))
+      : []
+  );
+  const groups = [];
+  let total = 0;
+  for (const k of LIST_KEYS) {
+    const sl = stats.lists[k];
+    const rawSites = sl && Array.isArray(sl.sites) ? sl.sites : [];
+    const sites = rawSites.filter((x) => typeof x === 'string' && SITE_RE.test(x));
+    if (!sites.length) continue;
+    total += sites.length;
+    const chips = sites.map((site) => {
+      const isOutside = k === 'vk' && vkOut.has(site);
+      const b = el('button', {
+        type: 'button',
+        class: 'gx-chip gx-chip--tag gx-chip--tiny' + (isOutside ? ' gx-chip--warning' : ''),
+        title: isOutside ? 'Не портал VK' : null,
+      }, site);
+      b.addEventListener('click', () => {
+        const inp = $('lookup-in');
+        if (!inp) return;
+        inp.value = siteToQuery(site);
+        const clr = $('lookup-clear');
+        if (clr) { clr.hidden = !inp.value; if (inp.value) clr.removeAttribute('hidden'); }
+        clearTimeout(lookupTimer);
+        runLookup();
+        if (typeof inp.scrollIntoView === 'function') {
+          inp.scrollIntoView({ block: 'nearest', behavior: MQ.calm.matches ? 'auto' : 'smooth' });
+        }
+      });
+      return b;
+    });
+    groups.push(el('div', { class: 'ae-sites__grp' },
+      el('span', { class: 'ae-sites__h' }, LISTS[k]),
+      el('div', { class: 'ae-sites__chips' }, chips)));
+  }
+  if (!total) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.removeAttribute('hidden');
+  box.replaceChildren(el('details', { class: 'ae-sites' },
+    el('summary', {}, 'Все сервисы в списках (' + total + ')'),
+    el('div', { class: 'ae-sites__body' }, groups)));
+}
+function loadStats() {
+  if (statsLoading) return;
+  statsLoading = true;
+  if (statsDone && !stats) {
+    $('meta').replaceChildren(chip('clock', 'Загружаю сведения о списках…'));
+    $('stats').replaceChildren(el('p', { class: 'ae-muted' }, 'Загружаю…'));
+  }
+  fetchWithTimeout(RAW + 'stats.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      stats = j && j.format === 1 ? j : null;
+      statsDone = true;
+      renderStats();
+      renderExplorer();
+      if (stats) { renderOut(); refreshCounts(); renderListsNote(); refreshLookup(); }
+    })
+    .catch(() => {
+      stats = null;
+      statsDone = true;
+      renderStats();
+      renderExplorer();
+    })
+    .finally(() => { statsLoading = false; });
 }
 
 // ── Layout by width: data-device for go DS, the stats card under the result at 1024–1199. ──
@@ -786,6 +1476,10 @@ function dogTick() {
     dog.raf = 0;
     if (dog.peek && Math.abs(window.scrollY - dog.peekY) > 200) dog.peek = false;
     dogMode();
+    if (isPhone()) {
+      resBelow = $('res').getBoundingClientRect().top > window.innerHeight - 60;
+      updateJump();
+    }
   });
 }
 function initDog() {
@@ -823,14 +1517,15 @@ function initDog() {
 
 MQ.phone.addEventListener('change', () => { layout(); if (statsDone) renderStats(); dogMode(); updateJump(); });
 MQ.laptop.addEventListener('change', layout);
+window.addEventListener('hashchange', () => { if (readHash(true)) render({ sync: false, announce: true }); });
+readHash(false);
 buildTiles();
 buildExtra();
+buildShare();
+buildLookup();
 layout();
-render();
+render({ sync: false, announce: false });
 initJump();
 initStick();
 initDog();
-fetch(RAW + 'stats.json', { cache: 'no-store' })
-  .then((r) => (r.ok ? r.json() : null))
-  .then((j) => { stats = j && j.format === 1 ? j : null; statsDone = true; renderStats(); renderOut(); refreshCounts(); renderListsNote(); })
-  .catch(() => { stats = null; statsDone = true; renderStats(); });
+loadStats();
