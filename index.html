@@ -39,6 +39,7 @@
         <span id="meta" class="ae-contents"><span class="gx-chip gx-chip--tag"><i class="gm gm--clock gm--sm" aria-hidden="true"></i><span>Загружаю сведения о списках…</span></span></span>
         <a class="ga-btn ga-btn--link" href="https://github.com/anten-ka/aegis" target="_blank" rel="noopener">github.com/anten-ka/aegis<i class="gm gm--external gm--sm" aria-hidden="true"></i></a>
       </div>
+      <div class="ae-presets" id="presets" role="group" aria-label="Готовые пресеты"></div>
     </div>
   </header>
 
@@ -104,6 +105,7 @@
         </div>
         <p class="ae-res__sub" id="res-sub"></p>
       </div>
+      <div class="ae-preset-in" id="preset-in" hidden></div>
       <p class="ae-sr" id="sr-live" role="status" aria-live="polite"></p>
       <div class="ae-out" id="out"></div>
     </section>
@@ -168,6 +170,26 @@
 <div class="ae-dog-mini" id="dog-mini" hidden>
   <a class="ae-face" id="dog-mini-pic" target="_blank" rel="noopener"></a>
   <button type="button" class="ae-dog-mini__x" id="dog-mini-x" aria-label="Спрятать клубного пса" title="Спрятать">✕</button>
+</div>
+
+<div class="gx-sheet-back ae-share-back" id="share-back" hidden>
+  <div class="gx-sheet ae-share-sheet" id="share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-h" tabindex="-1">
+    <span class="gx-sheet__grab" aria-hidden="true"></span>
+    <div class="gx-sheet__head">
+      <h2 class="gx-sheet__t" id="share-h">Поделиться пресетом</h2>
+      <button type="button" class="ga-btn ga-btn--ghost ga-btn--icon ga-btn--sm" id="share-close" aria-label="Закрыть" title="Закрыть"><i class="gm gm--xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="ae-share__meta">
+      <span class="ae-share__desc" id="share-desc"></span>
+      <span class="gx-chip gx-chip--accent gx-chip--mono" id="share-code"></span>
+    </div>
+    <div class="gx-share ae-share">
+      <div class="gx-qr" id="share-qr"></div>
+      <p class="gx-hint ae-share__cap">Отсканируйте камерой — откроется эта страница сразу с выбранным пресетом и готовыми правилами.</p>
+      <div class="gx-code"><code id="share-url"></code></div>
+      <div class="gx-share__btns" id="share-btns"></div>
+    </div>
+  </div>
 </div>
 
 <script src="vendor/qrcode-generator/qrcode.js"></script>

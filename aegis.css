@@ -84,6 +84,11 @@ body { overflow-x: hidden; }
 .ae-meta .gx-chip { height: auto; min-height: 28px; padding: 4px 10px 4px 8px; white-space: normal; line-height: 1.35; }
 .ae-meta .gx-chip b { font-weight: 600; color: var(--foreground); }
 .ae-meta .ga-btn--link { min-height: 28px; }
+.ae-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.ae-presets__l { font: 500 var(--fs-xs)/1.4 var(--font); color: var(--text-2); margin-right: 2px; }
+.ae-presets .gx-chip { height: auto; min-height: 28px; padding: 4px 10px; line-height: 1.3; }
+.ae-presets .gx-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent); }
+[data-device="phone"] .ae-presets .gx-chip { min-height: 34px; padding: 6px 12px; }
 @media (min-width: 768px) { .ae-head h1 { font-size: 32px; } }
 @media (min-width: 1200px) { .ae-head h1 { font-size: 34px; } }
 
@@ -140,6 +145,9 @@ body { overflow-x: hidden; }
 .ae-res__acts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 @media (min-width: 768px) { .ae-res__acts { margin-block: -2px; } }
 .ae-res__sub { padding-left: 40px; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-2); }
+.ae-preset-in { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; border-radius: var(--r-field); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); font-size: var(--fs-sm); line-height: 1.4; min-width: 0; }
+.ae-preset-in > .gm { color: var(--accent-text); }
+.ae-preset-in__t { flex: 1 1 160px; min-width: 0; }
 .ae-out { display: grid; gap: var(--card-gap); min-width: 0; }
 .ae-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 22px; }
 .ae-steps .gx-step__b { padding-top: 3px; }
@@ -326,9 +334,18 @@ body { overflow-x: hidden; }
 .ae-dog-mini .ae-face[data-sticker="ch-tochna"] { background-position: 33.8% 30.5%; }
 .ae-dog-mini .ae-face[data-sticker="ch-na_stile"] { background-position: 28.9% 1.3%; }
 
+/* ── Share QR modal / bottom sheet ───────────────────────────────────────── */
+.ae-share-back { z-index: 65; }
+.ae-share__meta { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--r-field); background: var(--surface-2); min-width: 0; }
+.ae-share__desc { font-size: var(--fs-sm); line-height: 1.4; color: var(--foreground); min-width: 0; flex: 1 1 180px; text-wrap: pretty; }
+.ae-share .gx-qr { width: 208px; border-radius: var(--r-field); overflow: hidden; }
+.ae-share .gx-qr > svg { display: block; width: 100%; height: 100%; }
+.ae-share__cap { text-align: center; max-width: 34ch; }
+.ae-share > .gx-code > code { text-align: center; }
+
 /* ── Print ───────────────────────────────────────────────────────────────── */
 @media print {
-  .ae-dog, .ae-dog-tab, .ae-dog-mini, .ae-jump, .ae-lookup, .ae-res__acts { display: none !important; }
+  .ae-dog, .ae-dog-tab, .ae-dog-mini, .ae-jump, .ae-lookup, .ae-res__acts, .ae-presets, .ae-preset-in, .ae-share-back { display: none !important; }
   .ae-left, .ae-right { position: static !important; }
   .ae-steps .gx-code, .ae-full .gx-code { max-height: none; overflow: visible; }
 }
