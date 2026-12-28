@@ -62,6 +62,20 @@ const APPS = {
 };
 // Apps whose rules can match by domains and/or by networks (the two checkboxes in step 3).
 const DOMIP = ['xray', 'mihomo', '3xui', 'xray-s'];
+const APP_SHORT = {
+  xray: 'x', mihomo: 'm', happ: 'h', incy: 'i', hiddify: 'd', karing: 'k',
+  shadowrocket: 'r', amnezia: 'a', wg: 'w', '3xui': '3', 'xray-s': 's', goinst: 'g',
+};
+const SHORT_APP = Object.fromEntries(Object.entries(APP_SHORT).map(([k, v]) => [v, k]));
+const QUICK_PRESETS = [
+  { code: '7h', label: 'Happ · весь рунет' },
+  { code: '7i', label: 'INCY · весь рунет' },
+  { code: '7x', label: 'Xray · весь рунет' },
+  { code: '7m', label: 'mihomo · весь рунет' },
+  { code: '7w', label: 'WireGuard · весь рунет' },
+  { code: '43', label: '3X-UI · закрыть ВК' },
+];
+const LEGACY_KEYS = ['lists', 'app', 'act', 'dom', 'ip', 'xray', 'wg'];
 // Club dog: the cat stickers (ch-*) link to the hosting partner, the dog-only sticker (fi-top) to the club.
 const CLUB = 'https://boosty.to/anten-ka/purchase/3134076?ssource=DIRECT&share=subscription_link';
 const HOST = 'https://my.adminvps.ru/aff.php?aff=27997';
@@ -82,6 +96,7 @@ let statsDone = false;  // stats.json answered (or failed): only then the stats 
 let statsLoading = false;
 let gen = 0;  // номер отрисовки: ответ от прежней не должен лечь в новую
 let resEmpty = false, resBelow = false;  // for the phone bar «Правила готовы»
+let incomingCode = null, loadedFromSearch = false;
 let lookupIdx = null, lookupIdxPromise = null, lookupGen = 0, lookupTimer = 0;
 
 const $ = (id) => document.getElementById(id);
@@ -346,36 +361,60 @@ const plural = (x, one, few, many) => {
   return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many;
 };
 
-// ── URL hash deep-linking ─────────────────────────────────────────────────────────────────
-function isDefaultState() {
-  const s = sel();
-  return s.length === 1 && s[0] === 'yandex' && st.app === 'xray' && st.act === 'direct' &&
-    st.dom && st.ip && st.xray === 'ext' && st.wg === 'compact';
-}
-function buildHash(explicit = false) {
-  if (!explicit && isDefaultState()) return '';
-  const s = sel();
-  const parts = [
-    'lists=' + (s.length ? s.join(',') : 'none'),
-    'app=' + st.app,
-  ];
-  if (explicit || APPS[st.app].acts.length > 1) parts.push('act=' + st.act);
-  if (DOMIP.includes(st.app) && (explicit || !st.dom || !st.ip)) {
-    parts.push('dom=' + (st.dom ? '1' : '0'), 'ip=' + (st.ip ? '1' : '0'));
+// ── Ultra-short bijective preset keys (#<L><A>[<M>]), legacy hash fallback & Share QR ─────
+function encodePreset(state = st) {
+  let mask = 0;
+  LIST_KEYS.forEach((k, idx) => {
+    if (state.lists.includes(k)) mask |= (1 << idx);
+  });
+  let mods = '';
+  if (APPS[state.app].acts.length > 1 && state.act === 'block') mods += 'b';
+  if (DOMIP.includes(state.app)) {
+    if (state.dom && !state.ip) mods += 'd';
+    else if (!state.dom && state.ip) mods += 'n';
+    else if (!state.dom && !state.ip) mods += '0';
   }
-  if (st.app === 'xray' && (explicit || st.xray !== 'ext')) parts.push('xray=' + st.xray);
-  if (st.app === 'wg' && (explicit || st.wg !== 'compact')) parts.push('wg=' + st.wg);
-  return parts.join('&');
+  if (state.app === 'xray' && state.xray === 'inline') mods += 'i';
+  else if (state.app === 'wg' && state.wg === 'full') mods += 'f';
+  return String(mask) + APP_SHORT[state.app] + mods;
 }
-function readHash(fromEvent = false) {
-  const raw = (typeof location !== 'undefined' && location.hash ? location.hash : '').replace(/^#/, '');
-  if (!raw) {
-    if (!fromEvent) return false;
-    Object.assign(st, { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true, wg: 'compact', xray: 'ext' });
-    return true;
+function decodeShortPreset(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = raw.toLowerCase().match(/^([0-7])([xmhidkraw3sg])([bdn0if]{0,3})$/);
+  if (!m) return null;
+  const mask = Number(m[1]);
+  const app = SHORT_APP[m[2]];
+  const mods = m[3];
+  if (!app) return null;
+  if (new Set(mods).size !== mods.length) return null;
+  let domIpCount = 0;
+  let modeCount = 0;
+  for (const ch of mods) {
+    if (ch === 'd' || ch === 'n' || ch === '0') domIpCount++;
+    else if (ch === 'i' || ch === 'f') modeCount++;
   }
-  if (!raw.includes('=')) return false;
-  const p = new URLSearchParams(raw);
+  if (domIpCount > 1 || modeCount > 1) return null;
+  const lists = LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
+  const act = (mods.includes('b') && APPS[app].acts.includes('block')) ? 'block' : APPS[app].acts[0];
+  const isDomIp = DOMIP.includes(app);
+  const dom = isDomIp ? (mods.includes('d') ? true : (mods.includes('n') || mods.includes('0') ? false : true)) : true;
+  const ip = isDomIp ? (mods.includes('n') ? true : (mods.includes('d') || mods.includes('0') ? false : true)) : true;
+  const xray = (app === 'xray' && mods.includes('i')) ? 'inline' : 'ext';
+  const wg = (app === 'wg' && mods.includes('f')) ? 'full' : 'compact';
+  return { lists, app, act, dom, ip, wg, xray };
+}
+function parsePresetToken(raw) {
+  const s = String(raw || '').trim().replace(/^[#?]/, '').trim();
+  if (!s) return null;
+  const short = decodeShortPreset(s);
+  if (short) return short;
+  if (!s.includes('=')) return null;
+  const p = new URLSearchParams(s);
+  if (p.has('p')) {
+    const fromP = decodeShortPreset((p.get('p') || '').trim());
+    if (fromP) return fromP;
+  }
+  if (!LEGACY_KEYS.some((k) => p.has(k))) return null;
   const next = { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true, wg: 'compact', xray: 'ext' };
   if (p.has('lists')) {
     const lv = p.get('lists').trim();
@@ -412,28 +451,261 @@ function readHash(fromEvent = false) {
     const w = p.get('wg');
     if (w === 'compact' || w === 'full') next.wg = w;
   }
-  Object.assign(st, next);
-  return true;
+  return next;
 }
-function syncHash() {
+function isDefaultState() {
+  return encodePreset() === '1x';
+}
+function buildHash(explicit = false) {
+  return (!explicit && isDefaultState()) ? '' : encodePreset();
+}
+function getShareUrl() {
+  const base = (location.origin && location.origin !== 'null')
+    ? location.origin + (location.pathname || '/')
+    : (location.href ? location.href.split(/[?#]/)[0] : (location.pathname || '/'));
+  return base + '#' + encodePreset();
+}
+function syncHash(clearSearch = false) {
   try {
     if (typeof history === 'undefined' || typeof history.replaceState !== 'function' || typeof location === 'undefined') return;
     const h = buildHash(false);
-    history.replaceState(null, '', h ? '#' + h : (location.pathname || '') + (location.search || ''));
+    const base = (location.pathname || '') + (clearSearch ? '' : (location.search || ''));
+    history.replaceState(null, '', h ? base + '#' + h : base);
   } catch (e) { /* history may be restricted */ }
+}
+function readHash(fromEvent = false) {
+  const hash = (typeof location !== 'undefined' && location.hash) ? location.hash : '';
+  if (!hash.replace(/^#/, '').trim()) {
+    if (fromEvent) {
+      Object.assign(st, { lists: ['yandex'], app: 'xray', act: 'direct', dom: true, ip: true, wg: 'compact', xray: 'ext' });
+      incomingCode = null;
+      return true;
+    }
+  } else {
+    const fromHash = parsePresetToken(hash);
+    if (fromHash) {
+      Object.assign(st, fromHash);
+      incomingCode = fromEvent ? null : encodePreset();
+      return true;
+    }
+  }
+  if (!fromEvent) {
+    const search = (typeof location !== 'undefined' && location.search) ? location.search : '';
+    const fromSearch = parsePresetToken(search);
+    if (fromSearch) {
+      Object.assign(st, fromSearch);
+      incomingCode = encodePreset();
+      loadedFromSearch = true;
+      return true;
+    }
+  }
+  return false;
+}
+function scrollToEl(target, focusTarget) {
+  if (!target) return;
+  if (typeof window.scrollTo === 'function') {
+    const top = Math.max(0, target.getBoundingClientRect().top + (window.scrollY || 0) - 12);
+    window.scrollTo({ top, behavior: MQ.calm.matches ? 'auto' : 'smooth' });
+  }
+  const f = focusTarget === undefined ? target : focusTarget;
+  if (f && typeof f.focus === 'function') {
+    try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); }
+  }
+}
+function buildPresets() {
+  const box = $('presets');
+  if (!box) return;
+  box.replaceChildren(
+    el('span', { class: 'ae-presets__l' }, 'Готовые пресеты:'),
+    ...QUICK_PRESETS.map((p) => {
+      const b = el('button', {
+        type: 'button',
+        class: 'gx-chip gx-chip--tag',
+        'data-preset': p.code,
+        'aria-pressed': 'false',
+      }, p.label);
+      b.addEventListener('click', () => {
+        const next = decodeShortPreset(p.code);
+        if (!next) return;
+        const changed = encodePreset() !== p.code;
+        const hadIncoming = incomingCode !== null;
+        incomingCode = null;
+        if (changed) {
+          Object.assign(st, next);
+          render();
+        } else if (hadIncoming) {
+          renderPresetBanner();
+        }
+        if (isPhone()) scrollToEl($('res'));
+      });
+      return b;
+    }),
+  );
+}
+function syncPresets() {
+  const box = $('presets');
+  if (!box) return;
+  const cur = encodePreset();
+  for (const b of box.querySelectorAll('[data-preset]')) {
+    const on = b.dataset.preset === cur;
+    b.setAttribute('aria-pressed', String(on));
+    b.classList.toggle('gx-chip--accent', on);
+  }
+}
+function renderPresetBanner() {
+  const box = $('preset-in');
+  if (!box) return;
+  if (incomingCode === null || resEmpty) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const btn = el('button', { type: 'button', class: 'ga-btn ga-btn--ghost ga-btn--sm' }, 'Изменить фильтры');
+  btn.addEventListener('click', () => {
+    const firstList = $('lists') ? $('lists').querySelector('button') : null;
+    scrollToEl($('s1'), firstList || $('s1'));
+  });
+  box.hidden = false;
+  box.removeAttribute('hidden');
+  box.replaceChildren(
+    icon('ok', true),
+    el('span', { class: 'ae-preset-in__t' }, 'Открыт готовый пресет'),
+    el('span', { class: 'gx-chip gx-chip--accent gx-chip--mono' }, '#' + incomingCode),
+    btn,
+  );
+}
+function refreshShare() {
+  const code = encodePreset();
+  const url = getShareUrl();
+  const app = APPS[st.app];
+  if ($('share-code')) $('share-code').textContent = '#' + code;
+  if ($('share-desc')) $('share-desc').textContent = app.label + (app.side === 's' ? ' на сервере' : '') + ' · ' + ($('res-sub') ? $('res-sub').textContent : '');
+  if ($('share-url')) $('share-url').textContent = url;
+  const qrBox = $('share-qr');
+  if (qrBox) {
+    let node;
+    try {
+      node = typeof qrcode === 'function' ? qrSvg(url, 'M', 'QR-код ссылки на пресет') : el('span', {}, 'QR недоступен');
+    } catch (e) {
+      node = el('span', {}, 'QR недоступен');
+    }
+    qrBox.replaceChildren(node);
+  }
+}
+function openShare() {
+  const back = $('share-back');
+  if (!back) return;
+  refreshShare();
+  back.hidden = false;
+  back.removeAttribute('hidden');
+  const qrBtn = $('qr-btn');
+  if (qrBtn) qrBtn.setAttribute('aria-expanded', 'true');
+  const target = $('share-copy') || $('share-close') || $('share-sheet');
+  if (target && typeof target.focus === 'function') target.focus();
+}
+function closeShare() {
+  const back = $('share-back');
+  if (!back || back.hidden) return;
+  back.hidden = true;
+  const qrBtn = $('qr-btn');
+  if (qrBtn) {
+    qrBtn.setAttribute('aria-expanded', 'false');
+    if (typeof qrBtn.focus === 'function') qrBtn.focus();
+  }
 }
 function buildShare() {
   const acts = $('res-acts');
-  if (!acts) return;
-  const shareUrl = () => {
-    const base = (location.origin && location.origin !== 'null')
-      ? location.origin + (location.pathname || '') + (location.search || '')
-      : (location.href ? location.href.split('#')[0] : (location.pathname || '') + (location.search || ''));
-    return base + '#' + buildHash(true);
-  };
-  const b = copyBtn('Ссылка на набор', shareUrl, 'ga-btn ga-btn--tertiary ga-btn--sm', { icon: 'link' });
-  b.id = 'share-btn';
-  acts.replaceChildren(b);
+  if (acts) {
+    const shareBtn = copyBtn('Ссылка', getShareUrl, 'ga-btn ga-btn--tertiary ga-btn--sm', { icon: 'link' });
+    shareBtn.id = 'share-btn';
+    shareBtn.title = 'Скопировать короткую ссылку на пресет';
+    const qrBtn = el('button', {
+      type: 'button',
+      class: 'ga-btn ga-btn--tertiary ga-btn--sm',
+      id: 'qr-btn',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      title: 'Показать QR-код пресета',
+    }, icon('qr', true), 'QR');
+    qrBtn.addEventListener('click', openShare);
+    acts.replaceChildren(shareBtn, qrBtn);
+  }
+  const back = $('share-back');
+  if (!back) return;
+  const btnsBox = $('share-btns');
+  if (btnsBox) {
+    const copyLinkBtn = copyBtn('Копировать ссылку', getShareUrl, 'ga-btn ga-btn--primary');
+    copyLinkBtn.id = 'share-copy';
+    const dlQrBtn = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary', id: 'share-dl-qr' }, icon('download'), 'Скачать QR (.svg)');
+    dlQrBtn.addEventListener('click', () => {
+      try {
+        if (typeof qrcode !== 'function' || typeof XMLSerializer !== 'function') return;
+        const code = encodePreset();
+        const svg = qrSvg(getShareUrl(), 'M', 'Aegis #' + code, '#ffffff', '#111114');
+        let xml = new XMLSerializer().serializeToString(svg);
+        if (!/\bxmlns=/.test(xml)) xml = xml.replace('<svg', '<svg xmlns="' + NS + '"');
+        const blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + xml], { type: 'image/svg+xml;charset=utf-8' });
+        const u = URL.createObjectURL(blob);
+        const a = el('a', { href: u, download: 'aegis-' + code + '.svg' });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 30000);
+      } catch (e) { /* ignore download errors */ }
+    });
+    const shareBtns = [copyLinkBtn, dlQrBtn];
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      const nativeBtn = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary', id: 'share-native' }, icon('external'), 'Отправить…');
+      nativeBtn.addEventListener('click', () => {
+        navigator.share({
+          title: ($('res-h') ? $('res-h').textContent : 'Правила') + ' — Aegis',
+          text: $('share-desc') ? $('share-desc').textContent : '',
+          url: getShareUrl(),
+        }).catch(() => {});
+      });
+      shareBtns.push(nativeBtn);
+    }
+    btnsBox.replaceChildren(...shareBtns);
+  }
+  if ($('share-close')) $('share-close').addEventListener('click', closeShare);
+  back.addEventListener('click', (e) => {
+    if (e.target === back) closeShare();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (back.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeShare();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const sheet = $('share-sheet');
+      if (!sheet) return;
+      const focusable = [...sheet.querySelectorAll('button, a[href], input, [tabindex]')].filter((node) => {
+        if (node === sheet) return false;
+        if (node.disabled || node.hidden || node.getAttribute('aria-disabled') === 'true') return false;
+        if (node.hasAttribute('tabindex') && Number(node.getAttribute('tabindex')) < 0) return false;
+        return !node.closest('[hidden]');
+      });
+      if (!focusable.length) {
+        e.preventDefault();
+        if (typeof sheet.focus === 'function') sheet.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || active === sheet || !sheet.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !sheet.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
 }
 
 // ── Step tiles: built once, render() only updates their state, so focus never jumps. ──────
@@ -525,6 +797,7 @@ function buildExtra() {
 function render(opts = {}) {
   const sync = opts.sync !== false;
   const announce = opts.announce !== false;
+  if (incomingCode !== null && encodePreset() !== incomingCode) incomingCode = null;
   const app = APPS[st.app];
   for (const b of $('lists').querySelectorAll('[data-k]')) b.setAttribute('aria-checked', String(st.lists.includes(b.dataset.k)));
   for (const b of $('apps').querySelectorAll('[data-k]')) {
@@ -556,7 +829,10 @@ function render(opts = {}) {
     for (const b of X[key].btns) b.setAttribute('aria-pressed', String(b.dataset.v === st[key]));
     X[key].hint.textContent = X[key].opts.find((o) => o[0] === st[key])[2];
   }
+  syncPresets();
   renderOut();
+  renderPresetBanner();
+  if ($('share-back') && !$('share-back').hidden) refreshShare();
   if (sync) syncHash();
   if (announce && $('sr-live')) $('sr-live').textContent = $('res-h').textContent + '. ' + $('res-sub').textContent;
   refreshLookup();
@@ -1427,11 +1703,7 @@ function initJump() {
       updateJump();
     }, { rootMargin: '0px 0px -60px 0px' }).observe($('res'));
   }
-  $('jump-btn').addEventListener('click', () => {
-    const r = $('res');
-    window.scrollTo({ top: r.getBoundingClientRect().top + window.scrollY - 12, behavior: MQ.calm.matches ? 'auto' : 'smooth' });
-    r.focus({ preventScroll: true });
-  });
+  $('jump-btn').addEventListener('click', () => scrollToEl($('res')));
 }
 
 // ── Club dog ───────────────────────────────────────────────────────────────────────────
@@ -1519,12 +1791,25 @@ MQ.phone.addEventListener('change', () => { layout(); if (statsDone) renderStats
 MQ.laptop.addEventListener('change', layout);
 window.addEventListener('hashchange', () => { if (readHash(true)) render({ sync: false, announce: true }); });
 readHash(false);
+buildPresets();
 buildTiles();
 buildExtra();
 buildShare();
 buildLookup();
 layout();
 render({ sync: false, announce: false });
+if (loadedFromSearch) {
+  loadedFromSearch = false;
+  syncHash(true);
+}
+if (incomingCode !== null && isPhone() && !resEmpty) {
+  requestAnimationFrame(() => {
+    const r = $('res');
+    if (r && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: Math.max(0, r.getBoundingClientRect().top + (window.scrollY || 0) - 12), behavior: 'auto' });
+    }
+  });
+}
 initJump();
 initStick();
 initDog();
