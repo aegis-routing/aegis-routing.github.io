@@ -3,6 +3,7 @@
 // Run with: node tests/verify.mjs
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -1661,13 +1662,14 @@ function findClickableByText(container, pattern) {
 
 function findDownloadControl(outEl, filename) {
   const esc = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const dlBox = outEl.querySelector('.ae-cfg__dl');
-  if (dlBox) {
-    const inDl = findClickableByText(dlBox, new RegExp(esc, 'i'));
+  const dlBoxes = outEl.querySelectorAll('.ae-cfg__dl, .ae-cfg__dl-main, .ae-cfg__dl-grid, .ae-cfg__dl-dat');
+  for (const dlBox of dlBoxes) {
+    const inDl = dlBox.querySelectorAll('button:not([role="tab"]), a').find((b) => new RegExp(esc, 'i').test(b.textContent));
     if (inDl) return inDl;
   }
-  return findClickableByText(outEl, new RegExp(`Скачать[^\\n]*${esc}`, 'i'))
-    || findClickableByText(outEl, new RegExp(esc, 'i'));
+  const nonTabs = outEl.querySelectorAll('button:not([role="tab"]), a');
+  return nonTabs.find((b) => new RegExp(`Скачать[^\\n]*${esc}`, 'i').test(b.textContent))
+    || nonTabs.find((b) => new RegExp(esc, 'i').test(b.textContent));
 }
 
 async function getLastDownloadedText(env) {
@@ -1977,6 +1979,22 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
   });
+
+  test('Wave-2 (#11): aegis.css masks .ae-cfg__in.is-masked without filter: blur and scopes with :not(:placeholder-shown)', () => {
+    const cssNoComments = aegisCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    const maskedRules = [...cssNoComments.matchAll(/([^{}]*\.ae-cfg__in\.is-masked[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(maskedRules.length >= 1, 'aegis.css must define at least one .ae-cfg__in.is-masked rule');
+    for (const [fullRule, selector, body] of maskedRules) {
+      assert.ok(
+        !/filter\s*:\s*blur\s*\(/i.test(body),
+        `aegis.css must NOT apply filter: blur(...) to .ae-cfg__in.is-masked: ${fullRule.trim()}`,
+      );
+      assert.ok(
+        selector.includes(':not(:placeholder-shown)'),
+        `aegis.css .ae-cfg__in.is-masked selector must scope with :not(:placeholder-shown): ${selector.trim()}`,
+      );
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1999,6 +2017,28 @@ describe('2. Asset, App Icons & go DS Icon Mask Integrity Gate', () => {
       assert.ok(stat.size > 0 && stat.size < 12 * 1024, `App icon assets/apps/${name} size must be < 12 KB (got ${stat.size} B)`);
       const buf = fs.readFileSync(iconPath);
       assert.ok(buf.subarray(0, 8).equals(PNG_SIG), `App icon assets/apps/${name} must be a valid PNG file`);
+    }
+  });
+
+  test('Wave-2 (#1): xkeen.png, v2rayn.png, and v2rayng.png reject Wave-1 bad SHA-256 hashes, are valid PNGs, and are < 12 KB', () => {
+    const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const REJECTED_WAVE1_ICON_HASHES = new Set([
+      'edff7d6f4507c874513ab5c61fb0efc1e04fe2129e8632ed51b248be2b566ae2', // Wave-1 38e2663 assets/apps/xkeen.png (jameszeroX personal avatar)
+      'fa1a671ab3647d684907cdefc35c323b091aff18e33a691b0c093671f8d025d7', // Wave-1 38e2663 assets/apps/v2rayn.png & v2rayng.png (2dust GitHub identicon)
+    ]);
+
+    for (const name of ['xkeen.png', 'v2rayn.png', 'v2rayng.png']) {
+      const iconPath = path.join(ROOT, 'assets', 'apps', name);
+      assert.ok(fs.existsSync(iconPath), `Missing icon: assets/apps/${name}`);
+      const stat = fs.statSync(iconPath);
+      assert.ok(stat.size > 0 && stat.size < 12 * 1024, `Icon assets/apps/${name} must be < 12 KB (got ${stat.size} B)`);
+      const buf = fs.readFileSync(iconPath);
+      assert.ok(buf.subarray(0, 8).equals(PNG_SIG), `Icon assets/apps/${name} must be a valid PNG file`);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      assert.ok(
+        !REJECTED_WAVE1_ICON_HASHES.has(sha256),
+        `Icon assets/apps/${name} still matches rejected Wave-1 bad file SHA-256 (${sha256})`,
+      );
     }
   });
 
@@ -2818,6 +2858,248 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(srvJson.routing && Array.isArray(srvJson.routing.rules));
     assert.ok(srvJson.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:vk') && r.outboundTag === 'blocked'));
   });
+
+  test('Wave-2 (#3): buildMihomoConfig client binds 127.0.0.1:1053 with respect-rules & proxy-server-nameserver; xkeen/openwrt bind 0.0.0.0:1053 with respect-rules', () => {
+    const { cfg } = loadAegisCfg();
+    const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+    const subEntry = cfg.extractInputs(SAMPLE_SUB_URL).subs[0];
+
+    // 1. Client flavor with proxy node (hasProxies === true)
+    {
+      const built = cfg.buildMihomoConfig({
+        flavor: 'client',
+        nodes: [vlessNode],
+        subs: [],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(built.ok, true);
+      assert.equal(built.hasProxies, true);
+      assert.ok(built.config && built.config.dns, 'client buildMihomoConfig must expose config.dns');
+      assert.equal(built.config.dns.listen, '127.0.0.1:1053', 'client flavor must bind dns.listen to 127.0.0.1:1053');
+      assert.equal(built.config.dns['respect-rules'], true, 'client flavor with proxies must set dns["respect-rules"] === true');
+      assert.ok(
+        Array.isArray(built.config.dns['proxy-server-nameserver'])
+          && built.config.dns['proxy-server-nameserver'].includes('77.88.8.8'),
+        `client flavor with proxies must include 77.88.8.8 in dns["proxy-server-nameserver"], got: ${JSON.stringify(built.config.dns['proxy-server-nameserver'])}`,
+      );
+      const yaml = extractTextResult(built);
+      assert.match(yaml, /listen:\s*"?127\.0\.0\.1:1053"?/m);
+      assert.match(yaml, /respect-rules:\s*true/m);
+      assert.match(yaml, /proxy-server-nameserver:/m);
+    }
+
+    // 2. Client flavor with subscription URL (hasProxies === true)
+    {
+      const built = cfg.buildMihomoConfig({
+        flavor: 'client',
+        nodes: [],
+        subs: [subEntry],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(built.ok, true);
+      assert.equal(built.hasProxies, true);
+      assert.equal(built.config.dns.listen, '127.0.0.1:1053');
+      assert.equal(built.config.dns['respect-rules'], true);
+      assert.ok(
+        Array.isArray(built.config.dns['proxy-server-nameserver'])
+          && built.config.dns['proxy-server-nameserver'].includes('77.88.8.8'),
+      );
+    }
+
+    // 3. Router flavors (xkeen & openwrt) keep 0.0.0.0:1053 and set respect-rules: true + proxy-server-nameserver when hasProxies is true
+    for (const flavor of ['xkeen', 'openwrt']) {
+      const built = cfg.buildMihomoConfig({
+        flavor,
+        nodes: [vlessNode],
+        subs: [],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(built.ok, true);
+      assert.equal(built.hasProxies, true);
+      assert.equal(built.config.dns.listen, '0.0.0.0:1053', `${flavor} flavor must keep dns.listen === "0.0.0.0:1053"`);
+      assert.equal(built.config.dns['respect-rules'], true, `${flavor} flavor with proxies must set dns["respect-rules"] === true`);
+      assert.ok(
+        Array.isArray(built.config.dns['proxy-server-nameserver'])
+          && built.config.dns['proxy-server-nameserver'].includes('77.88.8.8'),
+        `${flavor} flavor with proxies must include 77.88.8.8 in dns["proxy-server-nameserver"]`,
+      );
+    }
+  });
+
+  test('Wave-2 (#4): buildXkeenFiles marks both proxy and direct (freedom) with sockopt.mark=255 and routes 77.88.8.8 direct (XKeen & Xray client)', () => {
+    const { cfg } = loadAegisCfg();
+    const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+    const isRuDnsIp = (entry) => entry === '77.88.8.8' || entry === '77.88.8.8/32';
+
+    // 1. XKeen with entwareMark: 255, lists: ['vk'], act: 'direct', dom: true, ip: false, dns: 'cf'
+    const built = cfg.buildXkeenFiles({
+      entwareMark: 255,
+      lists: ['vk'],
+      act: 'direct',
+      dom: true,
+      ip: false,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      nodes: [vlessNode],
+    });
+    assert.equal(built.ok, true);
+    const files = extractFileMap(built);
+
+    const outboundsJson = JSON.parse(files.get('04_outbounds.json'));
+    const proxyOb = outboundsJson.outbounds.find((o) => o.tag === 'proxy');
+    const directOb = outboundsJson.outbounds.find((o) => o.tag === 'direct' && o.protocol === 'freedom');
+    assert.ok(proxyOb, '04_outbounds.json must include proxy outbound');
+    assert.ok(directOb, '04_outbounds.json must include direct (freedom) outbound');
+    assert.equal(proxyOb.streamSettings?.sockopt?.mark, 255, 'proxy outbound must set streamSettings.sockopt.mark === 255');
+    assert.equal(directOb.streamSettings?.sockopt?.mark, 255, 'direct (freedom) outbound must set streamSettings.sockopt.mark === 255');
+
+    const routingJson = JSON.parse(files.get('05_routing.json'));
+    const xkRules = routingJson.routing.rules;
+    const xkRuDnsRuleIdx = xkRules.findIndex(
+      (r) => r.outboundTag === 'direct' && Array.isArray(r.ip) && r.ip.some(isRuDnsIp),
+    );
+    assert.ok(
+      xkRuDnsRuleIdx >= 0 && xkRuDnsRuleIdx < xkRules.length - 1,
+      `05_routing.json must include a direct IP rule containing 77.88.8.8 above catch-all proxy rule, got: ${JSON.stringify(xkRules)}`,
+    );
+
+    // 2. Xray standalone client under the exact same params (lists: ['vk'], act: 'direct', dom: true, ip: false, dns: 'cf')
+    const clientRes = cfg.buildXrayClientConfig({
+      lists: ['vk'],
+      act: 'direct',
+      dom: true,
+      ip: false,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      nodes: [vlessNode],
+    });
+    assert.equal(clientRes.ok, true);
+    const clientJson = JSON.parse(extractTextResult(clientRes));
+    const clRules = clientJson.routing.rules;
+    const clRuDnsRuleIdx = clRules.findIndex(
+      (r) => r.outboundTag === 'direct' && Array.isArray(r.ip) && r.ip.some(isRuDnsIp),
+    );
+    assert.ok(
+      clRuDnsRuleIdx >= 0 && clRuDnsRuleIdx < clRules.length - 1,
+      `buildXrayClientConfig must include a direct IP rule containing 77.88.8.8 above catch-all proxy rule, got: ${JSON.stringify(clRules)}`,
+    );
+  });
+
+  test('Wave-2 (#5): toXrayOutbound rejects legacy h2/http transport with suggestCore="mihomo" while toMihomoProxy accepts it', () => {
+    const { cfg } = loadAegisCfg();
+
+    for (const transport of ['h2', 'http']) {
+      const uri = `vless://11111111-2222-3333-4444-555555555555@example.com:443?type=${transport}&security=tls&sni=example.com&path=%2Flegacy#Legacy-${transport}`;
+      const parsed = cfg.parseProxyUri(uri);
+      assert.equal(parsed.ok, true, `parseProxyUri must parse type=${transport}: ${parsed.error}`);
+
+      const xr = cfg.toXrayOutbound(parsed.node, 'proxy');
+      assert.equal(xr.ok, false, `toXrayOutbound must reject legacy type=${transport} transport`);
+      assert.equal(xr.suggestCore, 'mihomo', `toXrayOutbound rejection for type=${transport} must set suggestCore="mihomo"`);
+      assert.ok(typeof xr.error === 'string' && xr.error.length > 0);
+
+      const mh = cfg.toMihomoProxy(parsed.node, 'proxy');
+      assert.equal(mh.ok, true, `toMihomoProxy must accept type=${transport}: ${mh.error}`);
+      assert.equal(mh.proxy.network, transport);
+    }
+
+    // TCP with HTTP header obfuscation (type=tcp&headerType=http) must remain supported in Xray.
+    const tcpHttp = cfg.parseProxyUri('vless://11111111-2222-3333-4444-555555555555@example.com:80?type=tcp&headerType=http&host=example.com&path=%2F#TcpHttp');
+    assert.equal(tcpHttp.ok, true);
+    const xrTcpHttp = cfg.toXrayOutbound(tcpHttp.node, 'proxy');
+    assert.equal(xrTcpHttp.ok, true, 'type=tcp&headerType=http must stay accepted by toXrayOutbound');
+    assert.equal(xrTcpHttp.outbound.streamSettings.network, 'tcp');
+    assert.equal(xrTcpHttp.outbound.streamSettings.tcpSettings?.header?.type, 'http');
+  });
+
+  test('Wave-2 (#6): extractInputs decodes Base64 subscription blobs and reports Russian errors for WireGuard .conf & unrecognized input', () => {
+    const { cfg } = loadAegisCfg();
+
+    // 1. Base64-encoded multi-VLESS subscription blob (standard and URL-safe unpadded)
+    const rawBlob = `${SAMPLE_VLESS_REALITY_TCP}\n${SAMPLE_VLESS_XHTTP}`;
+    const b64Blob = Buffer.from(rawBlob, 'utf8').toString('base64');
+    const dec = cfg.extractInputs(b64Blob);
+    assert.equal(dec.nodes.length, 2, `Base64 subscription blob must extract 2 VLESS nodes, got ${dec.nodes.length}`);
+    assert.equal(dec.nodes[0].proto, 'vless');
+    assert.equal(dec.nodes[0].host, 'vpn.example.com');
+    assert.equal(dec.nodes[1].proto, 'vless');
+    assert.equal(dec.nodes[1].host, 'xhttp.example.com');
+    assert.equal(dec.errors.length, 0);
+
+    const b64UrlBlob = b64Blob.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const decUrl = cfg.extractInputs(b64UrlBlob);
+    assert.equal(decUrl.nodes.length, 2, 'Base64url subscription blob without padding must extract 2 VLESS nodes');
+
+    // 2. WireGuard .conf pasted into key field -> non-empty Russian error mentioning WireGuard
+    const wgRes = cfg.extractInputs('[Interface]\nPrivateKey = abc');
+    assert.equal(wgRes.nodes.length, 0);
+    assert.equal(wgRes.subs.length, 0);
+    assert.ok(wgRes.errors.length >= 1, 'WireGuard .conf in extractInputs must return a non-empty error');
+    const wgMsg = wgRes.errors.map((e) => (typeof e === 'string' ? e : e.reason)).join(' ');
+    assert.match(wgMsg, /WireGuard/i, `WireGuard error must mention WireGuard: ${wgMsg}`);
+    assert.match(wgMsg, /[А-Яа-яЁё]/, `WireGuard error must be in Russian: ${wgMsg}`);
+
+    // 3. Unrecognized malformed text -> non-empty Russian error (never silent)
+    const brokenRes = cfg.extractInputs('random-broken-key');
+    assert.equal(brokenRes.nodes.length, 0);
+    assert.equal(brokenRes.subs.length, 0);
+    assert.ok(brokenRes.errors.length >= 1, 'Unrecognized input in extractInputs must NEVER be silent');
+    const brokenMsg = brokenRes.errors.map((e) => (typeof e === 'string' ? e : e.reason)).join(' ');
+    assert.ok(brokenMsg.trim().length > 0, 'Unrecognized input error message must be non-empty');
+    assert.match(brokenMsg, /[А-Яа-яЁё]/, `Unrecognized input error must be in Russian: ${brokenMsg}`);
+  });
+
+  test('Wave-2 (#12): maskSecretSummary(node, "proxy-1") includes tag prefix and safe #remark while never leaking UUID, password, or pbk', () => {
+    const { cfg } = loadAegisCfg();
+
+    const SECRET_UUID = '11111111-2222-3333-4444-555555555555';
+    const SECRET_PBK = 'PublicKeyReality1234567890';
+    const vless = cfg.parseProxyUri(
+      `vless://${SECRET_UUID}@vpn.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=a1b2c3d4&fp=chrome&sni=gateway.icloud.com#NL-Main`,
+    );
+    assert.equal(vless.ok, true);
+    const vlessSummary = cfg.maskSecretSummary(vless.node, 'proxy-1');
+    assert.ok(vlessSummary.includes('proxy-1'), `maskSecretSummary must include tag prefix "proxy-1": ${vlessSummary}`);
+    assert.ok(vlessSummary.includes('NL-Main'), `maskSecretSummary must include safe #remark "NL-Main": ${vlessSummary}`);
+    assert.ok(!vlessSummary.includes(SECRET_UUID), `maskSecretSummary leaked UUID: ${vlessSummary}`);
+    assert.ok(!vlessSummary.includes('11111111'), `maskSecretSummary leaked UUID fragment: ${vlessSummary}`);
+    assert.ok(!vlessSummary.includes(SECRET_PBK), `maskSecretSummary leaked Reality pbk: ${vlessSummary}`);
+
+    const SECRET_PASS = 'SuperSecretTrojan99';
+    const trojan = cfg.parseProxyUri(
+      `trojan://${SECRET_PASS}@trojan.example.com:443?security=tls&sni=trojan.example.com#FI-Backup`,
+    );
+    assert.equal(trojan.ok, true);
+    const trojanSummary = cfg.maskSecretSummary(trojan.node, 'proxy-2');
+    assert.ok(trojanSummary.includes('proxy-2'), `maskSecretSummary must include tag prefix "proxy-2": ${trojanSummary}`);
+    assert.ok(trojanSummary.includes('FI-Backup'), `maskSecretSummary must include safe #remark "FI-Backup": ${trojanSummary}`);
+    assert.ok(!trojanSummary.includes(SECRET_PASS), `maskSecretSummary leaked Trojan password: ${trojanSummary}`);
+
+    // Remark masquerading as a UUID or credential URI must not leak secrets.
+    const uuidRemark = cfg.parseProxyUri(
+      `vless://${SECRET_UUID}@vpn.example.com:443?type=tcp&security=reality&pbk=${SECRET_PBK}&sni=example.com#${SECRET_UUID}`,
+    );
+    assert.equal(uuidRemark.ok, true);
+    const sanitized = cfg.maskSecretSummary(uuidRemark.node, 'proxy-1');
+    assert.ok(sanitized.includes('proxy-1'));
+    assert.ok(!sanitized.includes(SECRET_UUID), `maskSecretSummary must suppress UUID-shaped remark: ${sanitized}`);
+    assert.ok(!sanitized.includes(SECRET_PBK), `maskSecretSummary must never leak pbk: ${sanitized}`);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3204,7 +3486,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         'INCY (off) must generate -nodns.json deep link',
       );
 
-      // 3. mihomo: check full config.yaml mode AND rules-only mode (Только блок правил).
+      // 3. mihomo: check full config.yaml mode (with key) AND rules-only mode.
       selectApp(env, 'mihomo');
       selectAction(env, 'direct');
       setDomIp(env, true, true);
@@ -3212,7 +3494,13 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       assertHasMore('mihomo');
       {
-        // Full mode (default in Wave-1)
+        // Full mode: paste a valid key so full aegis-mihomo.yaml preview is rendered, check cf/off, then clear.
+        const mhKeys = env.$('cfg-keys');
+        if (mhKeys) {
+          mhKeys.value = 'vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=PublicKeyReality1234567890&sni=gateway.icloud.com#NL-Main';
+          mhKeys.dispatchEvent(new MockEvent('input', { bubbles: true }));
+          await flush();
+        }
         const mhCode = () => env.$('out').querySelector('.ae-cfg__preview code') || env.$('out').querySelector('code');
         const fullYaml = mhCode().textContent;
         assert.ok(fullYaml.includes('dns:'), 'mihomo full (cf) must include dns: section');
@@ -3225,9 +3513,16 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assert.ok(!/^dns:/m.test(offYaml), 'mihomo full (off) must omit top-level dns: section');
         selectDns(env, 'cf');
         await flush();
+        const mhKeysAfter = env.$('cfg-keys');
+        if (mhKeysAfter) {
+          mhKeysAfter.value = '';
+          mhKeysAfter.dispatchEvent(new MockEvent('input', { bubbles: true }));
+          await flush();
+        }
       }
-      // Switch mihomo to rules-only mode if toggle exists, and test cf/gg/block/off.
-      const mihomoRulesBtn = findButtonByText(env.$('out'), /Только блок правил/i);
+      // Switch mihomo to rules-only mode and test cf/gg/block/off.
+      const mihomoRulesBtn = env.$('out').querySelector('[data-cfg-v="rules"]')
+        || findButtonByText(env.$('out'), /Только(?: блок)? правил/i);
       if (mihomoRulesBtn) {
         mihomoRulesBtn.click();
         await flush();
@@ -3422,7 +3717,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       setDomIp(env, true, true);
       selectDns(env, 'cf');
       await flush();
-      const xkeenRulesBtn = findButtonByText(env.$('out'), /Только правила и DNS/i);
+      const xkeenRulesBtn = env.$('out').querySelector('[data-cfg-v="rules"]')
+        || findButtonByText(env.$('out'), /Без ключа|Только правила и DNS/i);
       if (xkeenRulesBtn) {
         xkeenRulesBtn.click();
         await flush();
@@ -3432,7 +3728,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       selectDns(env, 'off');
       await flush();
       assert.equal(findDownloadControl(env.$('out'), '02_dns.json'), undefined, 'XKeen (off) must omit 02_dns.json');
-      const xkeenFullBtn = findButtonByText(env.$('out'), /С ключом VPN/i);
+      const xkeenFullBtn = env.$('out').querySelector('[data-cfg-v="full"]')
+        || findButtonByText(env.$('out'), /По ключу VPN|С ключом VPN/i);
       if (xkeenFullBtn) {
         xkeenFullBtn.click();
         await flush();
@@ -3441,6 +3738,12 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
       selectDns(env, 'cf');
       await flush();
+      const xkmKeys = env.$('cfg-keys');
+      if (xkmKeys) {
+        xkmKeys.value = 'vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=PublicKeyReality1234567890&sni=gateway.icloud.com#NL-Main';
+        xkmKeys.dispatchEvent(new MockEvent('input', { bubbles: true }));
+        await flush();
+      }
       const xkmCode = () => env.$('out').querySelector('.ae-cfg__preview code') || env.$('out').querySelector('code');
       assert.ok(xkmCode().textContent.includes('dns:'), 'xkeen-mihomo (cf) preview must include dns: section');
       assertHasMore('xkeen-mihomo');
@@ -4396,6 +4699,173 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       } finally {
         env.cleanup();
       }
+    }
+  });
+
+  test('Wave-2 (#2): zero 0-byte download & empty preview on incompatible xhttp key (#fc, #fm) and no DIRECT download on empty #fm full mode', async () => {
+    const XHTTP_KEY = 'vless://11111111-2222-3333-4444-555555555555@xh.example.com:443?security=reality&sni=ya.ru&pbk=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg&type=xhttp#XH';
+
+    // 1. #fc (xkeen-mihomo) with incompatible xhttp VLESS key -> 0 .ae-cfg__dl buttons, 0 empty .ae-cfg__preview .gx-code boxes.
+    {
+      const env = createSandbox({ hash: '#fc' });
+      try {
+        await flush();
+        assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
+        const keysEl = env.$('cfg-keys');
+        assert.ok(keysEl, '#cfg-keys must be mounted on #fc');
+        keysEl.value = XHTTP_KEY;
+        keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+        await flush();
+
+        const dlBtns = env.$('out').querySelectorAll('.ae-cfg__dl button');
+        assert.equal(dlBtns.length, 0, '#fc with incompatible xhttp key must render ZERO .ae-cfg__dl button controls');
+        const previewBoxes = env.$('out').querySelectorAll('.ae-cfg__preview .gx-code');
+        assert.equal(previewBoxes.length, 0, '#fc with incompatible xhttp key must render ZERO .ae-cfg__preview .gx-code boxes');
+        for (const box of previewBoxes) {
+          const codeEl = box.querySelector('code');
+          assert.ok(codeEl && codeEl.textContent.trim().length > 0, 'Empty .ae-cfg__preview .gx-code box is forbidden');
+        }
+        assert.ok(findButtonByText(env.$('out'), /Переключить/i), '#fc with xhttp key must still offer 1-click core switch');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 2. #fm (mihomo) with empty #cfg-keys in full mode -> NO 'Скачать aegis-mihomo.yaml' download button with proxies: ["DIRECT"].
+    //    Then paste incompatible xhttp key -> 0 .ae-cfg__dl buttons and 0 empty .ae-cfg__preview .gx-code boxes.
+    {
+      const env = createSandbox({ hash: '#fm' });
+      try {
+        await flush();
+        assertSelectedApp(env, 'mihomo');
+        const keysEl = env.$('cfg-keys');
+        assert.ok(keysEl, '#cfg-keys must be mounted on #fm in full mode');
+        assert.equal(keysEl.value, '', '#cfg-keys starts empty on #fm');
+
+        const emptyDlBtn = findButtonByText(env.$('out'), /Скачать\s+aegis-mihomo\.yaml/i);
+        assert.equal(emptyDlBtn, undefined, '#fm with empty #cfg-keys in full mode must NOT render "Скачать aegis-mihomo.yaml" (proxies: ["DIRECT"])');
+        assert.equal(
+          env.$('out').querySelectorAll('.ae-cfg__dl button').length,
+          0,
+          '#fm with empty #cfg-keys in full mode must render ZERO .ae-cfg__dl download buttons',
+        );
+
+        keysEl.value = XHTTP_KEY;
+        keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+        await flush();
+
+        assert.equal(
+          env.$('out').querySelectorAll('.ae-cfg__dl button').length,
+          0,
+          '#fm with incompatible xhttp key must render ZERO .ae-cfg__dl button controls',
+        );
+        assert.equal(
+          env.$('out').querySelectorAll('.ae-cfg__preview .gx-code').length,
+          0,
+          '#fm with incompatible xhttp key must render ZERO .ae-cfg__preview .gx-code boxes',
+        );
+        assert.ok(findButtonByText(env.$('out'), /Переключить/i), '#fm with xhttp key must still offer 1-click core switch');
+      } finally {
+        env.cleanup();
+      }
+    }
+  });
+
+  test('Wave-2 (#8): multi-key #fe renders primary "Скачать все файлы", "Предпросмотр файлов" label, and ARIA tablist/tabpanel linkage', async () => {
+    const SECRET_UUID = '9a8b7c6d-5e4f-3a2b-1c0d-fedcba987654';
+    const SECRET_PBK = 'UltraSecretPbkTokenXYZ987654';
+    const SECRET_PASS = 'SuperSecretTrojan99';
+    const KEY_1 = `vless://${SECRET_UUID}@nl.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=ab12cd34&fp=chrome&sni=gateway.icloud.com#NL-Main`;
+    const KEY_2 = `trojan://${SECRET_PASS}@fi.example.com:443?security=tls&sni=fi.example.com#FI-Backup`;
+
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedApp(env, 'xkeen');
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl);
+      keysEl.value = `${KEY_1}\n${KEY_2}`;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      // Primary multi-file bundle button 'Скачать все файлы'
+      const bundleBtn = findButtonByText(env.$('out'), /Скачать все файлы/i);
+      assert.ok(bundleBtn, 'Multi-key #fe must render "Скачать все файлы" bundle button');
+      assert.ok(bundleBtn.classList.contains('ga-btn--primary'), '"Скачать все файлы" must be a primary (.ga-btn--primary) button');
+
+      // Visible 'Предпросмотр файлов' label
+      const previewLabel = env.$('out').querySelector('.ae-cfg__preview-h')
+        || env.$('out').querySelectorAll('span, div, p, h3, h4, label').find(
+          (el) => el.children.length === 0 && /Предпросмотр файлов/i.test(el.textContent),
+        );
+      assert.ok(
+        previewLabel && /Предпросмотр файлов/i.test(previewLabel.textContent),
+        'Multi-key #fe must render a visible "Предпросмотр файлов" label',
+      );
+
+      // ARIA tablist -> tabs -> #cfg-tabpanel linkage
+      const tablist = env.$('out').querySelector('[role="tablist"]');
+      assert.ok(tablist, 'Multi-key #fe must render [role="tablist"]');
+      const tabs = tablist.querySelectorAll('[role="tab"]');
+      assert.ok(tabs.length >= 5, `Multi-key #fe must render >= 5 file tabs, got ${tabs.length}`);
+      for (const tab of tabs) {
+        assert.ok(tab.id && tab.id.length > 0, `Every role="tab" must have a non-empty id: ${tab.textContent}`);
+        assert.equal(
+          tab.getAttribute('aria-controls'),
+          'cfg-tabpanel',
+          `Every role="tab" must have aria-controls="cfg-tabpanel" (tab: ${tab.textContent})`,
+        );
+      }
+
+      const tabpanel = env.$('cfg-tabpanel');
+      assert.ok(tabpanel, 'Multi-key #fe must render #cfg-tabpanel');
+      assert.equal(tabpanel.getAttribute('role'), 'tabpanel', '#cfg-tabpanel must have role="tabpanel"');
+      const activeTab = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+      assert.ok(activeTab, 'One tab must be aria-selected="true"');
+      assert.equal(
+        tabpanel.getAttribute('aria-labelledby'),
+        activeTab.id,
+        `#cfg-tabpanel aria-labelledby must match active tab id "${activeTab.id}"`,
+      );
+
+      // Switching tabs updates aria-selected and #cfg-tabpanel aria-labelledby
+      tabs[1].click();
+      await flush();
+      assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
+      assert.equal(env.$('cfg-tabpanel').getAttribute('aria-labelledby'), tabs[1].id);
+
+      // Multi-key node summary chips include proxy-1/proxy-2 + safe remarks without leaking secrets
+      const nodesText = env.$('out').querySelector('.ae-cfg__nodes')?.textContent || '';
+      assert.ok(nodesText.includes('proxy-1') && nodesText.includes('NL-Main'), `Multi-key .ae-cfg__nodes must include proxy-1 and NL-Main: ${nodesText}`);
+      assert.ok(nodesText.includes('proxy-2') && nodesText.includes('FI-Backup'), `Multi-key .ae-cfg__nodes must include proxy-2 and FI-Backup: ${nodesText}`);
+      assert.ok(!nodesText.includes(SECRET_UUID) && !nodesText.includes(SECRET_PBK) && !nodesText.includes(SECRET_PASS));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-2 (#9): cross-core warning alert on #fe (hy2://) does not repeat "не поддерживает" twice', async () => {
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedApp(env, 'xkeen');
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl);
+      keysEl.value = 'hy2://pass@example.com:443';
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      const warnAlerts = env.$('out').querySelectorAll('.gx-al--warning');
+      assert.ok(warnAlerts.length >= 1, 'Pasting hy2:// on #fe must render a warning alert');
+      const switchAlert = warnAlerts.find((a) => findButtonByText(a, /Переключить/i)) || warnAlerts[0];
+      const alertText = switchAlert.textContent;
+      const occurrences = alertText.match(/не\s+поддерживает/gi) || [];
+      assert.ok(
+        occurrences.length <= 1,
+        `Cross-core warning alert must NOT repeat "не поддерживает" twice (found ${occurrences.length}): ${alertText}`,
+      );
+    } finally {
+      env.cleanup();
     }
   });
 
