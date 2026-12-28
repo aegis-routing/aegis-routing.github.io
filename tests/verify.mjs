@@ -2192,11 +2192,12 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(ob, 'toXrayOutbound must return outbound');
     assert.equal(ob.tag, 'proxy');
     assert.equal(ob.protocol, 'vless');
-    assert.equal(ob.settings.vnext[0].address, 'vpn.example.com');
-    assert.equal(ob.settings.vnext[0].port, 443);
-    assert.equal(ob.settings.vnext[0].users[0].id, '11111111-2222-3333-4444-555555555555');
-    assert.equal(ob.settings.vnext[0].users[0].encryption, 'none');
-    assert.equal(ob.settings.vnext[0].users[0].flow, 'xtls-rprx-vision');
+    assert.equal(ob.settings.vnext, undefined, 'Xray v26+ VLESS must use flat settings (no settings.vnext)');
+    assert.equal(ob.settings.address, 'vpn.example.com');
+    assert.equal(ob.settings.port, 443);
+    assert.equal(ob.settings.id, '11111111-2222-3333-4444-555555555555');
+    assert.equal(ob.settings.encryption, 'none');
+    assert.equal(ob.settings.flow, 'xtls-rprx-vision');
     assert.equal(ob.streamSettings.network, 'tcp');
     assert.equal(ob.streamSettings.security, 'reality');
     assert.equal(ob.streamSettings.realitySettings.serverName, 'gateway.icloud.com');
@@ -2236,7 +2237,8 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(ob.streamSettings.xhttpSettings, 'Xray XHTTP outbound must emit xhttpSettings');
     assert.equal(ob.streamSettings.xhttpSettings.path, '/x');
     assert.equal(ob.streamSettings.xhttpSettings.mode, 'auto');
-    assert.ok(!ob.settings.vnext[0].users[0].flow, `Xray must strip flow on xhttp, got: ${ob.settings.vnext[0].users[0].flow}`);
+    assert.equal(ob.settings.vnext, undefined, 'Xray v26+ XHTTP must use flat settings (no settings.vnext)');
+    assert.ok(!ob.settings.flow, `Xray must strip flow on xhttp, got: ${ob.settings.flow}`);
     const warns = [...(xr.warnings || []), ...(parsed.node.warnings || [])];
     assert.ok(warns.length > 0, 'Stripping flow on xhttp must emit a diagnostic warning');
     assert.match(warns.join(' '), /flow|vision|xhttp/i, `Warning must explain stripped flow: ${warns.join('; ')}`);
@@ -2301,7 +2303,9 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.equal(r.node.ipv6, true);
       const xr = cfg.toXrayOutbound(r.node, 'proxy');
       assert.equal(xr.ok, true);
-      assert.equal(xr.outbound.settings.vnext[0].address, '2001:db8::1');
+      assert.equal(xr.outbound.settings.vnext, undefined, 'Xray v26+ IPv6 VLESS must use flat settings (no settings.vnext)');
+      assert.equal(xr.outbound.settings.address, '2001:db8::1');
+      assert.equal(xr.outbound.settings.port, 443);
       const mh = cfg.toMihomoProxy(r.node, 'proxy');
       assert.equal(mh.ok, true);
       assert.equal(mh.proxy.server, '2001:db8::1');
@@ -2344,7 +2348,10 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       const xr = cfg.toXrayOutbound(r.node, 'proxy');
       assert.equal(xr.ok, true);
       assert.equal(xr.outbound.protocol, 'trojan');
-      assert.equal(xr.outbound.settings.servers[0].password, 'SuperSecretTrojan99');
+      assert.equal(xr.outbound.settings.servers, undefined, 'Xray v26+ Trojan must use flat settings (no settings.servers)');
+      assert.equal(xr.outbound.settings.address, 'trojan.example.com');
+      assert.equal(xr.outbound.settings.port, 443);
+      assert.equal(xr.outbound.settings.password, 'SuperSecretTrojan99');
       const mh = cfg.toMihomoProxy(r.node, 'proxy');
       assert.equal(mh.ok, true);
       assert.equal(mh.proxy.type, 'trojan');
@@ -2380,7 +2387,13 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.equal(ss2022B64.ok, true, `SS-2022 base64 failed: ${ss2022B64.error}`);
       assert.equal(ss2022B64.node.method, '2022-blake3-aes-256-gcm');
       assert.equal(ss2022B64.node.password, 'serverKeyPart1:userKeyPart2');
-      assert.equal(cfg.toXrayOutbound(ss2022B64.node, 'proxy').outbound.settings.servers[0].password, 'serverKeyPart1:userKeyPart2');
+      const ssXr = cfg.toXrayOutbound(ss2022B64.node, 'proxy');
+      assert.equal(ssXr.ok, true);
+      assert.equal(ssXr.outbound.settings.servers, undefined, 'Xray v26+ Shadowsocks must use flat settings (no settings.servers)');
+      assert.equal(ssXr.outbound.settings.address, 'ss2022.example.com');
+      assert.equal(ssXr.outbound.settings.port, 443);
+      assert.equal(ssXr.outbound.settings.method, '2022-blake3-aes-256-gcm');
+      assert.equal(ssXr.outbound.settings.password, 'serverKeyPart1:userKeyPart2');
       assert.equal(cfg.toMihomoProxy(ss2022B64.node, 'proxy').proxy.password, 'serverKeyPart1:userKeyPart2');
     }
 
@@ -3099,6 +3112,172 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(sanitized.includes('proxy-1'));
     assert.ok(!sanitized.includes(SECRET_UUID), `maskSecretSummary must suppress UUID-shaped remark: ${sanitized}`);
     assert.ok(!sanitized.includes(SECRET_PBK), `maskSecretSummary must never leak pbk: ${sanitized}`);
+  });
+
+  test('Wave-2 (#77 & #76): Xray v26 flat settings across all 6 protocols, removed allowInsecure warning, public plain VLESS warning, Hy2 pinSHA256 hex normalization, and xkeen-mihomo entwareMark=0', () => {
+    const { cfg } = loadAegisCfg();
+
+    // 1. All 6 Xray protocols emit flat settings (no vnext / no servers)
+    {
+      const vless = cfg.toXrayOutbound(cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node, 'p-vless');
+      assert.equal(vless.ok, true);
+      assert.equal(vless.outbound.settings.vnext, undefined);
+      assert.equal(vless.outbound.settings.address, 'vpn.example.com');
+      assert.equal(vless.outbound.settings.port, 443);
+      assert.equal(vless.outbound.settings.id, '11111111-2222-3333-4444-555555555555');
+      assert.equal(vless.outbound.settings.encryption, 'none');
+      assert.equal(vless.outbound.settings.flow, 'xtls-rprx-vision');
+
+      const vmessNode = cfg.parseProxyUri('vmess://66666666-7777-8888-9999-aaaaaaaaaaaa@vmurl.example.com:8443?security=tls&type=tcp&sni=vmurl.example.com#VM').node;
+      const vmess = cfg.toXrayOutbound(vmessNode, 'p-vmess');
+      assert.equal(vmess.ok, true);
+      assert.equal(vmess.outbound.settings.vnext, undefined, 'Xray v26+ VMess must not emit settings.vnext');
+      assert.equal(vmess.outbound.settings.address, 'vmurl.example.com');
+      assert.equal(vmess.outbound.settings.port, 8443);
+      assert.equal(vmess.outbound.settings.id, '66666666-7777-8888-9999-aaaaaaaaaaaa');
+      assert.equal(vmess.outbound.settings.security, 'auto');
+      assert.equal(vmess.outbound.settings.alterId, undefined, 'Xray v26+ VMess flat settings must not emit alterId');
+
+      const trojan = cfg.toXrayOutbound(cfg.parseProxyUri(SAMPLE_TROJAN).node, 'p-trojan');
+      assert.equal(trojan.ok, true);
+      assert.equal(trojan.outbound.settings.servers, undefined);
+      assert.equal(trojan.outbound.settings.address, 'trojan.example.com');
+      assert.equal(trojan.outbound.settings.port, 443);
+      assert.equal(trojan.outbound.settings.password, 'SuperSecretTrojan99');
+
+      const ssNode = cfg.parseProxyUri('ss://2022-blake3-aes-256-gcm:serverKeyPart1:userKeyPart2@ss2022.example.com:443#SS').node;
+      const ss = cfg.toXrayOutbound(ssNode, 'p-ss');
+      assert.equal(ss.ok, true);
+      assert.equal(ss.outbound.settings.servers, undefined);
+      assert.equal(ss.outbound.settings.address, 'ss2022.example.com');
+      assert.equal(ss.outbound.settings.port, 443);
+      assert.equal(ss.outbound.settings.method, '2022-blake3-aes-256-gcm');
+      assert.equal(ss.outbound.settings.password, 'serverKeyPart1:userKeyPart2');
+
+      const socksAuth = cfg.toXrayOutbound(cfg.parseProxyUri('socks5://alice:s3cr3t@socks.example.com:1080#SocksAuth').node, 'p-socks');
+      assert.equal(socksAuth.ok, true);
+      assert.equal(socksAuth.outbound.protocol, 'socks');
+      assert.equal(socksAuth.outbound.settings.servers, undefined, 'Xray v26+ SOCKS must not emit settings.servers');
+      assert.equal(socksAuth.outbound.settings.address, 'socks.example.com');
+      assert.equal(socksAuth.outbound.settings.port, 1080);
+      assert.equal(socksAuth.outbound.settings.user, 'alice');
+      assert.equal(socksAuth.outbound.settings.pass, 's3cr3t');
+
+      const socksAnon = cfg.toXrayOutbound(cfg.parseProxyUri('socks5://socks.example.com:1080#SocksAnon').node, 'p-socks-anon');
+      assert.equal(socksAnon.ok, true);
+      assert.equal(socksAnon.outbound.settings.servers, undefined);
+      assert.equal(socksAnon.outbound.settings.address, 'socks.example.com');
+      assert.equal(socksAnon.outbound.settings.port, 1080);
+      assert.equal(socksAnon.outbound.settings.user, undefined);
+      assert.equal(socksAnon.outbound.settings.pass, undefined);
+
+      const httpAuth = cfg.toXrayOutbound(cfg.parseProxyUri('http://bob:pw99@proxy.example.com:8080#HttpAuth').node, 'p-http');
+      assert.equal(httpAuth.ok, true);
+      assert.equal(httpAuth.outbound.protocol, 'http');
+      assert.equal(httpAuth.outbound.settings.servers, undefined, 'Xray v26+ HTTP must not emit settings.servers');
+      assert.equal(httpAuth.outbound.settings.address, 'proxy.example.com');
+      assert.equal(httpAuth.outbound.settings.port, 8080);
+      assert.equal(httpAuth.outbound.settings.user, 'bob');
+      assert.equal(httpAuth.outbound.settings.pass, 'pw99');
+    }
+
+    // 2. Xray v26 removed tlsSettings.allowInsecure -> omit and emit Russian warning
+    {
+      const insecureUri = 'vless://11111111-2222-3333-4444-555555555555@tls.example.com:443?type=ws&security=tls&sni=tls.example.com&allowInsecure=1#InsecureTLS';
+      const parsed = cfg.parseProxyUri(insecureUri);
+      assert.equal(parsed.ok, true);
+      const xr = cfg.toXrayOutbound(parsed.node, 'proxy');
+      assert.equal(xr.ok, true);
+      assert.equal(
+        xr.outbound.streamSettings.tlsSettings.allowInsecure,
+        undefined,
+        'Xray v26+ must omit removed tlsSettings.allowInsecure',
+      );
+      assert.ok(Array.isArray(xr.warnings) && xr.warnings.length > 0, 'Omitting allowInsecure in Xray must emit a warning');
+      const warnText = xr.warnings.join(' ');
+      assert.match(warnText, /allowInsecure/i, `allowInsecure warning should name allowInsecure: ${warnText}`);
+      assert.match(warnText, /[А-Яа-яЁё]/, `allowInsecure warning must be in Russian: ${warnText}`);
+    }
+
+    // 3. Mihomo Hysteria2 pinSHA256 normalization (sha256/<base64> -> 64-char lowercase hex, colon-hex/64-hex kept, malformed omitted with warning)
+    {
+      const expectedHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const pinB64 = 'sha256/' + Buffer.from(expectedHex, 'hex').toString('base64');
+      const hy2B64 = cfg.parseProxyUri(`hy2://Hy2Pass@hy2.example.com:443?sni=hy2.example.com&pinSHA256=${encodeURIComponent(pinB64)}#PinB64`);
+      assert.equal(hy2B64.ok, true);
+      const mhB64 = cfg.toMihomoProxy(hy2B64.node, 'hy2-b64');
+      assert.equal(mhB64.ok, true);
+      assert.equal(mhB64.proxy.fingerprint, expectedHex, 'sha256/<base64> pinSHA256 must normalize to 64-char lowercase hex');
+
+      const pinB64Upper = 'SHA256/' + Buffer.from(expectedHex, 'hex').toString('base64');
+      const hy2Upper = cfg.parseProxyUri(`hy2://Hy2Pass@hy2.example.com:443?sni=hy2.example.com&pinSHA256=${encodeURIComponent(pinB64Upper)}#PinUpper`);
+      assert.equal(hy2Upper.ok, true);
+      assert.equal(cfg.toMihomoProxy(hy2Upper.node, 'hy2-upper').proxy.fingerprint, expectedHex);
+
+      const colonHex = expectedHex.match(/../g).join(':').toUpperCase();
+      const hy2Colon = cfg.parseProxyUri(`hy2://Hy2Pass@hy2.example.com:443?sni=hy2.example.com&pinSHA256=${encodeURIComponent(colonHex)}#PinColon`);
+      assert.equal(hy2Colon.ok, true);
+      const mhColon = cfg.toMihomoProxy(hy2Colon.node, 'hy2-colon');
+      assert.equal(mhColon.ok, true);
+      assert.equal(
+        String(mhColon.proxy.fingerprint || '').replace(/:/g, '').toLowerCase(),
+        expectedHex,
+        'Colon-separated hex pinSHA256 must remain valid 32-byte hex',
+      );
+
+      const hy2Bad = cfg.parseProxyUri('hy2://Hy2Pass@hy2.example.com:443?sni=hy2.example.com&pinSHA256=not-a-valid-pin#PinBad');
+      assert.equal(hy2Bad.ok, true);
+      const mhBad = cfg.toMihomoProxy(hy2Bad.node, 'hy2-bad');
+      assert.equal(mhBad.ok, true);
+      assert.equal(mhBad.proxy.fingerprint, undefined, 'Malformed pinSHA256 must be omitted from Mihomo proxy');
+      assert.ok(Array.isArray(mhBad.warnings) && mhBad.warnings.length > 0, 'Malformed pinSHA256 must emit a warning');
+    }
+
+    // 4. Public unencrypted VLESS (security=none & encryption=none) emits Russian warning in toXrayOutbound
+    {
+      const plainPublic = cfg.parseProxyUri('vless://11111111-2222-3333-4444-555555555555@public.example.com:80?type=tcp&security=none&encryption=none#PlainPublic');
+      assert.equal(plainPublic.ok, true);
+      const xr = cfg.toXrayOutbound(plainPublic.node, 'proxy');
+      assert.equal(xr.ok, true);
+      assert.ok(Array.isArray(xr.warnings) && xr.warnings.length > 0, 'Public unencrypted VLESS must emit a warning in Xray v26+');
+      assert.match(xr.warnings.join(' '), /[А-Яа-яЁё]/, `Public unencrypted VLESS warning must be in Russian: ${xr.warnings.join(' ')}`);
+    }
+
+    // 5. xkeen-mihomo entwareMark: 0 omits routing-mark while entwareMark: 255 emits routing-mark: 255
+    {
+      const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+      const builtZero = cfg.buildMihomoConfig({
+        flavor: 'xkeen',
+        entwareMark: 0,
+        nodes: [vlessNode],
+        subs: [],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(builtZero.ok, true);
+      assert.equal(builtZero.config['routing-mark'], undefined, 'xkeen flavor with entwareMark: 0 must omit config["routing-mark"]');
+      assert.doesNotMatch(extractTextResult(builtZero), /^routing-mark:/m, 'xkeen YAML with entwareMark: 0 must omit routing-mark');
+
+      const built255 = cfg.buildMihomoConfig({
+        flavor: 'xkeen',
+        entwareMark: 255,
+        nodes: [vlessNode],
+        subs: [],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(built255.ok, true);
+      assert.equal(built255.config['routing-mark'], 255, 'xkeen flavor with entwareMark: 255 must set config["routing-mark"] === 255');
+      assert.match(extractTextResult(built255), /^routing-mark:\s*255$/m);
+    }
   });
 });
 
@@ -4540,7 +4719,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           assert.equal(filename, fname, `Download filename mismatch: expected ${fname}, got ${filename}`);
           const parsed = JSON.parse(text);
           if (fname === '04_outbounds.json') {
-            assert.equal(parsed.outbounds[0].settings.vnext[0].users[0].id, SECRET_UUID);
+            assert.equal(parsed.outbounds[0].settings.vnext, undefined, '04_outbounds.json must use Xray v26+ flat settings');
+            assert.equal(parsed.outbounds[0].settings.id, SECRET_UUID);
           } else if (fname === '05_routing.json') {
             assert.ok(parsed.routing.rules[0].inboundTag.includes('force-proxy-redirect'));
             assert.ok(parsed.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:yandex')));
