@@ -342,6 +342,7 @@ body { overflow-x: hidden; }
 .ae-share .gx-qr > svg { display: block; width: 100%; height: 100%; }
 .ae-share__cap { text-align: center; max-width: 34ch; }
 .ae-share > .gx-code > code { text-align: center; }
+.ae-share .gx-share__btns > :first-child:nth-last-child(3) { grid-column: 1 / -1; }
 
 /* ── Print ───────────────────────────────────────────────────────────────── */
 @media print {
