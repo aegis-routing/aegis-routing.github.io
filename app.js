@@ -147,7 +147,7 @@ const CATALOG = {
     { app: 'xkeen', brand: 'keenetic', title: 'Keenetic / Netcraze · XKeen (Xray)', fmt: 'файлы 04_outbounds, 05_routing, 02_dns + .dat', icon: 'assets/apps/xkeen.png', rec: true, extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
     { app: 'xkeen-mihomo', brand: 'keenetic', flavor: 'xkeen', title: 'Keenetic / Netcraze · XKeen (mihomo)', fmt: 'готовый файл config.yaml для /opt/etc/mihomo/', icon: 'assets/apps/xkeen.png', extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
     { app: 'xkeen-mihomo', brand: 'openwrt', flavor: 'openwrt', title: 'OpenWrt · Nikki / OpenClash (mihomo)', fmt: 'готовый файл config.yaml (TUN / TProxy)', icon: 'assets/apps/openwrt.png', extLabel: 'GitHub', extUrl: 'https://github.com/nikkinikki-org/OpenWrt-nikki' },
-    { app: 'wg', brand: 'other', title: 'WireGuard / AmneziaWG на роутере', fmt: 'готовый файл .conf по вашему конфигу или AllowedIPs', icon: 'assets/apps/wireguard.png', extLabel: 'Keenetic / OpenWrt / MikroTik', extUrl: 'https://www.wireguard.com/quickstart/' },
+    { app: 'wg', brand: 'other', title: 'WireGuard / AmneziaWG на роутере', fmt: 'готовый файл .conf по вашему конфигу или AllowedIPs', icon: 'assets/apps/wireguard.png', extLabel: 'WireGuard', extUrl: 'https://www.wireguard.com/quickstart/' },
   ],
   server: [
     { app: '3xui', title: '3X-UI', fmt: 'панель управления Xray (блокировка на сервере)', monogram: '3X', rec: true, extLabel: 'GitHub', extUrl: 'https://github.com/MHSanaei/3x-ui' },
@@ -1087,10 +1087,19 @@ function renderCatalog() {
             entry.rec ? el('span', { class: 'ae-cat__rec' }, 'Рекомендуем') : null),
           el('span', { class: 'ae-cat__fmt' }, entry.fmt)));
       mainBtn.addEventListener('click', () => chooseCatalogRow(entry.app, entry.flavor || ''));
+      const extLabel = entry.extLabel || 'Сайт';
+      const extTitle = extLabel + ': ' + entry.title;
       const ext = entry.extUrl
         ? el('div', { class: 'ae-cat__acts' },
-          el('a', { class: 'ae-cat__ext', href: entry.extUrl, target: '_blank', rel: 'noopener' },
-            entry.extLabel || 'Сайт', icon('external', true)))
+          el('a', {
+            class: 'ae-cat__ext',
+            href: entry.extUrl,
+            target: '_blank',
+            rel: 'noopener',
+            title: extTitle,
+            'aria-label': extTitle,
+          },
+          el('span', { class: 'ae-cat__ext-t' }, extLabel), icon('external', true)))
         : null;
       return el('div', { class: 'ae-cat__row' + (on ? ' is-on' : '') }, mainBtn, ext);
     }));
@@ -1463,7 +1472,7 @@ function cfgMaskControls(ta, onClear, extraStart, lockText) {
     if (typeof ta.focus === 'function') ta.focus();
   });
   return el('div', { class: 'ae-cfg__bar' },
-    el('span', { class: 'ae-cfg__lock' }, icon('shield', true), el('span', {}, lockText || 'Ключ не уходит в сеть и не попадает в ссылку')),
+    el('span', { class: 'ae-cfg__lock' }, icon('shield', true), el('span', {}, lockText || 'Ключ остаётся в браузере')),
     el('div', { class: 'ae-cfg__bar-acts' }, extraStart || null, maskBtn, clearBtn));
 }
 function cfgNodeChips(cfg, nodes, subs = []) {
@@ -1518,6 +1527,25 @@ function cfgDiagBlocks(parseErrors, coreErrors, warnings, switchSpec) {
   }
   return blocks;
 }
+function pathCodeNodes(p) {
+  const parts = String(p).split('/');
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const chunk = last ? parts[i] : parts[i] + '/';
+    if (chunk) out.push(chunk);
+    if (!last && (i > 0 || parts[i] !== '') && parts[i + 1] !== '') out.push(el('wbr'));
+  }
+  return out;
+}
+function fillCfgPath(pathEl, p) {
+  pathEl.replaceChildren(icon('file', true), el('code', {}, pathCodeNodes(p)), kvCopyBtn('путь', p));
+}
+function cfgPathEl(p) {
+  const box = el('div', { class: 'ae-cfg__path gx-hint' });
+  fillCfgPath(box, p);
+  return box;
+}
 function cfgFileTabs(files) {
   if (!files || !files.length) return null;
   if (cfgState.activeTab < 0 || cfgState.activeTab >= files.length) cfgState.activeTab = 0;
@@ -1570,7 +1598,7 @@ function cfgFileTabs(files) {
     pathEl.hidden = !f.path;
     if (f.path) {
       pathEl.removeAttribute('hidden');
-      pathEl.replaceChildren(icon('file', true), ' ', el('code', {}, f.path));
+      fillCfgPath(pathEl, f.path);
     } else {
       pathEl.replaceChildren();
     }
@@ -1620,7 +1648,7 @@ function buildConfiguratorPanel(kind, my) {
         id: 'cfg-keys',
         class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
         rows: '3',
-        placeholder: 'Вставьте один или несколько ключей vless://, vmess://, trojan://, ss://, socks5:// (можно прямо из сообщения Telegram)',
+        placeholder: 'Вставьте один или несколько VPN-ключей (vless://, trojan://, ss://…) или текст из Telegram',
         autocomplete: 'off',
         autocapitalize: 'off',
         spellcheck: 'false',
@@ -1644,7 +1672,7 @@ function buildConfiguratorPanel(kind, my) {
         updateXkeen(false);
       });
       optsBlock = el('div', { class: 'ae-cfg__opts' },
-        el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Добавить sockopt.mark: 255', el('small', {}, 'обход самоперехвата Entware при xkeen -pr (выключите при xkeen -pbr)'))));
+        el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Добавить sockopt.mark: 255', el('small', {}, 'нужен для xkeen -pr; выключите при xkeen -pbr'))));
     } else {
       const tagInp = el('input', {
         type: 'text',
@@ -1754,7 +1782,7 @@ function buildConfiguratorPanel(kind, my) {
       }
       const dlBlock = dlSections.length ? el('div', { class: 'ae-cfg__dl' }, dlSections) : null;
       const emptyHint = (cfgState.xkeenMode === 'full' && !cfgState.rawKeys.trim())
-        ? el('p', { class: 'gx-hint' }, 'Вставьте ключ выше, чтобы собрать 04_outbounds.json (для нескольких ключей также добавится 00_observatory.json с автопереключением). Файлы маршрутизации и DNS уже готовы.')
+        ? el('p', { class: 'gx-hint' }, 'Без ключа готовы 05_routing и 02_dns; вставьте ключ для 04_outbounds.')
         : null;
       outBox.replaceChildren(
         ...[
@@ -1786,7 +1814,7 @@ function buildConfiguratorPanel(kind, my) {
       id: 'cfg-keys',
       class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
       rows: '3',
-      placeholder: 'Вставьте ключи vless://, vmess://, trojan://, ss://, hy2://, tuic:// или ссылку подписки https://...',
+      placeholder: 'Вставьте VPN-ключ (vless://, hy2://, ss://…), подписку https:// или текст из Telegram',
       autocomplete: 'off',
       autocapitalize: 'off',
       spellcheck: 'false',
@@ -1810,7 +1838,7 @@ function buildConfiguratorPanel(kind, my) {
         cfgState.mihomoMark = markChk.checked;
         updateRouterMihomo();
       });
-      optNode = el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Entware routing-mark: 255', el('small', {}, 'обход самоперехвата Entware (выключите при xkeen -pbr)')));
+      optNode = el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Entware routing-mark: 255', el('small', {}, 'нужен для xkeen -pr; выключите при xkeen -pbr')));
     } else {
       const tunChk = el('input', { type: 'checkbox', id: 'cfg-tun-chk' });
       tunChk.checked = Boolean(cfgState.openwrtTun);
@@ -1851,7 +1879,7 @@ function buildConfiguratorPanel(kind, my) {
       const hasConfig = Boolean(res.ok && res.content && (res.hasProxies || !extracted.errors.length));
       const resWarns = (hasConfig || !extracted.errors.length) ? (res.warnings || []) : [];
       const emptyHint = !cfgState.rawKeys.trim()
-        ? el('p', { class: 'gx-hint' }, 'Вставьте ключ VPN или ссылку подписки https://... выше, чтобы заполнить proxies / proxy-providers. Ниже — готовый шаблон config.yaml со списками Aegis и DNS.')
+        ? el('p', { class: 'gx-hint' }, 'Вставьте ключ или подписку https:// для сборки готового config.yaml.')
         : null;
       outBox.replaceChildren(
         ...[
@@ -1859,7 +1887,7 @@ function buildConfiguratorPanel(kind, my) {
           emptyHint,
           ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...resWarns], switchSpec),
           hasConfig ? el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', true)) : null,
-          hasConfig ? el('div', { class: 'ae-cfg__path gx-hint' }, icon('file', true), ' ', el('code', {}, pathText)) : null,
+          hasConfig ? cfgPathEl(pathText) : null,
           hasConfig ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
         ].filter(Boolean),
       );
@@ -1875,7 +1903,7 @@ function buildConfiguratorPanel(kind, my) {
       id: 'cfg-keys',
       class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
       rows: '3',
-      placeholder: 'Вставьте ключ vless://, vmess://, trojan://, ss://, socks5:// (или несколько ключей с новой строки)',
+      placeholder: 'Вставьте один или несколько VPN-ключей (vless://, trojan://, ss://…) или текст из Telegram',
       autocomplete: 'off',
       autocapitalize: 'off',
       spellcheck: 'false',
@@ -1923,7 +1951,7 @@ function buildConfiguratorPanel(kind, my) {
       if (!cfgState.rawKeys.trim()) {
         outBox.replaceChildren(
           ...[
-            el('p', { class: 'gx-hint' }, 'Вставьте ключ VPN выше — страница соберёт готовый config.json (SOCKS5 127.0.0.1:10808, HTTP 127.0.0.1:10809, маршрутизация Aegis и DNS).'),
+            el('p', { class: 'gx-hint' }, 'Вставьте VPN-ключ для сборки готового config.json.'),
             datBtns.length ? el('div', { class: 'ae-cfg__dl' }, el('div', { class: 'ae-cfg__dl-dat' }, datBtns)) : null,
           ].filter(Boolean),
         );
@@ -1974,7 +2002,7 @@ function buildConfiguratorPanel(kind, my) {
       id: 'cfg-keys',
       class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
       rows: '3',
-      placeholder: 'Вставьте ключи vless://, vmess://, trojan://, ss://, hy2://, tuic:// или ссылку подписки https://...',
+      placeholder: 'Вставьте VPN-ключ (vless://, hy2://, ss://…), подписку https:// или текст из Telegram',
       autocomplete: 'off',
       autocapitalize: 'off',
       spellcheck: 'false',
@@ -1995,7 +2023,7 @@ function buildConfiguratorPanel(kind, my) {
       if (my !== gen) return;
       if (!cfgState.rawKeys.trim()) {
         outBox.replaceChildren(
-          el('p', { class: 'gx-hint' }, 'Вставьте ключ (vless://, trojan://, vmess://, ss://, hy2://, tuic://) или ссылку подписки https:// — соберём готовый aegis-mihomo.yaml. Нужен только блок правил — переключитесь на «Только правила» выше.'),
+          el('p', { class: 'gx-hint' }, 'Вставьте ключ или подписку https:// для сборки готового aegis-mihomo.yaml.'),
         );
         return;
       }
@@ -2097,7 +2125,7 @@ function buildConfiguratorPanel(kind, my) {
       cfgState.wgConf = '';
       ta.value = '';
       updateWg();
-    }, uploadLbl, 'Файл .conf обрабатывается локально и не попадает в сеть или ссылку');
+    }, uploadLbl, 'Файл .conf остаётся в браузере');
 
     function fetchAllowed(fresh = false) {
       fetchFailed = false;
@@ -2172,7 +2200,7 @@ function buildConfiguratorPanel(kind, my) {
         outBox.replaceChildren(
           ...[
             ...extras,
-            el('p', { class: 'gx-hint' }, 'Вставьте ваш .conf выше или загрузите файл с диска — страница заменит AllowedIPs и DNS, сохранив приватный ключ, Endpoint и параметры AmneziaWG. Ниже — шаблон:'),
+            el('p', { class: 'gx-hint' }, 'Вставьте или загрузите свой .conf — заменим только AllowedIPs и DNS.'),
             el('div', { class: 'ae-cfg__dl' }, dlSkel, dl(f)),
             el('div', { class: 'ae-cfg__preview' }, code(skel.content)),
           ].filter(Boolean),
@@ -2240,10 +2268,10 @@ function renderOut() {
       list = steps(
         { t: 'Скопируйте скачанные .json в /opt/etc/xray/configs/' + (st.xray === 'ext' ? ', а aegis-site.dat и aegis-ip.dat — в /opt/etc/xray/dat/.' : '.') },
         { t: 'Проверьте конфигурацию на роутере по SSH:', code: 'xkeen -xtest' },
-        { t: 'Перезапустите XKeen (и при желании поставьте aegis-xkeen-update.sh в cron для ежедневного обновления .dat):', code: 'xkeen -restart' },
+        { t: 'Перезапустите XKeen:', code: 'xkeen -restart' },
       );
       notes.push(
-        al('warning', 'warn', 'Резервные копии в /opt/etc/xray/configs/:', 'не оставляйте там старые копии вида 05_routing_bak.json или 05_routing (1).json — XKeen загружает все .json из папки и запуск сломается.'),
+        al('warning', 'warn', 'Не храните копии *_bak.json в /opt/etc/xray/configs/', '— XKeen читает все .json из папки.'),
         ok(outcome),
       );
       more.push(ipNote(), note('Правило force-proxy-redirect / force-proxy-tproxy стоит первым в 05_routing.json, чтобы сохранить принудительный VPN (DSCP 61) в XKeen 2.3+.'));
@@ -2639,7 +2667,7 @@ function renderFlow(activeBranch = null, queryLabel = null) {
   box.replaceChildren(
     el('div', { class: 'ae-flow__h' },
       el('span', { class: 'ae-flow__t' }, 'Схема маршрута и DNS'),
-      el('span', { class: 'gx-hint' }, queryLabel ? 'проверка: ' + queryLabel : 'как пойдёт трафик при этих настройках')),
+      queryLabel ? el('span', { class: 'gx-hint' }, 'проверка: ' + queryLabel) : null),
     el('div', { class: 'ae-flow__stage' },
       flowNode(
         'ae-nd ae-nd--filter',
@@ -2717,11 +2745,14 @@ function renderListsNote() {
   $('lists-note').hidden = false;
   $('lists-note').removeAttribute('hidden');
   const parts = [];
-  if (names.length) parts.push('В «ВК» есть не только порталы VK (' + joinRu(names) + '). ');
+  if (names.length) {
+    const sample = names.length > 1 ? names[0] + ' и др.' : names[0];
+    parts.push('В «ВК» есть внешние сайты холдинга (' + sample + '); ');
+  }
   parts.push(
-    '«RoscomVPN (рунет и банки)» собран из ',
+    '«RoscomVPN» собран из ',
     link('roscomvpn-geosite', 'https://github.com/hydraponique/roscomvpn-geosite'),
-    ' (MIT) без сайтов проверки IP и общих зон, подсети проверены через RIPEstat.',
+    ' и проверен в RIPEstat.',
   );
   $('lists-note-t').replaceChildren(...parts);
 }
@@ -2954,6 +2985,7 @@ function renderLookupMatch(res, q, idx) {
   let verdict = null;
   if (!resEmpty) {
     const branch = takesMatch ? 'match' : 'rest';
+    const verdictTone = takesMatch ? (st.act === 'direct' ? 'direct' : 'block') : 'vpn';
     const routeText = takesMatch
       ? (st.act === 'direct' ? 'Трафик пойдёт напрямую, мимо VPN' : 'Трафик будет заблокирован')
       : (APPS[st.app].side === 's' ? 'Трафик пройдёт через VPN-сервер' : 'Трафик пойдёт через VPN-сервер');
@@ -2962,7 +2994,7 @@ function renderLookupMatch(res, q, idx) {
         ? 'Список выбран, но в шаге 3 выключено «По доменам» — доменное правило не сработает.'
         : 'Список выбран, но в шаге 3 выключено «По сетям» — правило по сетям не сработает.')
       : null;
-    verdict = el('div', { class: 'ae-verdict' },
+    verdict = el('div', { class: 'ae-verdict ae-verdict--' + verdictTone },
       el('div', {}, el('b', {}, 'При текущих настройках: '), routeText, ' · ', describeBranchDns(branch)),
       layerWarn ? el('div', {}, layerWarn) : null);
   }
@@ -2985,9 +3017,9 @@ function renderLookupMatch(res, q, idx) {
       el('div', { class: 'ae-match__row' }, el('b', {}, 'Нет ни в одном списке Aegis')),
       subNotes,
       q.kind === 'domain'
-        ? el('span', { class: 'gx-hint' }, 'Проверены списки доменов. Если сайт открывается по IP-адресу, он может попасть под правило по сетям.')
+        ? el('span', { class: 'gx-hint' }, 'В списках доменов нет (при входе по IP проверьте адрес).')
         : null)];
-    if (verdict) nodes.push(verdict);
+    if (verdict) nodes.unshift(verdict);
     res.replaceChildren(...nodes);
     return;
   }
@@ -3013,7 +3045,7 @@ function renderLookupMatch(res, q, idx) {
         h.isPoint ? el('span', { class: 'gx-hint' }, '(точечный адрес)') : null),
       el('div', { class: 'ae-match__row' }, actNode));
   });
-  if (verdict) hitNodes.push(verdict);
+  if (verdict) hitNodes.unshift(verdict);
   res.replaceChildren(...hitNodes);
 }
 function runLookup(fresh = false) {
@@ -3348,7 +3380,7 @@ function renderExplorer() {
         el('div', { class: 'gx-seg', role: 'group', 'aria-label': 'Что показать внутри списков' }, modeBtns),
         el('div', { class: 'gx-search-in ae-insp__search' }, icon('search', true), searchInp)),
       el('div', { class: 'ae-insp__lists', role: 'group', 'aria-label': 'Фильтр по списку' }, listBtns),
-      el('p', { class: 'gx-hint ae-insp__hint' }, 'Нажмите на любой сайт, домен или подсеть — страница проверит маршрут и DNS на схеме.'),
+      el('p', { class: 'gx-hint ae-insp__hint' }, 'Нажмите элемент для проверки на схеме маршрута.'),
       el('div', { class: 'ae-insp__res', id: 'explorer-res' }));
     box.replaceChildren(el('details', { class: 'ae-sites', id: 'explorer-det' },
       el('summary', {}, 'Что внутри: сайты, домены и подсети'),
