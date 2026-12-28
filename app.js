@@ -809,12 +809,21 @@ function refreshShare() {
     qrBox.replaceChildren(node);
   }
 }
+const SHARE_BG_IDS = ['page', 'jump', 'dog', 'dog-tab', 'dog-mini'];
+function setShareBgInert(locked) {
+  for (const id of SHARE_BG_IDS) {
+    const node = $(id);
+    if (node) node.inert = locked;
+  }
+  if (!locked && $('dog') && $('dog-tab') && $('dog-mini') && $('s1')) dogMode();
+}
 function openShare() {
   const back = $('share-back');
   if (!back) return;
   refreshShare();
   back.hidden = false;
   back.removeAttribute('hidden');
+  setShareBgInert(true);
   const qrBtn = $('qr-btn');
   if (qrBtn) qrBtn.setAttribute('aria-expanded', 'true');
   const target = $('share-copy') || $('share-close') || $('share-sheet');
@@ -824,6 +833,7 @@ function closeShare() {
   const back = $('share-back');
   if (!back || back.hidden) return;
   back.hidden = true;
+  setShareBgInert(false);
   const qrBtn = $('qr-btn');
   if (qrBtn) {
     qrBtn.setAttribute('aria-expanded', 'false');
@@ -1706,7 +1716,8 @@ function buildConfiguratorPanel(kind, my) {
         btnLabel: 'Переключить на XKeen (mihomo)',
         onSwitch: () => switchCorePreserveKeys('router', 'xkeen-mihomo', 'xkeen'),
       } : null;
-      const files = res.ok && Array.isArray(res.files) ? res.files : [];
+      const hasFiles = Boolean(res.ok && Array.isArray(res.files) && (cfgState.xkeenMode !== 'full' || (Array.isArray(res.validNodes) && res.validNodes.length > 0) || !extracted.errors.length));
+      const files = hasFiles ? res.files : [];
       const dlSections = [];
       if (files.length > 1) {
         const allBtn = el('button', {
@@ -3432,11 +3443,14 @@ function dogHidden(v) {
   return false;
 }
 function dogMode() {
-  const d = $('dog'), tab = $('dog-tab'), phone = isPhone();
+  const d = $('dog'), tab = $('dog-tab'), mini = $('dog-mini'), phone = isPhone();
+  const shareOpen = Boolean($('share-back') && !$('share-back').hidden);
   document.documentElement.classList.toggle('ae-dog-off', phone && dog.hidden);
-  $('dog-mini').hidden = !phone || dog.hidden;
+  mini.hidden = !phone || dog.hidden;
+  mini.inert = shareOpen;
+  tab.inert = shareOpen;
   // Phone: the hidden 48 px link leaves the edge tab bottom-left (aegis.css), so a hide is always reversible.
-  if (phone) { d.hidden = true; tab.hidden = !dog.hidden; return; }
+  if (phone) { d.hidden = true; d.inert = shareOpen; tab.hidden = !dog.hidden; return; }
   d.hidden = false;
   const full = MQ.full.matches;
   d.classList.toggle('ae-dog--full', full);
@@ -3445,7 +3459,7 @@ function dogMode() {
   if (!dog.tucked) dog.peek = false;
   const away = dog.hidden || (dog.tucked && !dog.peek);
   d.classList.toggle('is-away', away);
-  d.inert = away;
+  d.inert = shareOpen || away;
   tab.hidden = !away;
 }
 function dogTick() {
