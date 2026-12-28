@@ -827,7 +827,7 @@ function makeStatsFixture(overrides = {}) {
         outside: ['aliexpress.ru', 'cian.ru'],
       },
       whitelist: {
-        title: 'Белый список и банки РФ',
+        title: 'RoscomVPN (рунет и банки)',
         whole: 65,
         point: 410,
         v4: 380,
@@ -1486,6 +1486,9 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       '.ae-more',
       '.ae-lookup__try',
       '.ae-verdict',
+      '.ae-insp',
+      '.ae-insp__top',
+      '.ae-insp__lists',
     ]) {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
@@ -1605,7 +1608,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         'Step 1 must mount all 4 lists in canonical order',
       );
       const wlBtn = env.$('lists').querySelector('[data-k="whitelist"]');
-      assert.ok(wlBtn && wlBtn.textContent.includes('Белый список и банки РФ'), '4th list must be «Белый список и банки РФ»');
+      assert.ok(wlBtn && wlBtn.textContent.includes('RoscomVPN (рунет и банки)'), '4th list must be «RoscomVPN (рунет и банки)»');
 
       // Stats loaded cleanly without warning chip (fresh fixture) and 4 rows.
       assert.equal(env.$('meta').querySelector('.gx-chip--warning'), null, 'Fresh build must not show stale warning chip');
@@ -3104,8 +3107,8 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         { q: '140.82.121.4', hit: false },
         { q: '2a02:6b8::1', hit: true, list: 'Яндекс', rule: '2a02:6b8::/32' },
         { q: '2001:db8::1', hit: false },
-        { q: 'nalog.ru', hit: true, list: 'Белый список и банки РФ', rule: 'nalog.ru' },
-        { q: '194.54.14.10', hit: true, list: 'Белый список и банки РФ', rule: '194.54.14.0/24' },
+        { q: 'nalog.ru', hit: true, list: 'RoscomVPN (рунет и банки)', rule: 'nalog.ru' },
+        { q: '194.54.14.10', hit: true, list: 'RoscomVPN (рунет и банки)', rule: '194.54.14.0/24' },
       ];
 
       for (const c of cases) {
@@ -3159,13 +3162,15 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       assert.ok(env.$('out').textContent.includes('ext:aegis-site.dat:vk'), 'Adding vk from lookup must update #out rules');
       assert.match(env.$('lookup-res').textContent, /Уже[\s\u00a0]+выбран[\s\u00a0]+в[\s\u00a0]+шаге[\s\u00a0]+1/i, 'Lookup result must refresh to "Уже выбран в шаге 1"');
 
-      // Service Explorer renders <details class="ae-sites"> with service chips; clicking a chip populates #lookup-in and triggers lookup.
+      // Service Explorer renders <details class="ae-sites"> with sites/domains/subnets inspector.
       const explorer = env.$('explorer');
       assert.equal(explorer.hidden, false, '#explorer must unhide after stats.json loads');
       const details = explorer.querySelector('details.ae-sites');
       assert.ok(details, '#explorer must render <details class="ae-sites">');
-      assert.ok(details.textContent.includes('Белый список и банки РФ'), '#explorer must include whitelist group');
-      const chips = details.querySelectorAll('button.gx-chip');
+      assert.ok(details.textContent.includes('RoscomVPN (рунет и банки)'), '#explorer must include whitelist group');
+      assert.ok(details.querySelector('.ae-insp__res'), '#explorer must render .ae-insp__res container');
+      const getInspChips = () => details.querySelector('.ae-insp__res').querySelectorAll('button.gx-chip');
+      const chips = getInspChips();
       assert.ok(chips.length >= 15, `Expected service chips across all 4 lists in #explorer, got ${chips.length}`);
 
       const aliChip = chips.find((c) => c.textContent.trim() === 'aliexpress.ru');
@@ -3188,6 +3193,93 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       if (env.$('lookup-res').hidden) { await sleep(110); await flush(12); }
       assert.equal(env.$('lookup-in').value, 'vkplay.ru', 'Clicking vk@vkplay.ru chip must populate vkplay.ru');
       assert.ok(env.$('lookup-res').querySelector('.ae-match--hit'), 'Lookup for vkplay.ru must hit');
+
+      // Domains & Subnets Inspector: select whitelist in Step 1 so whitelist hits activate direct branch + 77.88.8.8 verdict.
+      setLists(env, ['whitelist']);
+      selectApp(env, 'xray');
+      selectAction(env, 'direct');
+      setDomIp(env, true, true);
+      selectDns(env, 'cf');
+      await flush();
+
+      const domainsModeBtn = details.querySelector('[data-exp-mode="domains"]');
+      const subnetsModeBtn = details.querySelector('[data-exp-mode="subnets"]');
+      const wlFilterBtn = details.querySelector('[data-exp-list="whitelist"]');
+      const expSearch = env.$('explorer-q');
+      assert.ok(domainsModeBtn, '#explorer must render [data-exp-mode="domains"] button');
+      assert.ok(subnetsModeBtn, '#explorer must render [data-exp-mode="subnets"] button');
+      assert.ok(wlFilterBtn, '#explorer must render [data-exp-list="whitelist"] filter pill');
+      assert.ok(expSearch, '#explorer must render #explorer-q search input');
+
+      // Switch to domains mode + whitelist list filter.
+      domainsModeBtn.click();
+      wlFilterBtn.click();
+      await flush(12);
+      assert.equal(domainsModeBtn.getAttribute('aria-pressed'), 'true', 'Domains mode button must be aria-pressed="true"');
+      assert.equal(wlFilterBtn.getAttribute('aria-pressed'), 'true', 'Whitelist filter pill must be aria-pressed="true"');
+
+      const wlDomainChips = getInspChips();
+      const wlDomainTexts = wlDomainChips.map((c) => c.textContent.trim());
+      assert.ok(wlDomainTexts.includes('nalog.ru') && wlDomainTexts.includes('tbank.ru'), `Expected whitelist domain chips from mihomo/whitelist-domain.txt, got: ${wlDomainTexts.join(', ')}`);
+      assert.ok(!wlDomainTexts.includes('yandex.ru') && !wlDomainTexts.includes('vk.com'), 'Whitelist domain filter must exclude non-whitelist domains');
+
+      // Filter domain chips via #explorer-q without losing focus, then click narrowed domain chip.
+      expSearch.focus();
+      expSearch.value = 'nalog';
+      expSearch.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      assert.equal(env.document.activeElement, expSearch, 'Filtering via #explorer-q must preserve input focus');
+      const narrowedChips = getInspChips();
+      assert.deepEqual(
+        narrowedChips.map((c) => c.textContent.trim()),
+        ['nalog.ru'],
+        'Filtering whitelist domains by "nalog" must narrow chips to nalog.ru',
+      );
+
+      narrowedChips[0].click();
+      await flush(12);
+      if (env.$('lookup-res').hidden) { await sleep(110); await flush(12); }
+      assert.equal(env.$('lookup-in').value, 'nalog.ru', 'Clicking domain chip must populate #lookup-in');
+      assert.ok(env.$('lookup-res').querySelector('.ae-match--hit'), 'Clicking whitelist domain chip must hit in #lookup-res');
+      assert.ok(env.$('lookup-res').textContent.includes('RoscomVPN (рунет и банки)'));
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct.is-active'), 'Clicking selected whitelist domain chip must activate .ae-nd--direct in #flow');
+      assert.ok(env.$('flow').querySelector('.ae-nd--vpn.is-dim'), 'Clicking selected whitelist domain chip must dim .ae-nd--vpn in #flow');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict && verdict.textContent.includes('77.88.8.8') && /напрямую/i.test(verdict.textContent), `Expected direct 77.88.8.8 verdict for nalog.ru, got: ${verdict && verdict.textContent}`);
+      }
+
+      // Clear #explorer-q and switch to subnets mode + whitelist filter.
+      expSearch.value = '';
+      expSearch.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      subnetsModeBtn.click();
+      await flush(12);
+      assert.equal(subnetsModeBtn.getAttribute('aria-pressed'), 'true', 'Subnets mode button must be aria-pressed="true"');
+
+      const subnetChips = getInspChips();
+      const subnetTexts = subnetChips.map((c) => c.textContent.trim());
+      assert.deepEqual(
+        subnetTexts,
+        ['194.54.14.0/24', '2a00:1370::/32'],
+        `Expected whitelist CIDR chips from mihomo/whitelist-ip.txt, got: ${subnetTexts.join(', ')}`,
+      );
+      for (const chip of subnetChips) {
+        assert.ok(chip.classList.contains('gx-chip--mono'), `Subnet chip "${chip.textContent}" must have .gx-chip--mono class`);
+      }
+
+      subnetChips[0].click();
+      await flush(12);
+      if (env.$('lookup-res').hidden) { await sleep(110); await flush(12); }
+      assert.equal(env.$('lookup-in').value, '194.54.14.0/24', 'Clicking subnet chip must populate #lookup-in with CIDR');
+      assert.ok(env.$('lookup-res').querySelector('.ae-match--hit'), 'Clicking whitelist subnet chip must hit in #lookup-res');
+      assert.ok(env.$('lookup-res').textContent.includes('RoscomVPN (рунет и банки)'), 'Subnet lookup hit must display RoscomVPN (рунет и банки)');
+      assert.ok(env.$('lookup-res').textContent.includes('194.54.14.0/24'), 'Subnet lookup hit must display matched CIDR');
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct.is-active'), 'Clicking selected whitelist subnet chip must activate .ae-nd--direct in #flow');
+      assert.ok(env.$('flow').querySelector('.ae-nd--vpn.is-dim'), 'Clicking selected whitelist subnet chip must dim .ae-nd--vpn in #flow');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict && verdict.textContent.includes('77.88.8.8') && /напрямую/i.test(verdict.textContent), `Expected direct 77.88.8.8 verdict for 194.54.14.0/24, got: ${verdict && verdict.textContent}`);
+      }
     } finally {
       env.cleanup();
     }
@@ -3241,6 +3333,11 @@ describe('4. Optional Local Upstream Contract Check', () => {
       assert.ok(Number.isFinite(entry.domains) && entry.domains > 0, `Upstream list "${listKey}" must have domains > 0`);
       assert.ok(Number.isFinite(entry.v4) && entry.v4 > 0, `Upstream list "${listKey}" must have v4 > 0`);
     }
+    assert.equal(
+      upstream.lists.whitelist.title,
+      'RoscomVPN (рунет и банки)',
+      'Upstream whitelist title must be «RoscomVPN (рунет и банки)»',
+    );
 
     assert.equal(ALL_LIST_COMBOS.length, 15, 'Expected 15 non-empty 4-list combos');
 
