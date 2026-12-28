@@ -1995,6 +1995,143 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       );
     }
   });
+
+  test('Wave-3 (#85 #1, #3, #4): aegis.css gates — phone download grid min-content, nowrap result heading, and .ae-share-back z-index >= 60', () => {
+    const cssNoComments = aegisCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    const normalizeSel = (s) => s.replace(/'/g, '"').replace(/\s*>\s*/g, ' > ').replace(/\s+/g, ' ').trim();
+    const rules = [];
+    const parseCssBlock = (src, inPrint = false) => {
+      let i = 0;
+      const n = src.length;
+      while (i < n) {
+        while (i < n && /\s/.test(src[i])) i++;
+        if (i >= n) break;
+        const headerStart = i;
+        let quote = null;
+        while (i < n) {
+          const ch = src[i];
+          if (quote) {
+            if (ch === quote && src[i - 1] !== '\\') quote = null;
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '{' || ch === ';') {
+            break;
+          }
+          i++;
+        }
+        if (i >= n) break;
+        if (src[i] === ';') {
+          i++;
+          continue;
+        }
+        const header = src.slice(headerStart, i).trim();
+        i++;
+        const bodyStart = i;
+        let depth = 1;
+        quote = null;
+        while (i < n && depth > 0) {
+          const ch = src[i];
+          if (quote) {
+            if (ch === quote && src[i - 1] !== '\\') quote = null;
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '{') {
+            depth++;
+          } else if (ch === '}') {
+            depth--;
+            if (depth === 0) break;
+          }
+          i++;
+        }
+        const body = src.slice(bodyStart, i).trim();
+        if (src[i] === '}') i++;
+
+        if (header.startsWith('@')) {
+          const nextInPrint = inPrint || /^@media\b[^{]*\bprint\b/i.test(header);
+          if (!/^@keyframes\b/i.test(header)) {
+            parseCssBlock(body, nextInPrint);
+          }
+        } else if (!inPrint) {
+          const selectors = header.split(',').map(normalizeSel).filter(Boolean);
+          rules.push({ header, selectors, body });
+        }
+      }
+    };
+    parseCssBlock(cssNoComments, false);
+
+    // #85 #1: [data-device="phone"] .ae-cfg__dl-grid > .ga-btn must include min-width: min-content and avoid percentage pill crushing
+    const dlGridPhoneRules = rules.filter((r) => r.selectors.includes('[data-device="phone"] .ae-cfg__dl-grid > .ga-btn'));
+    assert.ok(
+      dlGridPhoneRules.length >= 1,
+      'aegis.css must define [data-device="phone"] .ae-cfg__dl-grid > .ga-btn',
+    );
+    const dlGridDecls = dlGridPhoneRules.map((r) => r.body).join('; ');
+    assert.match(
+      dlGridDecls,
+      /\bmin-width\s*:\s*min-content\b/i,
+      `[data-device="phone"] .ae-cfg__dl-grid > .ga-btn must declare min-width: min-content, got: ${dlGridDecls}`,
+    );
+    assert.doesNotMatch(
+      dlGridDecls,
+      /\bflex\s*:[^;]*(?:calc\(\s*50%|46%)/i,
+      `[data-device="phone"] .ae-cfg__dl-grid > .ga-btn must not crush pills with 50%/46% flex-basis: ${dlGridDecls}`,
+    );
+
+    const dlDatPhoneRules = rules.filter((r) => r.selectors.includes('[data-device="phone"] .ae-cfg__dl-dat > .ga-btn'));
+    assert.ok(
+      dlDatPhoneRules.length >= 1,
+      'aegis.css must define [data-device="phone"] .ae-cfg__dl-dat > .ga-btn',
+    );
+    const dlDatDecls = dlDatPhoneRules.map((r) => r.body).join('; ');
+    assert.doesNotMatch(
+      dlDatDecls,
+      /\bflex\s*:[^;]*(?:calc\(\s*50%|46%)/i,
+      `[data-device="phone"] .ae-cfg__dl-dat > .ga-btn must not crush pills with 50%/46% flex-basis: ${dlDatDecls}`,
+    );
+
+    // #85 #3: .ae-res__t > .ae-h must enforce flex-wrap: nowrap so long headings stay beside #res-ic
+    const resHeadingRules = rules.filter((r) => r.selectors.includes('.ae-res__t > .ae-h') || r.selectors.includes('.ae-res__t .ae-h'));
+    assert.ok(
+      resHeadingRules.length >= 1,
+      'aegis.css must define .ae-res__t > .ae-h (or equivalent) rule',
+    );
+    const resHeadingDecls = resHeadingRules.map((r) => r.body).join('; ');
+    assert.match(
+      resHeadingDecls,
+      /\bflex-wrap\s*:\s*nowrap\b/i,
+      `.ae-res__t > .ae-h must declare flex-wrap: nowrap, got: ${resHeadingDecls}`,
+    );
+
+    // #85 #4: .ae-share-back must have z-index >= 60 and strictly above .ae-dog-tab
+    const collectZIndex = (pred) => {
+      const vals = [];
+      for (const r of rules) {
+        if (!r.selectors.some(pred)) continue;
+        for (const m of r.body.matchAll(/\bz-index\s*:\s*(-?\d+)\b/gi)) {
+          vals.push(Number(m[1]));
+        }
+      }
+      return vals;
+    };
+    const shareBackZList = collectZIndex((s) => s === '.ae-share-back' || s.endsWith('.ae-share-back'));
+    assert.ok(
+      shareBackZList.length >= 1,
+      'aegis.css must define numeric z-index on .ae-share-back',
+    );
+    const shareBackZ = shareBackZList.at(-1);
+    assert.ok(
+      Number.isFinite(shareBackZ) && shareBackZ >= 60,
+      `.ae-share-back z-index must be >= 60, got: ${shareBackZ}`,
+    );
+    const dogTabZList = collectZIndex((s) => s === '.ae-dog-tab' || s.endsWith('.ae-dog-tab'));
+    if (dogTabZList.length > 0) {
+      const dogTabZ = dogTabZList.at(-1);
+      assert.ok(
+        shareBackZ > dogTabZ,
+        `.ae-share-back z-index (${shareBackZ}) must be strictly greater than .ae-dog-tab z-index (${dogTabZ})`,
+      );
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3277,6 +3414,175 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.equal(built255.ok, true);
       assert.equal(built255.config['routing-mark'], 255, 'xkeen flavor with entwareMark: 255 must set config["routing-mark"] === 255');
       assert.match(extractTextResult(built255), /^routing-mark:\s*255$/m);
+    }
+  });
+
+  test('Wave-3 Corner-Case Stress (AegisCfg): messy Telegram dump with emojis, Cyrillic prose, duplicates, IPv6, Punycode IDN, URL-encoded Cyrillic+emoji #remark, SS-2022 & Base64 blob', () => {
+    const { cfg } = loadAegisCfg();
+
+    const UUID_1 = '12345678-9abc-4def-8123-456789abcdef';
+    const PBK_1 = 'StressRealityPubKey9876543210ABC';
+    const SID_1 = 'deadbeef';
+    const TROJAN_PASS = 'Tr0j4nStr3ssPass99';
+    const SS_SRV_KEY = 'ServerKeyStressA111111111111111111111111111=';
+    const SS_USR_KEY = 'UserKeyStressB222222222222222222222222222=';
+    const SS_PASS = `${SS_SRV_KEY}:${SS_USR_KEY}`;
+    const UUID_4 = 'fedcba98-7654-4321-9876-543210fedcba';
+
+    const KEY_IPV6 = `vless://${UUID_1}@[2001:db8::1]:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${PBK_1}&sid=${SID_1}&fp=chrome&sni=gateway.icloud.com#%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%20%F0%9F%9A%80`;
+    const KEY_IDN = `trojan://${TROJAN_PASS}@xn--80a1acny.xn--p1ai:443?security=tls&sni=xn--80a1acny.xn--p1ai&alpn=h2,http%2F1.1&fp=chrome#%D0%A0%D0%B5%D0%B7%D0%B5%D1%80%D0%B2%20%F0%9F%9B%A1`;
+    const KEY_SS2022 = `ss://${b64('2022-blake3-aes-256-gcm:' + SS_PASS)}@ss2022.example.net:8443#SS2022-%D0%A3%D0%B7%D0%B5%D0%BB`;
+    const KEY_B64_VLESS = `vless://${UUID_4}@b64node.example.org:443?type=ws&security=tls&path=%2Fws&host=b64node.example.org&sni=b64node.example.org#B64-%D0%9D%D0%BE%D0%B4%D0%B0`;
+    const B64_BLOB = b64(`${KEY_IDN}\n${KEY_B64_VLESS}`);
+
+    const messyTelegramDump = [
+      'Forwarded from ⚡️ VPN Клуб «Антенка» 🛰',
+      'Привет! Держи свежие ключи для роутера — копируй прямо всё сообщение целиком 👇🔥',
+      '',
+      `1️⃣ Основной IPv6: «${KEY_IPV6}» — работает быстро!`,
+      `🔁 Дубль того же ключа в скобках: (${KEY_IPV6}).`,
+      `2️⃣ Резерв на РФ-домене: \`${KEY_IDN}\`;`,
+      `3️⃣ Shadowsocks 2022 🚀: ${KEY_SS2022}!`,
+      `4️⃣ Подписка Base64 📦: ${B64_BLOB}`,
+      '',
+      '⚠️ Если не открывается — проверь DNS и перезагрузи роутер 🙌',
+    ].join('\n');
+
+    const extracted = cfg.extractInputs(messyTelegramDump);
+    assert.equal(extracted.errors.length, 0, `Messy Telegram dump should extract cleanly with zero errors: ${JSON.stringify(extracted.errors)}`);
+    assert.equal(extracted.subs.length, 0, 'No https:// subscriptions expected in this stress dump');
+    assert.equal(extracted.nodes.length, 4, `Expected exactly 4 deduplicated nodes, got ${extracted.nodes.length}`);
+    assert.ok(
+      extracted.warnings.some((w) => /повторяющ/i.test(w) && w.includes('2')),
+      `Expected duplicate-skip warning mentioning 2 skipped duplicates, got: ${JSON.stringify(extracted.warnings)}`,
+    );
+
+    const [nIpv6, nIdn, nSs, nB64] = extracted.nodes;
+    assert.equal(nIpv6.proto, 'vless');
+    assert.equal(nIpv6.host, '2001:db8::1');
+    assert.equal(nIpv6.port, 443);
+    assert.equal(nIpv6.ipv6, true);
+    assert.equal(nIpv6.remark, 'Москва 🚀');
+    assert.equal(nIpv6.uuid, UUID_1);
+    assert.equal(nIpv6.reality.pbk, PBK_1);
+
+    assert.equal(nIdn.proto, 'trojan');
+    assert.equal(nIdn.host, 'xn--80a1acny.xn--p1ai');
+    assert.equal(nIdn.port, 443);
+    assert.equal(nIdn.ipv6, false);
+    assert.equal(nIdn.remark, 'Резерв 🛡');
+    assert.equal(nIdn.password, TROJAN_PASS);
+
+    assert.equal(nSs.proto, 'ss');
+    assert.equal(nSs.host, 'ss2022.example.net');
+    assert.equal(nSs.port, 8443);
+    assert.equal(nSs.method, '2022-blake3-aes-256-gcm');
+    assert.equal(nSs.password, SS_PASS);
+    assert.equal(nSs.remark, 'SS2022-Узел');
+
+    assert.equal(nB64.proto, 'vless');
+    assert.equal(nB64.host, 'b64node.example.org');
+    assert.equal(nB64.port, 443);
+    assert.equal(nB64.net, 'ws');
+    assert.equal(nB64.security, 'tls');
+    assert.equal(nB64.remark, 'B64-Нода');
+
+    // Secret-free maskSecretSummary across all 4 nodes
+    const allSecrets = [
+      UUID_1, UUID_1.slice(0, 8), PBK_1, SID_1,
+      TROJAN_PASS, SS_PASS, SS_SRV_KEY, SS_USR_KEY,
+      UUID_4, UUID_4.slice(0, 8),
+    ];
+    const summaries = extracted.nodes.map((node, i) => cfg.maskSecretSummary(node, `proxy-${i + 1}`));
+    assert.ok(summaries[0].includes('proxy-1') && summaries[0].includes('Москва 🚀') && summaries[0].includes('[2001:db8::1]:443'), `Unexpected IPv6 summary: ${summaries[0]}`);
+    assert.ok(summaries[1].includes('proxy-2') && summaries[1].includes('Резерв 🛡') && summaries[1].includes('xn--80a1acny.xn--p1ai:443'), `Unexpected IDN summary: ${summaries[1]}`);
+    assert.ok(summaries[2].includes('proxy-3') && summaries[2].includes('SS2022-Узел') && summaries[2].includes('2022-blake3-aes-256-gcm'), `Unexpected SS-2022 summary: ${summaries[2]}`);
+    assert.ok(summaries[3].includes('proxy-4') && summaries[3].includes('B64-Нода') && summaries[3].includes('b64node.example.org:443'), `Unexpected Base64 node summary: ${summaries[3]}`);
+    for (const s of summaries) {
+      for (const sec of allSecrets) {
+        assert.ok(!s.includes(sec), `maskSecretSummary leaked secret "${sec}": ${s}`);
+      }
+    }
+
+    // Clean Xray JSON generation (XKeen 5-file modular bundle + standalone Xray client)
+    const xkeenBuilt = cfg.buildXkeenFiles({
+      nodes: extracted.nodes,
+      subs: extracted.subs,
+      lists: ['yandex', 'whitelist'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      entwareMark: 255,
+    });
+    assert.equal(xkeenBuilt.ok, true);
+    const xkFiles = extractFileMap(xkeenBuilt);
+    assert.deepEqual(
+      [...xkFiles.keys()],
+      ['04_outbounds.json', '00_observatory.json', '05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
+    );
+    for (const [fname, body] of xkFiles.entries()) {
+      if (fname.endsWith('.json')) {
+        assert.doesNotThrow(() => JSON.parse(body), `${fname} must be valid JSON`);
+      }
+    }
+    const obJson = JSON.parse(xkFiles.get('04_outbounds.json'));
+    const proxyObs = obJson.outbounds.filter((o) => o.tag.startsWith('proxy-'));
+    assert.equal(proxyObs.length, 4, '04_outbounds.json must contain all 4 deduplicated proxy outbounds');
+    for (const po of proxyObs) {
+      assert.equal(po.settings.vnext, undefined, `${po.tag} must use Xray v26 flat settings (no vnext)`);
+      assert.equal(po.settings.servers, undefined, `${po.tag} must use Xray v26 flat settings (no servers)`);
+      assert.equal(po.streamSettings.sockopt.mark, 255, `${po.tag} must carry entwareMark 255`);
+    }
+    assert.equal(proxyObs[0].settings.address, '2001:db8::1');
+    assert.equal(proxyObs[1].settings.address, 'xn--80a1acny.xn--p1ai');
+    assert.equal(proxyObs[2].settings.method, '2022-blake3-aes-256-gcm');
+    assert.equal(proxyObs[2].settings.password, SS_PASS);
+    assert.equal(proxyObs[3].settings.address, 'b64node.example.org');
+
+    const xrayClient = cfg.buildXrayClientConfig({
+      nodes: extracted.nodes,
+      lists: ['yandex', 'whitelist'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+    });
+    assert.equal(xrayClient.ok, true);
+    const xcJson = JSON.parse(extractTextResult(xrayClient));
+    assert.ok(xcJson.observatory && Array.isArray(xcJson.routing.balancers));
+    assert.equal(xcJson.outbounds.filter((o) => o.tag.startsWith('proxy-')).length, 4);
+
+    // Clean Mihomo YAML generation (client + xkeen flavors)
+    for (const flavor of ['client', 'xkeen']) {
+      const mhBuilt = cfg.buildMihomoConfig({
+        flavor,
+        nodes: extracted.nodes,
+        subs: extracted.subs,
+        lists: ['yandex', 'whitelist'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        entwareMark: flavor === 'xkeen' ? 255 : 0,
+      });
+      assert.equal(mhBuilt.ok, true, `buildMihomoConfig (${flavor}) must succeed`);
+      assert.equal(mhBuilt.hasProxies, true);
+      assert.equal(mhBuilt.validNodes.length, 4);
+      assert.equal(mhBuilt.config.proxies.length, 4);
+      const yaml = extractTextResult(mhBuilt);
+      assert.ok(!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(yaml), `${flavor} YAML must not contain raw control characters`);
+      assert.doesNotMatch(yaml, /:\s*(?:undefined|NaN)\s*$/m, `${flavor} YAML must not emit undefined/NaN scalars`);
+      assert.ok(yaml.includes('"2001:db8::1"'), `${flavor} YAML must quote IPv6 address`);
+      assert.ok(yaml.includes('xn--80a1acny.xn--p1ai'), `${flavor} YAML must include Punycode IDN host`);
+      assert.ok(yaml.includes('2022-blake3-aes-256-gcm'), `${flavor} YAML must include SS-2022 cipher`);
+      assert.ok(yaml.includes(`"${SS_PASS}"`), `${flavor} YAML must quote SS-2022 colon password`);
+      assert.ok(yaml.includes('b64node.example.org'), `${flavor} YAML must include decoded Base64 node`);
+      assert.ok(yaml.includes('"Москва 🚀"'), `${flavor} YAML must cleanly quote Cyrillic+emoji proxy name`);
+      assert.ok(yaml.includes('respect-rules: true') && yaml.includes('proxy-server-nameserver:') && yaml.includes('MATCH,PROXY'));
     }
   });
 });
@@ -5044,6 +5350,316 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         occurrences.length <= 1,
         `Cross-core warning alert must NOT repeat "не поддерживает" twice (found ${occurrences.length}): ${alertText}`,
       );
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-3 (#85 #2): invalid & WireGuard paste on #fe (По ключу VPN) omits .ae-cfg__dl & .ae-cfg__tabs with warning, clearing restores starter files', async () => {
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'xkeen');
+
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl, '#cfg-keys must be mounted on #fe in full mode');
+      assert.equal(keysEl.value, '', '#cfg-keys must start empty on #fe');
+      const getCfgOut = () => {
+        const box = env.$('out').querySelector('.ae-cfg__out');
+        assert.ok(box, '.ae-cfg__out must be mounted on #fe');
+        return box;
+      };
+
+      // Initial empty state renders 3 starter template files and zero configurator warnings.
+      assert.ok(getCfgOut().querySelector('.ae-cfg__dl'), 'Initial empty #fe must render .ae-cfg__dl starter downloads');
+      assert.ok(getCfgOut().querySelector('.ae-cfg__tabs'), 'Initial empty #fe must render .ae-cfg__tabs preview tabs');
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__tabs [role="tab"]').length, 3, 'Initial empty #fe must have 3 starter file tabs');
+      assert.ok(env.$('cfg-tabpanel'), 'Initial empty #fe must render #cfg-tabpanel');
+      assert.equal(getCfgOut().querySelectorAll('.gx-al--warning').length, 0, 'Initial empty #fe must have zero .gx-al--warning inside .ae-cfg__out');
+
+      // 1. Paste unrecognized garbage text -> omit .ae-cfg__dl and .ae-cfg__tabs, show .gx-al--warning
+      keysEl.value = 'random-broken-key';
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__dl').length, 0, '#fe with "random-broken-key" must omit .ae-cfg__dl');
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__tabs').length, 0, '#fe with "random-broken-key" must omit .ae-cfg__tabs');
+      assert.equal(Boolean(env.$('cfg-tabpanel')), false, '#fe with "random-broken-key" must omit #cfg-tabpanel');
+      {
+        const warns = getCfgOut().querySelectorAll('.gx-al--warning');
+        assert.ok(warns.length >= 1, '#fe with "random-broken-key" must render .gx-al--warning inside .ae-cfg__out');
+        assert.match(warns.map((w) => w.textContent).join(' '), /[А-Яа-яЁё]/, 'Diagnostic warning must be in Russian');
+      }
+
+      // 2. Paste WireGuard .conf -> omit .ae-cfg__dl and .ae-cfg__tabs, show WireGuard .gx-al--warning
+      keysEl.value = '[Interface]\nPrivateKey = abc';
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__dl').length, 0, '#fe with WireGuard .conf must omit .ae-cfg__dl');
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__tabs').length, 0, '#fe with WireGuard .conf must omit .ae-cfg__tabs');
+      assert.equal(Boolean(env.$('cfg-tabpanel')), false, '#fe with WireGuard .conf must omit #cfg-tabpanel');
+      {
+        const warns = getCfgOut().querySelectorAll('.gx-al--warning');
+        assert.ok(warns.length >= 1, '#fe with WireGuard .conf must render .gx-al--warning inside .ae-cfg__out');
+        const warnText = warns.map((w) => w.textContent).join(' ');
+        assert.match(warnText, /WireGuard/i, `WireGuard warning on #fe must mention WireGuard: ${warnText}`);
+        assert.match(warnText, /[А-Яа-яЁё]/, `WireGuard warning on #fe must be in Russian: ${warnText}`);
+      }
+
+      // 3. Clear #cfg-keys via input -> starter template files return cleanly with zero configurator warnings
+      keysEl.value = '';
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.ok(getCfgOut().querySelector('.ae-cfg__dl'), 'Clearing #cfg-keys must restore .ae-cfg__dl');
+      assert.ok(findButtonByText(getCfgOut(), /Скачать все файлы \(3\)/i), 'Clearing #cfg-keys must restore "Скачать все файлы (3)"');
+      assert.ok(getCfgOut().querySelector('.ae-cfg__tabs'), 'Clearing #cfg-keys must restore .ae-cfg__tabs');
+      assert.deepEqual(
+        getCfgOut().querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim()),
+        ['05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
+        'Clearing #cfg-keys must restore the 3 starter template file tabs',
+      );
+      assert.ok(env.$('cfg-tabpanel')?.querySelector('code')?.textContent.trim().length > 0, 'Clearing #cfg-keys must restore non-empty #cfg-tabpanel');
+      assert.equal(getCfgOut().querySelectorAll('.gx-al--warning').length, 0, 'Clearing #cfg-keys must clear .gx-al--warning inside .ae-cfg__out');
+
+      // 4. Repeat invalid paste and clear via #cfg-clear button
+      keysEl.value = 'random-broken-key';
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__dl').length, 0);
+      const clearBtn = env.$('cfg-clear');
+      assert.ok(clearBtn, '#cfg-clear button must exist on #fe');
+      clearBtn.click();
+      await flush();
+      assert.equal(keysEl.value, '');
+      assert.ok(getCfgOut().querySelector('.ae-cfg__dl'), 'Clicking #cfg-clear must restore .ae-cfg__dl');
+      assert.ok(getCfgOut().querySelector('.ae-cfg__tabs'), 'Clicking #cfg-clear must restore .ae-cfg__tabs');
+      assert.equal(getCfgOut().querySelectorAll('.gx-al--warning').length, 0, 'Clicking #cfg-clear must clear .gx-al--warning inside .ae-cfg__out');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-3 (#85 #4): Share QR modal isolates background with #page.inert = true and restores false on Escape, #share-close, and backdrop click', async () => {
+    const env = createSandbox({ hash: '#fh' });
+    try {
+      await flush();
+      const page = env.$('page');
+      const qrBtn = env.$('qr-btn');
+      const shareBack = env.$('share-back');
+      const shareSheet = env.$('share-sheet');
+      const shareClose = env.$('share-close');
+
+      assert.ok(page && qrBtn && shareBack && shareSheet && shareClose);
+      assert.equal(page.inert, false, '#page.inert must start false');
+      assert.equal(shareBack.hidden, true);
+
+      // 1. Open -> #page.inert === true; Escape -> #page.inert === false
+      qrBtn.click();
+      await flush();
+      assert.equal(shareBack.hidden, false);
+      assert.equal(page.inert, true, 'Opening #qr-btn must set #page.inert === true');
+      assert.equal(shareBack.inert, false, '#share-back modal container must NOT be inert');
+      assert.equal(shareSheet.inert, false, '#share-sheet dialog must NOT be inert');
+
+      env.document.dispatchEvent(new MockEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flush();
+      assert.equal(shareBack.hidden, true);
+      assert.equal(page.inert, false, 'Closing Share QR via Escape must restore #page.inert === false');
+
+      // 2. Open -> #page.inert === true; #share-close -> #page.inert === false
+      qrBtn.click();
+      await flush();
+      assert.equal(page.inert, true, 'Re-opening #qr-btn must set #page.inert === true');
+
+      shareClose.click();
+      await flush();
+      assert.equal(shareBack.hidden, true);
+      assert.equal(page.inert, false, 'Closing Share QR via #share-close must restore #page.inert === false');
+
+      // 3. Dismiss #dog -> open #qr-btn -> backdrop click -> #page.inert === false & #dog-tab usable
+      const dogHide = env.$('dog-hide');
+      if (dogHide) {
+        dogHide.click();
+        await flush();
+      }
+      qrBtn.click();
+      await flush();
+      assert.equal(page.inert, true, 'Opening #qr-btn with dismissed dog must set #page.inert === true');
+
+      shareBack.click();
+      await flush();
+      assert.equal(shareBack.hidden, true);
+      assert.equal(page.inert, false, 'Closing Share QR via backdrop click must restore #page.inert === false');
+      assert.equal(env.$('dog-tab').inert, false, '#dog-tab must not remain inert after Share QR closes');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-3 Corner-Case Stress (DOM): messy Telegram dump live Step-1/Step-3/DNS toggling updates #cfg-tabpanel and #flow with zero secret leaks', async () => {
+    const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+    const UUID_1 = '12345678-9abc-4def-8123-456789abcdef';
+    const PBK_1 = 'StressRealityPubKey9876543210ABC';
+    const SID_1 = 'deadbeef';
+    const TROJAN_PASS = 'Tr0j4nStr3ssPass99';
+    const SS_SRV_KEY = 'ServerKeyStressA111111111111111111111111111=';
+    const SS_USR_KEY = 'UserKeyStressB222222222222222222222222222=';
+    const SS_PASS = `${SS_SRV_KEY}:${SS_USR_KEY}`;
+    const UUID_4 = 'fedcba98-7654-4321-9876-543210fedcba';
+
+    const KEY_IPV6 = `vless://${UUID_1}@[2001:db8::1]:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${PBK_1}&sid=${SID_1}&fp=chrome&sni=gateway.icloud.com#%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%20%F0%9F%9A%80`;
+    const KEY_IDN = `trojan://${TROJAN_PASS}@xn--80a1acny.xn--p1ai:443?security=tls&sni=xn--80a1acny.xn--p1ai&alpn=h2,http%2F1.1&fp=chrome#%D0%A0%D0%B5%D0%B7%D0%B5%D1%80%D0%B2%20%F0%9F%9B%A1`;
+    const KEY_SS2022 = `ss://${b64('2022-blake3-aes-256-gcm:' + SS_PASS)}@ss2022.example.net:8443#SS2022-%D0%A3%D0%B7%D0%B5%D0%BB`;
+    const KEY_B64_VLESS = `vless://${UUID_4}@b64node.example.org:443?type=ws&security=tls&path=%2Fws&host=b64node.example.org&sni=b64node.example.org#B64-%D0%9D%D0%BE%D0%B4%D0%B0`;
+    const B64_BLOB = b64(`${KEY_IDN}\n${KEY_B64_VLESS}`);
+
+    const messyTelegramDump = [
+      'Forwarded from ⚡️ VPN Клуб «Антенка» 🛰',
+      'Привет! Держи свежие ключи для роутера 👇🔥',
+      `1️⃣ «${KEY_IPV6}»`,
+      `🔁 Дубль: (${KEY_IPV6}).`,
+      `2️⃣ \`${KEY_IDN}\`;`,
+      `3️⃣ ${KEY_SS2022}!`,
+      `4️⃣ Подписка Base64 📦: ${B64_BLOB}`,
+    ].join('\n');
+
+    const secretNeedles = [
+      UUID_1, UUID_1.slice(0, 8), PBK_1, SID_1,
+      TROJAN_PASS, SS_PASS, SS_SRV_KEY, SS_USR_KEY,
+      UUID_4, UUID_4.slice(0, 8), B64_BLOB.slice(0, 24),
+      'vless://', 'trojan://', 'ss://',
+    ];
+
+    const clickTabByName = async (env, filename) => {
+      const tab = env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').find((t) => t.textContent.trim() === filename);
+      assert.ok(tab, `Expected file preview tab "${filename}"`);
+      tab.click();
+      await flush();
+      return env.$('cfg-tabpanel').querySelector('code').textContent;
+    };
+
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'xkeen');
+
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl);
+      keysEl.value = messyTelegramDump;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      // 1. Verify exact 4 deduplicated node chips, decoded Cyrillic+emoji remarks, and zero secret leaks in .ae-cfg__nodes
+      const nodesBox = env.$('out').querySelector('.ae-cfg__nodes');
+      assert.ok(nodesBox, '.ae-cfg__nodes must render after pasting messy Telegram dump');
+      const nodeChips = nodesBox.querySelectorAll('.gx-chip');
+      assert.equal(nodeChips.length, 4, `Expected 4 deduplicated node chips, got ${nodeChips.length}`);
+      const nodesText = nodesBox.textContent;
+      for (const expectedFrag of ['proxy-1', 'Москва 🚀', '[2001:db8::1]:443', 'proxy-2', 'xn--80a1acny.xn--p1ai:443', 'proxy-3', 'SS2022-Узел', 'proxy-4', 'b64node.example.org:443']) {
+        assert.ok(nodesText.includes(expectedFrag), `.ae-cfg__nodes missing "${expectedFrag}": ${nodesText}`);
+      }
+      for (const sec of secretNeedles) {
+        assert.ok(!nodesText.includes(sec), `.ae-cfg__nodes leaked secret "${sec}": ${nodesText}`);
+      }
+
+      // 2. Verify all 5 XKeen tabs and valid JSON in 04_outbounds.json & 05_routing.json
+      assert.deepEqual(
+        env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim()),
+        ['04_outbounds.json', '00_observatory.json', '05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
+      );
+      const obPanelJson = JSON.parse(await clickTabByName(env, '04_outbounds.json'));
+      assert.equal(obPanelJson.outbounds.filter((o) => o.tag.startsWith('proxy-')).length, 4);
+      assert.equal(obPanelJson.outbounds[0].settings.address, '2001:db8::1');
+      assert.equal(obPanelJson.outbounds[1].settings.address, 'xn--80a1acny.xn--p1ai');
+      assert.equal(obPanelJson.outbounds[2].settings.method, '2022-blake3-aes-256-gcm');
+      assert.equal(obPanelJson.outbounds[3].settings.address, 'b64node.example.org');
+
+      // 3. Step-1 live toggling updates #cfg-tabpanel (05_routing.json) & #flow while keeping #cfg-keys intact
+      const rtBefore = JSON.parse(await clickTabByName(env, '05_routing.json'));
+      assert.ok(rtBefore.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:whitelist') && r.outboundTag === 'direct'));
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct'));
+      assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ') && env.$('flow').textContent.includes('1.1.1.1'));
+
+      setLists(env, ['yandex', 'vk']);
+      await flush();
+      assert.equal(env.$('cfg-keys').value, messyTelegramDump, 'Step-1 toggle must keep messy #cfg-keys intact');
+      const rtStep1 = JSON.parse(await clickTabByName(env, '05_routing.json'));
+      const step1DomRule = rtStep1.routing.rules.find((r) => Array.isArray(r.domain));
+      assert.ok(step1DomRule && step1DomRule.domain.includes('ext:aegis-site.dat:yandex') && step1DomRule.domain.includes('ext:aegis-site.dat:vk'));
+      assert.ok(!step1DomRule.domain.includes('ext:aegis-site.dat:whitelist') && !step1DomRule.domain.includes('ext:aegis-site.dat:ru-services'));
+      assert.ok(env.$('flow').textContent.includes('Яндекс') && env.$('flow').textContent.includes('ВК'));
+      assert.ok(!env.$('flow').textContent.includes('RoscomVPN'));
+
+      // 4. Step-3 action & dom/ip live toggling updates #cfg-tabpanel & #flow
+      selectAction(env, 'block');
+      await flush();
+      const rtBlock = JSON.parse(await clickTabByName(env, '05_routing.json'));
+      assert.ok(rtBlock.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:vk') && r.outboundTag === 'block'));
+      assert.ok(env.$('flow').querySelector('.ae-nd--block'), '#flow must switch to .ae-nd--block on Step-3 block toggle');
+      assert.equal(env.$('flow').querySelector('.ae-nd--direct'), null);
+
+      setDomIp(env, true, false);
+      await flush();
+      const rtDomOnly = JSON.parse(await clickTabByName(env, '05_routing.json'));
+      assert.ok(rtDomOnly.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:yandex')));
+      assert.equal(
+        rtDomOnly.routing.rules.some((r) => Array.isArray(r.ip) && r.ip.includes('ext:aegis-ip.dat:yandex')),
+        false,
+        'Disabling IP in Step 3 must remove ext:aegis-ip.dat:* rule from 05_routing.json',
+      );
+      assert.ok(env.$('flow').textContent.includes('только домены'));
+
+      selectAction(env, 'direct');
+      setDomIp(env, true, true);
+      await flush();
+
+      // 5. Step-3 DNS live toggling (cf -> gg -> off -> cf) updates #cfg-tabpanel (02_dns.json) & #flow
+      selectDns(env, 'gg');
+      await flush();
+      const dnsGg = JSON.parse(await clickTabByName(env, '02_dns.json'));
+      assert.ok(dnsGg.dns.servers.includes('8.8.8.8') && !dnsGg.dns.servers.includes('1.1.1.1'));
+      assert.ok(env.$('flow').textContent.includes('8.8.8.8') && !env.$('flow').textContent.includes('1.1.1.1'));
+
+      selectDns(env, 'off');
+      await flush();
+      const tabsOff = env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim());
+      assert.ok(!tabsOff.includes('02_dns.json'), 'DNS=off must remove 02_dns.json tab');
+      assert.equal(tabsOff.length, 4);
+      assert.ok(env.$('cfg-tabpanel').querySelector('code').textContent.trim().length > 0, '#cfg-tabpanel must remain populated when DNS tab is removed');
+      assert.ok(!env.$('flow').textContent.includes('1.1.1.1') && !env.$('flow').textContent.includes('8.8.8.8'));
+
+      selectDns(env, 'cf');
+      await flush();
+      const dnsCf = JSON.parse(await clickTabByName(env, '02_dns.json'));
+      assert.ok(dnsCf.dns.servers.includes('1.1.1.1'));
+      assert.ok(env.$('flow').textContent.includes('1.1.1.1') && env.$('flow').textContent.includes('77.88.8.8'));
+
+      // 6. Switch to #fc (xkeen-mihomo) preserving messy rawKeys -> clean YAML live updates on DNS toggle
+      selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
+      await flush();
+      assert.equal(env.$('cfg-keys').value, messyTelegramDump);
+      const yamlCf = env.$('out').querySelector('.ae-cfg__preview code').textContent;
+      assert.ok(yamlCf.includes('"2001:db8::1"') && yamlCf.includes('xn--80a1acny.xn--p1ai') && yamlCf.includes('"Москва 🚀"') && yamlCf.includes('2022-blake3-aes-256-gcm'));
+      assert.ok(yamlCf.includes('cloudflare-dns.com') && yamlCf.includes('respect-rules: true'));
+      selectDns(env, 'gg');
+      await flush();
+      const yamlGg = env.$('out').querySelector('.ae-cfg__preview code').textContent;
+      assert.ok(yamlGg.includes('dns.google') && !yamlGg.includes('cloudflare-dns.com'));
+
+      // 7. Zero secret leak in location.hash, #share-url, clipboard, storage, and fetch URLs
+      env.$('qr-btn').click();
+      await flush();
+      env.$('share-btn').click();
+      await flush();
+      assert.match(env.$('share-url').textContent, /^https:\/\/aegis-routing\.github\.io\/#[0-9a-f][a-z0-9]+$/);
+      assert.match(env.clipboardWriteTextCalls.at(-1), /^https:\/\/aegis-routing\.github\.io\/#[0-9a-f][a-z0-9]+$/);
+      assertNoSecretLeak(env, secretNeedles, 'Wave-3 Stress DOM');
+      env.document.dispatchEvent(new MockEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flush();
     } finally {
       env.cleanup();
     }
