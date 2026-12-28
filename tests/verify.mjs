@@ -392,6 +392,7 @@ class MockElement extends MockNode {
     this.localName = String(tagName).toLowerCase();
     this.tagName = namespaceURI === 'http://www.w3.org/1999/xhtml' ? this.localName.toUpperCase() : this.localName;
     this._attrs = new Map();
+    this._attrNames = new Map();
     this._value = '';
     this._checked = false;
     this._rect = { top: 100, left: 0, right: 400, bottom: 200, width: 400, height: 100 };
@@ -461,15 +462,18 @@ class MockElement extends MockNode {
     return this._attrs.has(key) ? this._attrs.get(key) : null;
   }
   setAttribute(k, v) {
-    const key = String(k).toLowerCase();
+    const rawKey = String(k);
+    const key = rawKey.toLowerCase();
     const val = String(v);
     this._attrs.set(key, val);
+    this._attrNames.set(key, rawKey);
     if (key === 'value' && this.localName === 'input') this._value = val;
     if (key === 'checked' && this.localName === 'input') this._checked = true;
   }
   removeAttribute(k) {
     const key = String(k).toLowerCase();
     this._attrs.delete(key);
+    this._attrNames.delete(key);
     if (key === 'checked' && this.localName === 'input') this._checked = false;
   }
   hasAttribute(k) {
@@ -593,6 +597,13 @@ class MockElement extends MockNode {
     if (this.disabled) return;
     const ev = new MockEvent('click', { bubbles: true, cancelable: true, button: 0 });
     this.dispatchEvent(ev);
+    if (this.localName === 'a' && this.hasAttribute('download') && this.ownerDocument && typeof this.ownerDocument._onDownloadClick === 'function') {
+      this.ownerDocument._onDownloadClick({
+        href: this.href,
+        download: this.download,
+        defaultPrevented: ev.defaultPrevented,
+      });
+    }
     if (!ev.defaultPrevented && this.localName === 'input' && this.type === 'checkbox') {
       this.checked = !this.checked;
       this.dispatchEvent(new MockEvent('change', { bubbles: true }));
@@ -682,6 +693,45 @@ function parseHtmlToDocument(html) {
     }
   }
   return doc;
+}
+
+function escapeXmlText(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeXmlAttr(s) {
+  return escapeXmlText(s).replace(/"/g, '&quot;');
+}
+
+function serializeXmlNode(node, parentNs = null) {
+  if (!node) return '';
+  if (node.nodeType === 3) return escapeXmlText(node.data);
+  if (node.nodeType === 11 || node.nodeType === 9) {
+    return node.childNodes.map((c) => serializeXmlNode(c, parentNs)).join('');
+  }
+  if (node.nodeType !== 1) return '';
+  const tag = node.localName;
+  const ns = node.namespaceURI || null;
+  let out = '<' + tag;
+  if (ns && ns !== parentNs && !node.hasAttribute('xmlns')) {
+    out += ' xmlns="' + escapeXmlAttr(ns) + '"';
+  }
+  for (const [k, v] of node._attrs.entries()) {
+    const attrName = (node._attrNames && node._attrNames.get(k)) || k;
+    out += ' ' + attrName + '="' + escapeXmlAttr(v) + '"';
+  }
+  if (!node.childNodes.length) return out + '/>';
+  out += '>';
+  for (const child of node.childNodes) {
+    out += serializeXmlNode(child, ns);
+  }
+  return out + '</' + tag + '>';
+}
+
+class MockXMLSerializer {
+  serializeToString(node) {
+    return serializeXmlNode(node, null);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -794,15 +844,22 @@ function createSandbox(opts = {}) {
   const windowOpenCalls = [];
   const createdObjectUrls = [];
   const revokedObjectUrls = [];
+  const scrollToCalls = [];
+  const downloadClicks = [];
+
+  doc._onDownloadClick = (entry) => {
+    downloadClicks.push(entry);
+  };
 
   const statsData = 'stats' in opts ? opts.stats : makeStatsFixture();
   const mihomoFiles = { ...DEFAULT_MIHOMO_FILES, ...(opts.mihomoFiles || {}) };
   const routeOverrides = opts.routes || {};
 
+  const phoneMode = Boolean(opts.phone || opts.isPhone);
   const mediaState = {
-    phone: Boolean(opts.phone),
+    phone: phoneMode,
     laptop: Boolean(opts.laptop),
-    full: opts.full !== undefined ? Boolean(opts.full) : !opts.phone,
+    full: opts.full !== undefined ? Boolean(opts.full) : !phoneMode,
     calm: Boolean(opts.calm),
   };
   const mediaListeners = new Map();
@@ -851,8 +908,8 @@ function createSandbox(opts = {}) {
 
   const location = {
     origin: 'https://aegis-routing.github.io',
-    pathname: '/',
-    search: '',
+    pathname: opts.pathname || '/',
+    search: opts.search ? (opts.search.startsWith('?') ? opts.search : '?' + opts.search) : '',
     hash: opts.hash ? (opts.hash.startsWith('#') ? opts.hash : '#' + opts.hash) : '',
     get href() { return this.origin + this.pathname + this.search + this.hash; },
   };
@@ -1046,6 +1103,7 @@ function createSandbox(opts = {}) {
     Node: MockNode,
     Element: MockElement,
     HTMLElement: MockElement,
+    XMLSerializer: MockXMLSerializer,
     IntersectionObserver: MockIntersectionObserver,
     ResizeObserver: MockResizeObserver,
     requestAnimationFrame: (cb) => trackedSetTimeout(() => cb(Date.now()), 0),
@@ -1056,7 +1114,7 @@ function createSandbox(opts = {}) {
     scrollY: 0,
     innerHeight: 900,
     innerWidth: 1440,
-    scrollTo: () => {},
+    scrollTo: (...args) => { scrollToCalls.push(args); },
     open: (...args) => { windowOpenCalls.push(args); return null; },
     addEventListener: winTarget.addEventListener.bind(winTarget),
     removeEventListener: winTarget.removeEventListener.bind(winTarget),
@@ -1083,6 +1141,8 @@ function createSandbox(opts = {}) {
     windowOpenCalls,
     createdObjectUrls,
     revokedObjectUrls,
+    scrollToCalls,
+    downloadClicks,
     setFetchHandler(fn) { customFetch = fn; },
     setClipboardWrite(fn) { clipboardWriteImpl = fn; },
     setClipboardWriteText(fn) { clipboardWriteTextImpl = fn; },
@@ -1228,7 +1288,11 @@ describe('1. Static Security & CSP Gate', () => {
       );
     }
 
-    for (const reqId of ['res-acts', 'sr-live', 'lookup', 'explorer', 'apps-c-h', 'apps-s-h']) {
+    for (const reqId of [
+      'res-acts', 'sr-live', 'lookup', 'explorer', 'apps-c-h', 'apps-s-h',
+      'presets', 'preset-in', 'share-back', 'share-sheet', 'share-qr',
+      'share-url', 'share-code', 'share-btns', 'share-close',
+    ]) {
       assert.ok(
         new RegExp(`\\bid\\s*=\\s*["']${reqId}["']`).test(html),
         `index.html missing required element #${reqId}`,
@@ -1306,6 +1370,9 @@ describe('1. Static Security & CSP Gate', () => {
       '.ae-sites',
       '.ae-res__bar',
       '.ae-wg-fb',
+      '.ae-presets',
+      '.ae-preset-in',
+      '.ae-share-back',
     ]) {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
@@ -1332,7 +1399,7 @@ describe('2. Asset & go DS Icon Mask Integrity Gate', () => {
 
     const usedIcons = new Set([
       'check', 'copy', 'link', 'server', 'phone', 'search', 'xmark',
-      'refresh', 'info', 'warn', 'clock', 'globe', 'download', 'external', 'chevron-down', 'ok',
+      'refresh', 'info', 'warn', 'clock', 'globe', 'download', 'external', 'chevron-down', 'ok', 'qr',
     ]);
 
     for (const src of [html, aegisCss, appJs]) {
@@ -1832,10 +1899,8 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         await flush();
         assert.equal(env.clipboardWriteTextCalls.length, 1, 'Clicking #share-btn must copy share URL');
         const copiedUrl = env.clipboardWriteTextCalls[0];
-        assert.ok(copiedUrl.startsWith('https://aegis-routing.github.io/#'), `Share URL must start with origin + #: ${copiedUrl}`);
-        assert.ok(copiedUrl.includes('lists=yandex,ru-services'), `Share URL must include explicit lists: ${copiedUrl}`);
-        assert.ok(copiedUrl.includes('app=happ'), `Share URL must include app=happ: ${copiedUrl}`);
-        assert.ok(copiedUrl.includes('act=direct'), `Share URL must include act=direct: ${copiedUrl}`);
+        assert.equal(copiedUrl, 'https://aegis-routing.github.io/#3h', `Share URL must be ultra-short #3h: ${copiedUrl}`);
+        assert.equal(copiedUrl.length, 35, `Ultra-short share URL must be 35 chars: ${copiedUrl}`);
       } finally {
         env.cleanup();
       }
@@ -1872,7 +1937,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         selectApp(env, 'mihomo');
         await flush();
         assert.ok(env.$('sr-live').textContent.includes('mihomo'), '#sr-live must announce concise update on user action');
-        assert.ok(env.window.location.hash.includes('app=mihomo'), 'User selection must sync URL hash via replaceState');
+        assert.equal(env.window.location.hash, '#1m', 'User selection must sync ultra-short URL hash #1m via replaceState');
 
         // hashchange event re-applies state.
         env.window.location.hash = '#lists=vk&app=wg&wg=full';
@@ -1898,6 +1963,423 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.document.querySelectorAll('script').filter((s) => !s.getAttribute('src')).length, 0);
         assert.equal(({}).vk, undefined);
+      } finally {
+        env.cleanup();
+      }
+    }
+  });
+
+  test('Ultra-Short Preset Keys: Exhaustive 368-State Bijection & Edge Cases', async () => {
+    const ALL_LIST_KEYS = ['yandex', 'ru-services', 'vk'];
+    const APP_SPECS = [
+      { app: 'xray',         short: 'x', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null] },
+      { app: 'mihomo',       short: 'm', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null] },
+      { app: 'happ',         short: 'h', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'incy',         short: 'i', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'hiddify',      short: 'd', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'karing',       short: 'k', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'shadowrocket', short: 'r', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'amnezia',      short: 'a', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'wg',           short: 'w', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: ['compact', 'full'] },
+      { app: '3xui',         short: '3', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null] },
+      { app: 'xray-s',       short: 's', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null] },
+      { app: 'goinst',       short: 'g', acts: ['block'],           domip: false, xrayModes: [null],            wgModes: [null] },
+    ];
+
+    const states = [];
+    for (const spec of APP_SPECS) {
+      const domipCombos = spec.domip
+        ? [[true, true], [true, false], [false, true], [false, false]]
+        : [[true, true]];
+      for (let mask = 0; mask < 8; mask++) {
+        const lists = ALL_LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
+        for (const act of spec.acts) {
+          for (const [dom, ip] of domipCombos) {
+            for (const xray of spec.xrayModes) {
+              for (const wg of spec.wgModes) {
+                states.push({
+                  mask,
+                  lists,
+                  app: spec.app,
+                  short: spec.short,
+                  act,
+                  domip: spec.domip,
+                  dom,
+                  ip,
+                  xray: xray || 'ext',
+                  wg: wg || 'compact',
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Exact combinatorial state counts: 259 working configs / 266 valid presets / 368 visible UI states.
+    const workingCount = states.filter((s) => s.mask > 0 && s.app !== 'goinst' && (!s.domip || s.dom || s.ip)).length;
+    const validPresetCount = states.filter((s) => s.mask > 0 && (!s.domip || s.dom || s.ip)).length;
+    assert.equal(workingCount, 259, `Expected 259 working rule configurations, got ${workingCount}`);
+    assert.equal(validPresetCount, 266, `Expected 266 valid presets, got ${validPresetCount}`);
+    assert.equal(states.length, 368, `Expected 368 total visible UI states, got ${states.length}`);
+
+    const CODE_RE = /^[0-7][xmhidkraw3sg][bdn0if]{0,3}$/;
+    const seenCodes = new Map();
+
+    const env = createSandbox();
+    try {
+      await flush();
+      const shareBtn = env.$('share-btn');
+      assert.ok(shareBtn, '#share-btn must exist in #res-acts');
+
+      // 1. Drive UI through all 368 states and collect canonical ultra-short codes.
+      for (const s of states) {
+        setLists(env, s.lists);
+        selectApp(env, s.app);
+        selectAction(env, s.act);
+        if (s.domip) setDomIp(env, s.dom, s.ip);
+        if (s.app === 'xray') {
+          const btn = env.$('extra').querySelector(`[data-v="${s.xray}"]`);
+          assert.ok(btn, `Xray mode button not found: ${s.xray}`);
+          if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
+        }
+        if (s.app === 'wg') {
+          const btn = env.$('extra').querySelector(`[data-v="${s.wg}"]`);
+          assert.ok(btn, `WG mode button not found: ${s.wg}`);
+          if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
+        }
+
+        const prevCopies = env.clipboardWriteTextCalls.length;
+        shareBtn.click();
+        await flush(3);
+        assert.equal(env.clipboardWriteTextCalls.length, prevCopies + 1, `Expected #share-btn copy for state ${JSON.stringify(s)}`);
+        const copiedUrl = env.clipboardWriteTextCalls.at(-1);
+        assert.ok(copiedUrl.startsWith('https://aegis-routing.github.io/#'), `Share URL must start with origin + #: ${copiedUrl}`);
+        const code = copiedUrl.slice('https://aegis-routing.github.io/#'.length);
+
+        assert.ok(code.length >= 2 && code.length <= 5, `Short code length must be 2..5, got "${code}"`);
+        assert.match(code, CODE_RE, `Short code "${code}" does not match ${CODE_RE}`);
+        assert.ok(!seenCodes.has(code), `Collision on short code "${code}"`);
+        seenCodes.set(code, s);
+
+        const isDefault = s.mask === 1 && s.app === 'xray' && s.act === 'direct' && s.dom && s.ip && s.xray === 'ext';
+        assert.equal(
+          env.window.location.hash,
+          isDefault ? '' : '#' + code,
+          `location.hash mismatch for state code "${code}"`,
+        );
+      }
+
+      assert.equal(seenCodes.size, 368, 'All 368 visible UI states must map to 368 strictly unique short codes');
+      assert.ok(seenCodes.has('1x') && seenCodes.has('7h') && seenCodes.has('43') && seenCodes.has('7xbi') && seenCodes.has('7wf'));
+
+      // 2. Round-trip every single one of the 368 short codes via hashchange from a distinct sentinel state.
+      for (const [code, s] of seenCodes.entries()) {
+        const sentinel = (s.app === 'wg' && s.wg === 'compact') || (s.domip && !s.dom && !s.ip) || (s.app === 'xray' && s.xray === 'inline')
+          ? '#0wf'
+          : '#7x0i';
+        env.window.location.hash = sentinel;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+
+        env.window.location.hash = '#' + code;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(
+            env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'),
+            String(s.lists.includes(lk)),
+            `Round-trip #${code}: list ${lk} mismatch`,
+          );
+        }
+        assert.equal(
+          env.$('apps').querySelector(`[data-k="${s.app}"]`).getAttribute('aria-checked'),
+          'true',
+          `Round-trip #${code}: app ${s.app} mismatch`,
+        );
+        assert.equal(
+          env.$('action').querySelector(`[data-k="${s.act}"]`).getAttribute('aria-checked'),
+          'true',
+          `Round-trip #${code}: action ${s.act} mismatch`,
+        );
+        if (s.domip) {
+          const boxes = env.$('extra').querySelectorAll('input[type="checkbox"]');
+          assert.equal(boxes[0].checked, s.dom, `Round-trip #${code}: dom mismatch`);
+          assert.equal(boxes[1].checked, s.ip, `Round-trip #${code}: ip mismatch`);
+        }
+        if (s.app === 'xray') {
+          assert.equal(
+            env.$('extra').querySelector(`[data-v="${s.xray}"]`).getAttribute('aria-pressed'),
+            'true',
+            `Round-trip #${code}: xray=${s.xray} mismatch`,
+          );
+        }
+        if (s.app === 'wg') {
+          assert.equal(
+            env.$('extra').querySelector(`[data-v="${s.wg}"]`).getAttribute('aria-pressed'),
+            'true',
+            `Round-trip #${code}: wg=${s.wg} mismatch`,
+          );
+        }
+      }
+      await flush();
+    } finally {
+      env.cleanup();
+    }
+
+    // 3. Edge case: uppercase #7H -> all 3 lists + happ + direct, canonical #7h.
+    {
+      const env = createSandbox({ hash: '#7H' });
+      try {
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+        }
+        assert.equal(env.$('apps').querySelector('[data-k="happ"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        env.$('share-btn').click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7h');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 4. Edge case: reordered modifiers #7xib -> all 3 lists + xray + block + inline, canonical #7xbi.
+    {
+      const env = createSandbox({ hash: '#7xib' });
+      try {
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+        }
+        assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        const boxes = env.$('extra').querySelectorAll('input[type="checkbox"]');
+        assert.equal(boxes[0].checked, true);
+        assert.equal(boxes[1].checked, true);
+        assert.equal(env.$('extra').querySelector('[data-v="inline"]').getAttribute('aria-pressed'), 'true');
+        env.$('share-btn').click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7xbi');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 5. Edge case: duplicate/conflicting modifiers (#7xdd, #7xdn, #7xif) safely ignored -> stays default 1x.
+    for (const badHash of ['#7xdd', '#7xdn', '#7xif']) {
+      const env = createSandbox({ hash: badHash });
+      try {
+        await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default yandex`);
+        assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false', `${badHash} must not select ru-services`);
+        assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'false', `${badHash} must not select vk`);
+        assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default xray`);
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default direct`);
+        const boxes = env.$('extra').querySelectorAll('input[type="checkbox"]');
+        assert.equal(boxes[0].checked, true, `${badHash} must keep default dom=true`);
+        assert.equal(boxes[1].checked, true, `${badHash} must keep default ip=true`);
+        assert.equal(env.$('extra').querySelector('[data-v="ext"]').getAttribute('aria-pressed'), 'true', `${badHash} must keep default xray=ext`);
+        assert.equal(env.$('preset-in').hidden, true, `${badHash} must not show incoming preset banner`);
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 6. Edge case: query-string fallback ?43 and ?p=7wf -> loads preset and normalizes search -> '' and hash -> #43 / #7wf.
+    {
+      const env = createSandbox({ search: '?43' });
+      try {
+        await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.window.location.search, '', '?43 must normalize location.search to empty string via replaceState');
+        assert.equal(env.window.location.hash, '#43', '?43 must normalize location.hash to #43 via replaceState');
+        assert.ok(env.historyCalls.length >= 1, '?43 must invoke history.replaceState');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    {
+      const env = createSandbox({ search: '?p=7wf' });
+      try {
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+        }
+        assert.equal(env.$('apps').querySelector('[data-k="wg"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('extra').querySelector('[data-v="full"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(env.window.location.search, '', '?p=7wf must normalize location.search to empty string via replaceState');
+        assert.equal(env.window.location.hash, '#7wf', '?p=7wf must normalize location.hash to #7wf via replaceState');
+        assert.ok(env.historyCalls.length >= 1, '?p=7wf must invoke history.replaceState');
+      } finally {
+        env.cleanup();
+      }
+    }
+  });
+
+  test('Quick Presets Strip, Incoming Preset Banner & Share QR Sheet', async () => {
+    // 1. Quick Presets Strip: 6 chips and clicking 43 (3X-UI · закрыть ВК).
+    {
+      const env = createSandbox();
+      try {
+        await flush();
+        const presetsBox = env.$('presets');
+        assert.ok(presetsBox, '#presets container must exist');
+        const chips = presetsBox.querySelectorAll('[data-preset]');
+        const expectedCodes = ['7h', '7i', '7x', '7m', '7w', '43'];
+        assert.deepEqual(
+          chips.map((c) => c.dataset.preset),
+          expectedCodes,
+          'Expected 6 quick preset chips in exact order',
+        );
+        for (const c of chips) {
+          assert.equal(c.getAttribute('aria-pressed'), 'false', `Chip ${c.dataset.preset} should start unpressed on default 1x`);
+        }
+
+        const chip43 = chips.find((c) => c.dataset.preset === '43');
+        assert.ok(chip43, 'Preset chip 43 must exist');
+        chip43.click();
+        await flush();
+
+        assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.window.location.hash, '#43', 'Clicking preset 43 must update location.hash to #43');
+
+        for (const c of chips) {
+          assert.equal(
+            c.getAttribute('aria-pressed'),
+            c.dataset.preset === '43' ? 'true' : 'false',
+            `Chip ${c.dataset.preset} aria-pressed mismatch after clicking 43`,
+          );
+        }
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 2. Incoming Preset Banner + Share QR Sheet on desktop boot with #7h.
+    {
+      const env = createSandbox({ hash: '#7h' });
+      try {
+        await flush();
+        const banner = env.$('preset-in');
+        assert.ok(banner, '#preset-in banner must exist');
+        assert.equal(banner.hidden, false, '#preset-in must be visible on #7h boot');
+        assert.ok(banner.textContent.includes('#7h'), `#preset-in must include #7h: ${banner.textContent}`);
+        assert.ok(banner.textContent.includes('Открыт готовый пресет'), `#preset-in must include "Открыт готовый пресет": ${banner.textContent}`);
+
+        // Share QR sheet open, contents, copy, SVG download, and 3 dismissal paths.
+        const qrBtn = env.$('qr-btn');
+        const shareBack = env.$('share-back');
+        const shareSheet = env.$('share-sheet');
+        const shareQr = env.$('share-qr');
+        const shareCode = env.$('share-code');
+        const shareUrl = env.$('share-url');
+        const shareCopy = env.$('share-copy');
+        const shareDlQr = env.$('share-dl-qr');
+        const shareClose = env.$('share-close');
+
+        assert.ok(qrBtn && env.$('res-acts').contains(qrBtn), '#qr-btn must be mounted in #res-acts');
+        assert.equal(shareBack.hidden, true, '#share-back must start hidden');
+        assert.equal(qrBtn.getAttribute('aria-expanded'), 'false', '#qr-btn must start aria-expanded="false"');
+
+        qrBtn.click();
+        await flush();
+
+        assert.equal(shareBack.hidden, false, 'Clicking #qr-btn must open #share-back');
+        assert.equal(qrBtn.getAttribute('aria-expanded'), 'true', 'Opening #share-back must set #qr-btn aria-expanded="true"');
+        const qrSvgEl = shareQr.querySelector('svg');
+        assert.ok(qrSvgEl, '#share-qr must render an <svg> QR code');
+        assert.ok(qrSvgEl.querySelector('path'), '#share-qr <svg> must contain a <path>');
+        assert.equal(shareCode.textContent, '#7h', '#share-code must display #7h');
+        assert.equal(shareUrl.textContent, 'https://aegis-routing.github.io/#7h', '#share-url must display canonical short URL');
+
+        // Copy button inside Share Sheet.
+        assert.ok(shareCopy, '#share-copy button must exist inside #share-btns');
+        const copiesBefore = env.clipboardWriteTextCalls.length;
+        shareCopy.click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.length, copiesBefore + 1, 'Clicking #share-copy must copy share URL');
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7h');
+
+        // Download QR (.svg) triggers clean SVG Blob download named aegis-7h.svg.
+        assert.ok(shareDlQr, '#share-dl-qr button must exist inside #share-btns');
+        const urlsBefore = env.createdObjectUrls.length;
+        const dlsBefore = env.downloadClicks.length;
+        shareDlQr.click();
+        await flush();
+        assert.equal(env.createdObjectUrls.length, urlsBefore + 1, '#share-dl-qr must create an SVG Blob object URL');
+        const created = env.createdObjectUrls.at(-1);
+        assert.match(created.blob.type, /^image\/svg\+xml/i, `QR download Blob must have SVG MIME type, got ${created.blob.type}`);
+        const svgXml = await created.blob.text();
+        assert.ok(svgXml.includes('<svg') && svgXml.includes('</svg>'), `Serialized QR download must contain valid <svg> XML: ${svgXml.slice(0, 120)}`);
+        assert.ok(svgXml.includes('xmlns="http://www.w3.org/2000/svg"'), 'Serialized QR SVG must include SVG namespace');
+        assert.ok(svgXml.includes('<path'), 'Serialized QR SVG must contain QR <path>');
+        assert.equal(env.downloadClicks.length, dlsBefore + 1, '#share-dl-qr must trigger <a download> click');
+        const dlEntry = env.downloadClicks.at(-1);
+        assert.equal(dlEntry.download, 'aegis-7h.svg', `Expected download filename aegis-7h.svg, got ${dlEntry.download}`);
+        assert.equal(dlEntry.href, created.url, 'Download link href must point to created Blob URL');
+
+        // Dismissal 1: Escape key on document.
+        env.document.dispatchEvent(new MockEvent('keydown', { key: 'Escape' }));
+        await flush();
+        assert.equal(shareBack.hidden, true, 'Escape must close #share-back');
+        assert.equal(qrBtn.getAttribute('aria-expanded'), 'false', 'Closing with Escape must set aria-expanded="false"');
+
+        // Dismissal 2: backdrop click (clicking inside #share-sheet keeps it open).
+        qrBtn.click();
+        await flush();
+        assert.equal(shareBack.hidden, false);
+        shareSheet.click();
+        await flush();
+        assert.equal(shareBack.hidden, false, 'Clicking inside #share-sheet must NOT close #share-back');
+        shareBack.click();
+        await flush();
+        assert.equal(shareBack.hidden, true, 'Backdrop click on #share-back must close sheet');
+        assert.equal(qrBtn.getAttribute('aria-expanded'), 'false', 'Closing via backdrop must set aria-expanded="false"');
+
+        // Dismissal 3: #share-close button.
+        qrBtn.click();
+        await flush();
+        assert.equal(shareBack.hidden, false);
+        shareClose.click();
+        await flush();
+        assert.equal(shareBack.hidden, true, 'Clicking #share-close must close #share-back');
+        assert.equal(qrBtn.getAttribute('aria-expanded'), 'false', 'Closing via #share-close must set aria-expanded="false"');
+
+        // Unchecking a list hides #preset-in.
+        env.$('lists').querySelector('[data-k="vk"]').click();
+        await flush();
+        assert.equal(banner.hidden, true, 'Unchecking a list must hide #preset-in banner');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 3. Phone boot with { isPhone: true, hash: '#7h' } triggers window.scrollTo toward #res.
+    {
+      const env = createSandbox({ isPhone: true, hash: '#7h' });
+      try {
+        env.$('res')._rect.top = 720;
+        await sleep(20);
+        await flush();
+        assert.equal(env.$('preset-in').hidden, false, '#preset-in must be visible on phone #7h boot');
+        assert.ok(env.scrollToCalls.length >= 1, 'Phone boot with preset hash #7h must trigger window.scrollTo toward #res');
+        const firstCall = env.scrollToCalls[0];
+        const scrollTop = typeof firstCall[0] === 'object' && firstCall[0] !== null ? firstCall[0].top : firstCall[1];
+        assert.ok(
+          Number.isFinite(scrollTop) && scrollTop >= 680 && scrollTop <= 720,
+          `Phone auto-scroll top must target #res (~708px), got ${JSON.stringify(firstCall)}`,
+        );
       } finally {
         env.cleanup();
       }
