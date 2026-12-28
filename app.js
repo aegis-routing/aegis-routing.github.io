@@ -391,7 +391,9 @@ function copyBtn(label, getValue, cls, opts = {}) {
   return b;
 }
 function code(text) {
-  return el('div', { class: 'gx-code' }, el('code', {}, text), copyBtn('Копировать', () => text, 'ga-btn ga-btn--copy'));
+  const s = String(text);
+  const cls = !s.includes('\n') && s.length <= 28 ? 'gx-code gx-code--1l' : 'gx-code';
+  return el('div', { class: cls }, el('code', {}, text), copyBtn('Копировать', () => text, 'ga-btn ga-btn--copy'));
 }
 function fmtBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
@@ -2125,7 +2127,7 @@ function buildConfiguratorPanel(kind, my) {
       cfgState.wgConf = '';
       ta.value = '';
       updateWg();
-    }, uploadLbl, 'Файл .conf остаётся в браузере');
+    }, uploadLbl, 'Локально в браузере');
 
     function fetchAllowed(fresh = false) {
       fetchFailed = false;
