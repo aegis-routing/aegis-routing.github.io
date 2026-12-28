@@ -1,6 +1,7 @@
 go DS 0.1.0 (anten-ka design system for the go series), brand goamnezia, dark theme.
 Copied unmodified from the Claude Design export of 12.11.2026 (Aegis redesign) and the go DS 0.1.0 icon
-bundle (`magnifier.svg`, `xmark.svg`, `link.svg`, `circle-check-fill.svg`, `qr-code.svg`), except the icons:
+bundle (`magnifier.svg`, `xmark.svg`, `link.svg`, `circle-check-fill.svg`, `qr-code.svg`,
+`nodes-right.svg`, `circle-xmark.svg`, `arrow-right.svg`, `shield-check.svg`), except the icons:
 their C2PA <metadata> blocks and xmlns:c2pa were stripped (provenance data removed; paths unchanged).
 Only the files the page uses are here: css/{tokens,components,controls,shell,patterns}.css,
 brands/goamnezia.css, fonts/*.woff2, assets/icons/*.svg.

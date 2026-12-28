@@ -33,8 +33,7 @@
         <span class="ae-logo"><i class="gm gm--globe gm--xxl" aria-hidden="true"></i></span>
         <h1>Генератор маршрутизации</h1>
       </div>
-      <p class="ae-lead">Настройки маршрутизации к сервисам рунета: Яндексу, ВК, банкам, маркетплейсам и другим.
-        Выберите списки, приложение и что сделать,&nbsp;— страница покажет готовые правила и куда их вставить.</p>
+      <p class="ae-lead">Выберите списки (1), приложение (2) и действие с DNS (3),&nbsp;— страница даст готовые правила, QR-код и покажет на схеме, куда пойдёт трафик.</p>
       <div class="ae-meta">
         <span id="meta" class="ae-contents"><span class="gx-chip gx-chip--tag"><i class="gm gm--clock gm--sm" aria-hidden="true"></i><span>Загружаю сведения о списках…</span></span></span>
         <a class="ga-btn ga-btn--link" href="https://github.com/anten-ka/aegis" target="_blank" rel="noopener">github.com/anten-ka/aegis<i class="gm gm--external gm--sm" aria-hidden="true"></i></a>
@@ -53,8 +52,7 @@
         <span class="ae-h__aside">можно несколько</span>
       </div>
       <div class="ae-grid ae-grid--lists" id="lists" role="group" aria-labelledby="s1-h"></div>
-      <p class="ae-why" id="lists-note"><i class="gm gm--info gm--sm" aria-hidden="true"></i><span id="lists-note-t">В списке «ВК» есть и сайты, которые не порталы VK: «ВК — блокировать» закроет и их.
-        Перечень — в <a href="https://github.com/anten-ka/aegis#списки" target="_blank" rel="noopener">README</a>.</span></p>
+      <p class="ae-why" id="lists-note"><i class="gm gm--info gm--sm" aria-hidden="true"></i><span id="lists-note-t">В «ВК» есть и сайты не порталов VK (перечень — в <a href="https://github.com/anten-ka/aegis#списки" target="_blank" rel="noopener">README</a>). «Белый список и банки РФ» собран из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT) без сайтов проверки IP и общих зон.</span></p>
     </section>
 
     <section class="gx-card ae-step" id="s2" aria-labelledby="s2-h">
@@ -87,7 +85,6 @@
     <section class="gx-card ae-stats" id="stats-card" aria-labelledby="st-h">
       <h2 id="st-h" class="gx-card__title">Что в списках</h2>
       <div id="stats"><p class="ae-muted">Загружаю…</p></div>
-      <div class="ae-lookup" id="lookup"></div>
       <div class="ae-explorer" id="explorer" hidden></div>
       <p class="ae-small">Подробно по каждому сервису — в <a href="https://github.com/anten-ka/aegis/blob/main/summary.md" target="_blank" rel="noopener">сводке сборки</a>.</p>
     </section>
@@ -108,6 +105,8 @@
       <div class="ae-preset-in" id="preset-in" hidden></div>
       <p class="ae-sr" id="sr-live" role="status" aria-live="polite"></p>
       <div class="ae-out" id="out"></div>
+      <div class="ae-flow" id="flow" hidden></div>
+      <div class="ae-lookup" id="lookup"></div>
     </section>
   </div>
   </div>
@@ -116,9 +115,10 @@
     <h2 id="how-h" class="gx-card__title">Как собираются списки</h2>
     <div class="ae-how__cols">
       <div class="ae-how__a">
-        <p>Раз в сутки GitHub Actions берёт адреса и домены сервисов с
-          <a href="https://russia.iplist.opencck.org" target="_blank" rel="noopener">russia.iplist.opencck.org</a> и по каждой сети спрашивает
-          <a href="https://stat.ripe.net" target="_blank" rel="noopener">RIPE</a>, кому она принадлежит.</p>
+        <p>Раз в сутки GitHub Actions берёт адреса и домены с
+          <a href="https://russia.iplist.opencck.org" target="_blank" rel="noopener">russia.iplist.opencck.org</a> и
+          <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT),
+          а владельца каждой сети проверяет в <a href="https://stat.ripe.net" target="_blank" rel="noopener">RIPEstat</a>.</p>
         <div class="gx-kv">
           <div class="gx-kv__row"><div class="gx-kv__k">Где адрес</div><div class="gx-kv__v"><span class="gx-kv__text">Что попадает в список</span></div><div class="gx-kv__end"></div></div>
           <div class="gx-kv__row"><div class="gx-kv__k">Собственная сеть сервиса</div><div class="gx-kv__v"><span class="gx-kv__text">Все сети этого владельца целиком</span></div><div class="gx-kv__end"></div></div>
@@ -128,12 +128,8 @@
         </div>
       </div>
       <div class="ae-how__b">
-        <p>ВК: целиком — только собственные сети порталов VK (vk.com, mail.ru, ok.ru, dzen.ru, max.ru, rustore.ru и
-          других). Облако VK Cloud — только адресами: там сайты чужих компаний. Сайт-источник кладёт в группу vk и сайты,
-          которые не порталы VK, — они названы в первом шаге.</p>
-        <p>Сети GitHub и Telegram не попадают никогда. Домены проверяются: общие зоны вроде
-          com.ru или msk.ru не принимаются, резкий рост или убыль списка останавливает сборку. Если сборка что-то не
-          проверила, она не публикуется — остаются вчерашние файлы.</p>
+        <p><b>ВК</b> — целиком только сети порталов VK (vk.com, mail.ru, ok.ru, dzen.ru, max.ru, rustore.ru); облако VK Cloud — точечно. <b>Белый список и банки РФ</b> — из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT), без сайтов проверки IP, глобальных банков и общих зон.</p>
+        <p>Сети GitHub и Telegram не попадают никогда. Общие зоны (com.ru, msk.ru) и резкие скачки размера останавливают сборку: при любой ошибке остаются вчерашние файлы.</p>
       </div>
     </div>
   </section>
@@ -141,7 +137,8 @@
   <footer class="ae-foot">
     <p>Aegis — генератор маршрутизации к сервисам рунета. Списки адресов и доменов открыты и собираются раз в сутки.
       Данные: <a href="https://russia.iplist.opencck.org" target="_blank" rel="noopener">russia.iplist.opencck.org</a>
-      (<a href="https://github.com/rekryt/iplist" target="_blank" rel="noopener">rekryt/iplist</a>, MIT) и RIPEstat.
+      (<a href="https://github.com/rekryt/iplist" target="_blank" rel="noopener">rekryt/iplist</a>, MIT),
+      <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT) и RIPEstat.
       QR — <a href="https://github.com/kazuhikoarase/qrcode-generator" target="_blank" rel="noopener">qrcode-generator</a> (MIT).</p>
     <div class="ae-foot__links">
       <a class="ga-btn ga-btn--link" href="https://github.com/anten-ka/aegis" target="_blank" rel="noopener">github.com/anten-ka/aegis</a>
