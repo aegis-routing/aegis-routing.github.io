@@ -16,6 +16,7 @@ const DNS_PROVIDERS = {
 };
 const RU_DNS = ['77.88.8.8', '77.88.8.1'];
 const SPLIT_DNS_APPS = ['xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing'];
+const hasSplitDns = () => SPLIT_DNS_APPS.includes(st.app) && (!DOMIP.includes(st.app) || st.dom);
 const STATIC_ANCHORS = new Set(['page', 'head', 'left', 'right', 's1', 's2', 's3', 'res', 'out', 'stats', 'flow', 'lookup', 'dog', 'jump']);
 const LOOKUP_SAMPLES = ['ya.ru', 'gosuslugi.ru', 'tbank.ru', 'vk.com', 'youtube.com'];
 const ACTS = {
@@ -870,7 +871,7 @@ function render(opts = {}) {
   for (const b of X.dns.btns) b.setAttribute('aria-pressed', String(b.dataset.v === st.dns));
   X.dns.hint.textContent = st.dns === 'off'
     ? 'оставить текущие настройки DNS'
-    : (SPLIT_DNS_APPS.includes(st.app) && st.act === 'direct')
+    : (hasSplitDns() && st.act === 'direct')
       ? 'списки → Яндекс 77.88.8.8, остальное → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
       : app.side === 's'
         ? 'исходящий DNS сервера → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
@@ -1115,12 +1116,18 @@ function renderOut() {
   switch (st.app) {
     case 'xray': {
       const ob = direct ? 'direct' : 'block';
+      const xraySplit = direct && hasSplitDns();
       const dnsStep = d ? {
         t: 'Укажите DNS в настройках приложения (или добавьте блок "dns" в config.json):',
-        kv: direct
+        kv: xraySplit
           ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
           : [['Удалённый DNS (VPN)', d.v4.join(', '), true]],
-        node: el('details', { class: 'ae-full' }, el('summary', {}, 'Блок "dns" для config.json'), code(xrayDnsJson(direct))),
+        node: el('details', { class: 'ae-full' },
+          el('summary', {}, 'Блок "dns" для config.json'),
+          code(xrayDnsJson(direct)),
+          (xraySplit && st.xray === 'inline')
+            ? el('p', { class: 'ae-note' }, 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo; в режиме «Правило целиком» укажите прямой DNS (77.88.8.8) в настройках приложения.')
+            : null),
       } : null;
       if (st.xray === 'ext') {
         const urlRows = [];
@@ -1343,7 +1350,7 @@ function describeBranchDns(branch) {
       return app.side === 's' ? 'Сброс на сервере (blackhole)' : 'DNS не уходит (блок)';
     }
     if (st.dns === 'off') return 'DNS: настройки приложения';
-    if (SPLIT_DNS_APPS.includes(st.app)) return 'DNS: Яндекс ' + RU_DNS[0];
+    if (hasSplitDns()) return 'DNS: Яндекс ' + RU_DNS[0];
     return 'DNS: ' + DNS_PROVIDERS[st.dns].v4[0] + ' (туннель)';
   }
   if (st.dns === 'off') return 'DNS: настройки ' + (app.side === 's' ? 'сервера' : 'приложения');
@@ -1469,17 +1476,21 @@ function renderStats() {
     el('tbody', {}, rows.map((v) => el('tr', {}, el('th', { scope: 'row' }, v.title || ''),
       [v.whole, v.point, v.v4, v.v6, v.domains].map((c) => el('td', {}, n(c))))))));
 }
-// Сайты «ВК», которые не порталы VK, — из stats.json (lists.vk.outside), плюс источник «Белого списка».
+// Сайты «ВК», которые не порталы VK, — из stats.json (lists.vk.outside), плюс источник «RoscomVPN (рунет и банки)».
 function renderListsNote() {
   const out = stats && stats.lists && stats.lists.vk && stats.lists.vk.outside;
   if (!Array.isArray(out)) return;
   const names = out.filter((x) => typeof x === 'string' && SITE_RE.test(x));
   $('lists-note').hidden = false;
   $('lists-note').removeAttribute('hidden');
-  const wlNote = '«RoscomVPN (рунет и банки)» собран из RoscomVPN (MIT) без сайтов проверки IP и общих зон.';
-  $('lists-note-t').textContent = names.length
-    ? 'В «ВК» есть не только порталы VK (' + joinRu(names) + '). ' + wlNote
-    : wlNote;
+  const parts = [];
+  if (names.length) parts.push('В «ВК» есть не только порталы VK (' + joinRu(names) + '). ');
+  parts.push(
+    '«RoscomVPN (рунет и банки)» собран из ',
+    link('roscomvpn-geosite', 'https://github.com/hydraponique/roscomvpn-geosite'),
+    ' (MIT) без сайтов проверки IP и общих зон, подсети проверены через RIPEstat.',
+  );
+  $('lists-note-t').replaceChildren(...parts);
 }
 // Подписи с числами у списков — без пересоздания плиток, чтобы не трогать фокус.
 function refreshCounts() {
