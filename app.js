@@ -7,9 +7,9 @@ const PUB = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
 const RAW = PUB;
 const IS_LOCAL = typeof location !== 'undefined' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
 // Порядок — как в сборке: из него складываются имена файлов наборов (yandex_ru-services_vk_whitelist).
-const LISTS = { yandex: 'Яндекс', 'ru-services': 'Другие сервисы рунета', vk: 'ВК', whitelist: 'Белый список и банки РФ' };
-const NOM = { yandex: 'Яндекс', 'ru-services': 'другие сервисы рунета', vk: 'ВК', whitelist: 'белый список и банки РФ' };
-const GEN = { yandex: 'Яндекса', 'ru-services': 'других сервисов рунета', vk: 'ВК', whitelist: 'белого списка и банков РФ' };
+const LISTS = { yandex: 'Яндекс', 'ru-services': 'Другие сервисы рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунет и банки)' };
+const NOM = { yandex: 'Яндекс', 'ru-services': 'другие сервисы рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунет и банки)' };
+const GEN = { yandex: 'Яндекса', 'ru-services': 'других сервисов рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунета и банков)' };
 const DNS_PROVIDERS = {
   cf: { label: 'Cloudflare', v4: ['1.1.1.1', '1.0.0.1'], doh: 'https://cloudflare-dns.com/dns-query' },
   gg: { label: 'Google', v4: ['8.8.8.8', '8.8.4.4'], doh: 'https://dns.google/dns-query' },
@@ -1094,8 +1094,9 @@ function renderOut() {
     o.replaceChildren(al('plain', 'info', 'Выберите доменами, сетями или и то и другое.')); updateJump(); return;
   }
   resEmpty = st.app === 'goinst';  // goInstaller has no rules yet («Готовится»): no «Правила готовы» bar
-  const outcome = direct ? 'Сайты ' + namesGen + ' пойдут напрямую, мимо VPN.'
-    : 'Сайты ' + namesGen + ' не откроются на этом устройстве вовсе — ни через VPN, ни мимо.';
+  const outcome = direct
+    ? 'Сайты и подсети ' + namesGen + ' пойдут напрямую (мимо VPN), остальной интернет — через VPN.'
+    : 'Сайты и подсети ' + namesGen + ' не откроются на этом устройстве вовсе — ни через VPN, ни мимо.';
   const ok = (t) => al('success', 'check', t);
   const srs = (t) => [PUB + 'sing-box/geosite-aegis-' + t + '.srs', PUB + 'sing-box/geoip-aegis-' + t + '.srs'];
   // В профиле по строке на список — люди принимают это за «мало доменов».
@@ -1310,7 +1311,7 @@ function renderOut() {
       break;
     }
     case 'goinst':
-      notes.push(note('Готовится: в меню goInstaller → «Защита» появятся переключатели для списков Aegis («Яндекс», «Другие сервисы рунета», «ВК», «Белый список и банки РФ»). ' +
+      notes.push(note('Готовится: в меню goInstaller → «Защита» появятся переключатели для списков Aegis («Яндекс», «Другие сервисы рунета», «ВК», «RoscomVPN (рунет и банки)»). ' +
         'Пока можно настроить Xray или 3X-UI на сервере — выберите их выше.'));
       break;
   }
@@ -1475,7 +1476,7 @@ function renderListsNote() {
   const names = out.filter((x) => typeof x === 'string' && SITE_RE.test(x));
   $('lists-note').hidden = false;
   $('lists-note').removeAttribute('hidden');
-  const wlNote = '«Белый список и банки РФ» собран из RoscomVPN (MIT) без сайтов проверки IP и общих зон.';
+  const wlNote = '«RoscomVPN (рунет и банки)» собран из RoscomVPN (MIT) без сайтов проверки IP и общих зон.';
   $('lists-note-t').textContent = names.length
     ? 'В «ВК» есть не только порталы VK (' + joinRu(names) + '). ' + wlNote
     : wlNote;
@@ -1872,62 +1873,244 @@ function buildLookup() {
     tryRow,
     res);
 }
+const exp = { mode: 'sites', list: 'all', q: '', all: false };
+let expGen = 0;
+
+function testInLookup(val) {
+  const inp = $('lookup-in');
+  if (!inp) return;
+  inp.value = val;
+  const clr = $('lookup-clear');
+  if (clr) {
+    clr.hidden = !val;
+    if (val) clr.removeAttribute('hidden');
+  }
+  clearTimeout(lookupTimer);
+  runLookup();
+  const target = ($('flow') && !$('flow').hidden) ? $('flow') : inp;
+  if (target && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest', behavior: MQ.calm.matches ? 'auto' : 'smooth' });
+  }
+}
+
+function renderExplorerResults(fresh = false) {
+  const resBox = $('explorer-res');
+  if (!resBox) return;
+  const my = ++expGen;
+  const keys = exp.list === 'all' ? LIST_KEYS : [exp.list];
+  const q = exp.q;
+
+  if (exp.mode === 'sites') {
+    const vkOut = new Set(
+      Array.isArray(stats && stats.lists && stats.lists.vk && stats.lists.vk.outside)
+        ? stats.lists.vk.outside.filter((x) => typeof x === 'string' && SITE_RE.test(x))
+        : []
+    );
+    const groups = [];
+    for (const k of keys) {
+      const sl = stats && stats.lists ? stats.lists[k] : null;
+      const rawSites = sl && Array.isArray(sl.sites) ? sl.sites : [];
+      const allSites = rawSites.filter((x) => typeof x === 'string' && SITE_RE.test(x));
+      const sites = q ? allSites.filter((s) => s.toLowerCase().includes(q)) : allSites;
+      if (!sites.length) continue;
+      const cap = (exp.all || q) ? sites.length : 80;
+      const chips = sites.slice(0, cap).map((site) => {
+        const isOutside = k === 'vk' && vkOut.has(site);
+        const b = el('button', {
+          type: 'button',
+          class: 'gx-chip gx-chip--tag gx-chip--tiny' + (isOutside ? ' gx-chip--warning' : ''),
+          title: isOutside ? 'Не портал VK' : null,
+        }, site);
+        b.addEventListener('click', () => testInLookup(siteToQuery(site)));
+        return b;
+      });
+      const moreBtn = sites.length > cap
+        ? (() => {
+          const mb = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm ae-insp__more' }, 'Показать все (' + n(sites.length) + ')');
+          mb.addEventListener('click', () => { exp.all = true; renderExplorerResults(); });
+          return mb;
+        })()
+        : null;
+      groups.push(el('div', { class: 'ae-sites__grp' },
+        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(sites.length) + ')'),
+        el('div', { class: 'ae-sites__chips' }, chips),
+        moreBtn));
+    }
+    if (!groups.length) {
+      resBox.replaceChildren(el('p', { class: 'ae-muted' },
+        q ? 'Ничего не найдено' : 'Отдельных групп сервисов нет — переключитесь на «Домены» или «Подсети IP».'));
+      return;
+    }
+    resBox.replaceChildren(...groups);
+    return;
+  }
+
+  if (fresh || !lookupIdx) {
+    resBox.replaceChildren(el('p', { class: 'ae-loading' }, 'Загружаю домены и подсети…'));
+    ensureIndex(fresh).then(() => {
+      if (my !== expGen || exp.mode === 'sites') return;
+      renderExplorerResults();
+    }).catch(() => {
+      if (my !== expGen || exp.mode === 'sites') return;
+      resBox.replaceChildren(alBtns('plain', 'info', '', [retryBtn(() => renderExplorerResults(true))], 'Не удалось загрузить домены и подсети.'));
+    });
+    return;
+  }
+
+  const groups = [];
+  for (const k of keys) {
+    const bucket = lookupIdx[k];
+    if (!bucket) continue;
+    if (exp.mode === 'domains') {
+      const items = q
+        ? bucket.domains.filter((r) => r.d.includes(q) || r.raw.toLowerCase().includes(q))
+        : bucket.domains;
+      if (!items.length) continue;
+      const cap = exp.all ? items.length : (q ? 200 : 120);
+      const chips = items.slice(0, cap).map((r) => {
+        const isOutside = k === 'vk' && isVkOutsideDomain(r.d, r.d);
+        const b = el('button', {
+          type: 'button',
+          class: 'gx-chip gx-chip--tag gx-chip--tiny' + (isOutside ? ' gx-chip--warning' : ''),
+          title: isOutside ? 'Не портал VK' : null,
+        }, r.d);
+        b.addEventListener('click', () => testInLookup(r.d));
+        return b;
+      });
+      const moreBtn = items.length > cap
+        ? (() => {
+          const mb = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm ae-insp__more' }, 'Показать все (' + n(items.length) + ')');
+          mb.addEventListener('click', () => { exp.all = true; renderExplorerResults(); });
+          return mb;
+        })()
+        : null;
+      groups.push(el('div', { class: 'ae-sites__grp' },
+        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(items.length) + ')'),
+        el('div', { class: 'ae-sites__chips' }, chips),
+        moreBtn));
+    } else {
+      const allSubnets = [...bucket.v4, ...bucket.v6];
+      const items = q
+        ? allSubnets.filter((c) => c.raw.toLowerCase().includes(q))
+        : allSubnets;
+      if (!items.length) continue;
+      const cap = exp.all ? items.length : (q ? 200 : 120);
+      const chips = items.slice(0, cap).map((c) => {
+        const b = el('button', {
+          type: 'button',
+          class: 'gx-chip gx-chip--tag gx-chip--tiny gx-chip--mono',
+        }, c.raw);
+        b.addEventListener('click', () => testInLookup(c.raw));
+        return b;
+      });
+      const moreBtn = items.length > cap
+        ? (() => {
+          const mb = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm ae-insp__more' }, 'Показать все (' + n(items.length) + ')');
+          mb.addEventListener('click', () => { exp.all = true; renderExplorerResults(); });
+          return mb;
+        })()
+        : null;
+      groups.push(el('div', { class: 'ae-sites__grp' },
+        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(items.length) + ')'),
+        el('div', { class: 'ae-sites__chips' }, chips),
+        moreBtn));
+    }
+  }
+  if (!groups.length) {
+    resBox.replaceChildren(el('p', { class: 'ae-muted' }, 'Ничего не найдено'));
+    return;
+  }
+  resBox.replaceChildren(...groups);
+}
+
 function renderExplorer() {
   const box = $('explorer');
   if (!box) return;
-  if (!stats || !stats.lists || typeof stats.lists !== 'object') {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  const vkOut = new Set(
-    Array.isArray(stats.lists.vk && stats.lists.vk.outside)
-      ? stats.lists.vk.outside.filter((x) => typeof x === 'string' && SITE_RE.test(x))
-      : []
-  );
-  const groups = [];
-  let total = 0;
-  for (const k of LIST_KEYS) {
-    const sl = stats.lists[k];
-    const rawSites = sl && Array.isArray(sl.sites) ? sl.sites : [];
-    const sites = rawSites.filter((x) => typeof x === 'string' && SITE_RE.test(x));
-    if (!sites.length) continue;
-    total += sites.length;
-    const chips = sites.map((site) => {
-      const isOutside = k === 'vk' && vkOut.has(site);
-      const b = el('button', {
-        type: 'button',
-        class: 'gx-chip gx-chip--tag gx-chip--tiny' + (isOutside ? ' gx-chip--warning' : ''),
-        title: isOutside ? 'Не портал VK' : null,
-      }, site);
-      b.addEventListener('click', () => {
-        const inp = $('lookup-in');
-        if (!inp) return;
-        inp.value = siteToQuery(site);
-        const clr = $('lookup-clear');
-        if (clr) { clr.hidden = !inp.value; if (inp.value) clr.removeAttribute('hidden'); }
-        clearTimeout(lookupTimer);
-        runLookup();
-        if (typeof inp.scrollIntoView === 'function') {
-          inp.scrollIntoView({ block: 'nearest', behavior: MQ.calm.matches ? 'auto' : 'smooth' });
-        }
-      });
-      return b;
-    });
-    groups.push(el('div', { class: 'ae-sites__grp' },
-      el('span', { class: 'ae-sites__h' }, LISTS[k]),
-      el('div', { class: 'ae-sites__chips' }, chips)));
-  }
-  if (!total) {
+  if (!stats || !stats.lists || typeof stats.lists !== 'object' || !LIST_KEYS.some((k) => stats.lists[k])) {
     box.hidden = true;
     box.replaceChildren();
     return;
   }
   box.hidden = false;
   box.removeAttribute('hidden');
-  box.replaceChildren(el('details', { class: 'ae-sites' },
-    el('summary', {}, 'Все сервисы в списках (' + total + ')'),
-    el('div', { class: 'ae-sites__body' }, groups)));
+  if (!$('explorer-det')) {
+    const modeBtns = [
+      ['sites', 'Сервисы'],
+      ['domains', 'Домены'],
+      ['subnets', 'Подсети IP'],
+    ].map(([m, label]) => {
+      const b = el('button', {
+        type: 'button',
+        class: 'gx-seg__btn',
+        'data-exp-mode': m,
+        'aria-pressed': String(exp.mode === m),
+      }, label);
+      b.addEventListener('click', () => {
+        if (exp.mode === m) return;
+        exp.mode = m;
+        exp.all = false;
+        for (const mb of modeBtns) mb.setAttribute('aria-pressed', String(mb.dataset.expMode === exp.mode));
+        renderExplorerResults();
+      });
+      return b;
+    });
+    const searchInp = el('input', {
+      type: 'search',
+      id: 'explorer-q',
+      placeholder: 'Найти домен или подсеть…',
+      autocomplete: 'off',
+      autocapitalize: 'off',
+      spellcheck: 'false',
+      'aria-label': 'Фильтр по сайтам, доменам и подсетям',
+    });
+    searchInp.addEventListener('input', () => {
+      exp.q = searchInp.value.trim().toLowerCase();
+      exp.all = false;
+      renderExplorerResults();
+    });
+    searchInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && searchInp.value) {
+        e.preventDefault();
+        searchInp.value = '';
+        exp.q = '';
+        exp.all = false;
+        renderExplorerResults();
+      }
+    });
+    const listBtns = [['all', 'Все списки'], ...LIST_KEYS.map((k) => [k, LISTS[k]])].map(([k, label]) => {
+      const active = exp.list === k;
+      const b = el('button', {
+        type: 'button',
+        class: 'gx-chip gx-chip--tiny ' + (active ? 'gx-chip--accent' : 'gx-chip--tag'),
+        'data-exp-list': k,
+        'aria-pressed': String(active),
+      }, label);
+      b.addEventListener('click', () => {
+        if (exp.list === k) return;
+        exp.list = k;
+        exp.all = false;
+        for (const lb of listBtns) {
+          const on = lb.dataset.expList === exp.list;
+          lb.setAttribute('aria-pressed', String(on));
+          lb.classList.toggle('gx-chip--accent', on);
+          lb.classList.toggle('gx-chip--tag', !on);
+        }
+        renderExplorerResults();
+      });
+      return b;
+    });
+    const insp = el('div', { class: 'ae-insp' },
+      el('div', { class: 'ae-insp__top' },
+        el('div', { class: 'gx-seg', role: 'group', 'aria-label': 'Что показать внутри списков' }, modeBtns),
+        el('div', { class: 'gx-search-in ae-insp__search' }, icon('search', true), searchInp)),
+      el('div', { class: 'ae-insp__lists', role: 'group', 'aria-label': 'Фильтр по списку' }, listBtns),
+      el('p', { class: 'gx-hint ae-insp__hint' }, 'Нажмите на любой сайт, домен или подсеть — страница проверит маршрут и DNS на схеме.'),
+      el('div', { class: 'ae-insp__res', id: 'explorer-res' }));
+    box.replaceChildren(el('details', { class: 'ae-sites', id: 'explorer-det' },
+      el('summary', {}, 'Что внутри: сайты, домены и подсети'),
+      el('div', { class: 'ae-sites__body' }, insp)));
+  }
+  renderExplorerResults();
 }
 function loadStats() {
   if (statsLoading) return;
