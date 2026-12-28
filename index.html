@@ -33,7 +33,7 @@
         <span class="ae-logo"><i class="gm gm--globe gm--xxl" aria-hidden="true"></i></span>
         <h1>Генератор маршрутизации</h1>
       </div>
-      <p class="ae-lead">Выберите списки (1), приложение (2) и действие с DNS (3),&nbsp;— страница даст готовые правила, QR-код и покажет на схеме, куда пойдёт трафик.</p>
+      <p class="ae-lead">Выберите списки рунета (1), приложение (2) и действие с DNS (3),&nbsp;— страница соберёт правила и QR-код и покажет на схеме, что пойдёт напрямую, а что через VPN.</p>
       <div class="ae-meta">
         <span id="meta" class="ae-contents"><span class="gx-chip gx-chip--tag"><i class="gm gm--clock gm--sm" aria-hidden="true"></i><span>Загружаю сведения о списках…</span></span></span>
         <a class="ga-btn ga-btn--link" href="https://github.com/anten-ka/aegis" target="_blank" rel="noopener">github.com/anten-ka/aegis<i class="gm gm--external gm--sm" aria-hidden="true"></i></a>
@@ -52,7 +52,7 @@
         <span class="ae-h__aside">можно несколько</span>
       </div>
       <div class="ae-grid ae-grid--lists" id="lists" role="group" aria-labelledby="s1-h"></div>
-      <p class="ae-why" id="lists-note"><i class="gm gm--info gm--sm" aria-hidden="true"></i><span id="lists-note-t">В «ВК» есть и сайты не порталов VK (перечень — в <a href="https://github.com/anten-ka/aegis#списки" target="_blank" rel="noopener">README</a>). «Белый список и банки РФ» собран из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT) без сайтов проверки IP и общих зон.</span></p>
+      <p class="ae-why" id="lists-note"><i class="gm gm--info gm--sm" aria-hidden="true"></i><span id="lists-note-t">В «ВК» есть и сайты не порталов VK (перечень — в <a href="https://github.com/anten-ka/aegis#списки" target="_blank" rel="noopener">README</a>). «RoscomVPN (рунет и банки)» — домены из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT) без сайтов проверки IP и общих зон, подсети проверены через RIPEstat.</span></p>
     </section>
 
     <section class="gx-card ae-step" id="s2" aria-labelledby="s2-h">
@@ -128,7 +128,7 @@
         </div>
       </div>
       <div class="ae-how__b">
-        <p><b>ВК</b> — целиком только сети порталов VK (vk.com, mail.ru, ok.ru, dzen.ru, max.ru, rustore.ru); облако VK Cloud — точечно. <b>Белый список и банки РФ</b> — из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT), без сайтов проверки IP, глобальных банков и общих зон.</p>
+        <p><b>ВК</b> — целиком только сети порталов VK (vk.com, mail.ru, ok.ru, dzen.ru, max.ru, rustore.ru); облако VK Cloud — точечно. <b>RoscomVPN (рунет и банки)</b> — домены из <a href="https://github.com/hydraponique/roscomvpn-geosite" target="_blank" rel="noopener">roscomvpn-geosite</a> (MIT) без сайтов проверки IP, глобальных банков и общих зон, а их подсети проверены через RIPEstat.</p>
         <p>Сети GitHub и Telegram не попадают никогда. Общие зоны (com.ru, msk.ru) и резкие скачки размера останавливают сборку: при любой ошибке остаются вчерашние файлы.</p>
       </div>
     </div>

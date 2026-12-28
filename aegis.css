@@ -307,10 +307,23 @@ body { overflow-x: hidden; }
 .ae-sites[open] > summary::after { transform: rotate(180deg); }
 .ae-sites > summary:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--r-tag); }
 [data-device="phone"] .ae-sites > summary { min-height: 44px; }
-.ae-sites__body { display: grid; gap: 12px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--separator); }
+.ae-sites__body { display: grid; gap: 12px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--separator); min-width: 0; }
+.ae-insp { display: grid; gap: 10px; min-width: 0; }
+.ae-insp__top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.ae-insp__top .gx-seg { flex: 0 1 auto; max-width: 100%; min-width: 0; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.ae-insp__search { flex: 1 1 180px; min-width: 0; max-width: 100%; }
+.ae-insp__lists { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ae-insp__lists .gx-chip { height: auto; min-height: 24px; padding: 3px 10px; white-space: normal; text-align: left; line-height: 1.3; }
+.ae-insp__lists .gx-chip--tag { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
+.ae-insp__lists .gx-chip--accent { box-shadow: inset 0 0 0 1px var(--accent); }
+.ae-insp__lists .gx-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+[data-device="phone"] .ae-insp__lists .gx-chip { min-height: 28px; padding: 4px 10px; }
+.ae-insp__hint { margin: 0; color: var(--text-2); }
+.ae-insp__res { display: grid; gap: 12px; min-width: 0; }
+.ae-insp__more { margin-top: 4px; justify-self: start; }
 .ae-sites__grp { display: grid; gap: 6px; min-width: 0; }
 .ae-sites__h { font: 500 var(--fs-xs)/1.3 var(--font); color: var(--text-2); }
-.ae-sites__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ae-sites__chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .ae-sites__chips .gx-chip { font-family: var(--mono); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .ae-sites__chips .gx-chip--tag { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
 .ae-sites__chips .gx-chip--warning { background: var(--warning-soft); color: var(--warning-text); box-shadow: none; }
