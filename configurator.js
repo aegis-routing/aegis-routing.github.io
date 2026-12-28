@@ -77,24 +77,24 @@
     return out;
   }
 
-  function decodeBase64Utf8(input) {
-    if (typeof input !== 'string') return { ok: false, text: '' };
+  function decodeBase64Bytes(input) {
+    if (typeof input !== 'string') return { ok: false, bytes: null };
     const cleaned = input.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
-    if (!cleaned || cleaned.length % 4 === 1) return { ok: false, text: '' };
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return { ok: false, text: '' };
+    if (!cleaned || cleaned.length % 4 === 1) return { ok: false, bytes: null };
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return { ok: false, bytes: null };
     const padLen = (4 - (cleaned.length % 4)) % 4;
     const padded = cleaned + '='.repeat(padLen);
-    if (padded.length % 4 !== 0) return { ok: false, text: '' };
+    if (padded.length % 4 !== 0) return { ok: false, bytes: null };
 
     try {
       if (typeof atob === 'function') {
         const bin = atob(padded);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return { ok: true, text: bytesToUtf8(bytes) };
+        return { ok: true, bytes };
       }
     } catch (e) {
-      return { ok: false, text: '' };
+      return { ok: false, bytes: null };
     }
 
     const pad = padded.endsWith('==') ? 2 : padded.endsWith('=') ? 1 : 0;
@@ -107,14 +107,20 @@
       const c = padded.charAt(i + 2) === '=' ? 0 : B64_LOOKUP[padded.charAt(i + 2)];
       const d = padded.charAt(i + 3) === '=' ? 0 : B64_LOOKUP[padded.charAt(i + 3)];
       if (a === undefined || b === undefined || c === undefined || d === undefined) {
-        return { ok: false, text: '' };
+        return { ok: false, bytes: null };
       }
       const n = (a << 18) | (b << 12) | (c << 6) | d;
       if (o < outLen) bytes[o++] = (n >> 16) & 0xff;
       if (o < outLen) bytes[o++] = (n >> 8) & 0xff;
       if (o < outLen) bytes[o++] = n & 0xff;
     }
-    return { ok: true, text: bytesToUtf8(bytes) };
+    return { ok: true, bytes };
+  }
+
+  function decodeBase64Utf8(input) {
+    const res = decodeBase64Bytes(input);
+    if (!res.ok) return { ok: false, text: '' };
+    return { ok: true, text: bytesToUtf8(res.bytes) };
   }
 
   function safeDecodeUriComponent(str) {
@@ -1110,7 +1116,29 @@
     return net || 'tcp';
   }
 
-  function buildXrayStreamSettings(node, mark) {
+  function isPrivateXrayHost(host, ipv6) {
+    const h = String(host || '').trim().toLowerCase();
+    if (!h) return false;
+    if (ipv6 || h.includes(':')) {
+      if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+      if (/^(?:fc|fd)[0-9a-f]{2}:/.test(h)) return true;
+      if (/^fe[89ab][0-9a-f]:/.test(h)) return true;
+      return false;
+    }
+    if (isValidIPv4(h)) {
+      const p = h.split('.').map(Number);
+      if (p[0] === 10 || p[0] === 127) return true;
+      if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;
+      if (p[0] === 169 && p[1] === 254) return true;
+      if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+      if (p[0] === 192 && p[1] === 168) return true;
+      return false;
+    }
+    if (h === 'localhost' || !h.includes('.')) return true;
+    return /\.(?:local|lan|internal|home\.arpa|localhost)$/.test(h);
+  }
+
+  function buildXrayStreamSettings(node, mark, warnings) {
     const net = normalizeXrayNet(node.net);
     const stream = {
       network: net,
@@ -1132,7 +1160,11 @@
         fingerprint: node.fp || 'chrome',
       };
       if (Array.isArray(node.alpn) && node.alpn.length) tls.alpn = node.alpn.slice();
-      if (node.insecure) tls.allowInsecure = true;
+      if (node.insecure && Array.isArray(warnings)) {
+        warnings.push(
+          'Параметр allowInsecure удалён в Xray v26+ и пропущен — используйте доверенный TLS-сертификат (pinnedPeerCertSha256 / verifyPeerCertByName) или переключитесь на mihomo.',
+        );
+      }
       stream.tlsSettings = tls;
     }
 
@@ -1216,6 +1248,12 @@
 
     if (node.proto === 'vless') {
       const xrayNet = normalizeXrayNet(node.net);
+      const encryption = node.encryption || 'none';
+      if (node.security === 'none' && encryption === 'none' && !isPrivateXrayHost(node.host, node.ipv6)) {
+        warnings.push(
+          'Xray v26+ запрещает VLESS без TLS/Reality и шифрования (security=none, encryption=none) для публичных серверов — используйте TLS/Reality или mihomo.',
+        );
+      }
       let flow = node.flow || '';
       if (flow) {
         const visionOk = xrayNet === 'tcp' && (node.security === 'tls' || node.security === 'reality');
@@ -1227,9 +1265,11 @@
           flow = '';
         }
       }
-      const user = {
+      const settings = {
+        address: node.host,
+        port: node.port,
         id: node.uuid,
-        encryption: node.encryption || 'none',
+        encryption,
         flow,
       };
       return {
@@ -1237,10 +1277,8 @@
         outbound: {
           tag: outTag,
           protocol: 'vless',
-          settings: {
-            vnext: [{ address: node.host, port: node.port, users: [user] }],
-          },
-          streamSettings: buildXrayStreamSettings(node, mark),
+          settings,
+          streamSettings: buildXrayStreamSettings(node, mark, warnings),
         },
         warnings,
       };
@@ -1253,17 +1291,12 @@
           tag: outTag,
           protocol: 'vmess',
           settings: {
-            vnext: [{
-              address: node.host,
-              port: node.port,
-              users: [{
-                id: node.uuid,
-                alterId: Number.isInteger(node.alterId) ? node.alterId : 0,
-                security: node.cipher || 'auto',
-              }],
-            }],
+            address: node.host,
+            port: node.port,
+            id: node.uuid,
+            security: node.cipher || 'auto',
           },
-          streamSettings: buildXrayStreamSettings(node, mark),
+          streamSettings: buildXrayStreamSettings(node, mark, warnings),
         },
         warnings,
       };
@@ -1276,13 +1309,11 @@
           tag: outTag,
           protocol: 'trojan',
           settings: {
-            servers: [{
-              address: node.host,
-              port: node.port,
-              password: node.password,
-            }],
+            address: node.host,
+            port: node.port,
+            password: node.password,
           },
-          streamSettings: buildXrayStreamSettings(node, mark),
+          streamSettings: buildXrayStreamSettings(node, mark, warnings),
         },
         warnings,
       };
@@ -1293,12 +1324,10 @@
         tag: outTag,
         protocol: 'shadowsocks',
         settings: {
-          servers: [{
-            address: node.host,
-            port: node.port,
-            method: node.method,
-            password: node.password,
-          }],
+          address: node.host,
+          port: node.port,
+          method: node.method,
+          password: node.password,
         },
       };
       if (mark > 0) outbound.streamSettings = { sockopt: { mark } };
@@ -1306,17 +1335,18 @@
     }
 
     if (node.proto === 'socks5' || node.proto === 'http') {
-      const srv = { address: node.host, port: node.port };
+      const settings = { address: node.host, port: node.port };
       if (node.username || node.password) {
-        srv.users = [{ user: node.username || '', pass: node.password || '' }];
+        settings.user = node.username || '';
+        settings.pass = node.password || '';
       }
       const outbound = {
         tag: outTag,
         protocol: node.proto === 'socks5' ? 'socks' : 'http',
-        settings: { servers: [srv] },
+        settings,
       };
       if (node.security === 'tls') {
-        outbound.streamSettings = buildXrayStreamSettings(node, mark);
+        outbound.streamSettings = buildXrayStreamSettings(node, mark, warnings);
       } else if (mark > 0) {
         outbound.streamSettings = { sockopt: { mark } };
       }
@@ -1501,7 +1531,25 @@
       }
       if (node.hy2 && node.hy2.ports) proxy.ports = node.hy2.ports;
       if (Array.isArray(node.alpn) && node.alpn.length) proxy.alpn = node.alpn.slice();
-      if (node.hy2 && node.hy2.pinSHA256) proxy.fingerprint = node.hy2.pinSHA256;
+      if (node.hy2 && node.hy2.pinSHA256) {
+        const rawPin = String(node.hy2.pinSHA256).trim();
+        if (/^sha256\//i.test(rawPin)) {
+          const decPin = decodeBase64Bytes(rawPin.slice(7).trim());
+          if (decPin.ok && decPin.bytes && decPin.bytes.length === 32) {
+            let hex = '';
+            for (let b = 0; b < decPin.bytes.length; b++) {
+              hex += decPin.bytes[b].toString(16).padStart(2, '0');
+            }
+            proxy.fingerprint = hex;
+          } else {
+            warnings.push('Параметр pinSHA256 имеет некорректный формат sha256/<base64> и пропущен.');
+          }
+        } else if (/^(?:[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})$/.test(rawPin)) {
+          proxy.fingerprint = rawPin;
+        } else {
+          warnings.push('Параметр pinSHA256 имеет неподдерживаемый формат и пропущен (ожидается sha256/<base64> или 64 hex-символа).');
+        }
+      }
       if (node.insecure) proxy['skip-cert-verify'] = true;
       if (mark > 0) proxy['routing-mark'] = mark;
       return { ok: true, proxy, warnings };
@@ -2259,7 +2307,7 @@
       config['mixed-port'] = 7890;
       config['allow-lan'] = true;
       config['bind-address'] = '*';
-      config['routing-mark'] = entwareMark || 255;
+      if (entwareMark > 0) config['routing-mark'] = entwareMark;
     } else if (flavor === 'openwrt') {
       config['tproxy-port'] = 7894;
       config['redir-port'] = 7892;
