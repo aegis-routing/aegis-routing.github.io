@@ -738,38 +738,59 @@ class MockXMLSerializer {
 // Fixture & Sandbox Factory
 // ═══════════════════════════════════════════════════════════════════════════
 
-const ALL_LIST_COMBOS = [
-  'yandex',
-  'ru-services',
-  'vk',
-  'yandex_ru-services',
-  'yandex_vk',
-  'ru-services_vk',
-  'yandex_ru-services_vk',
-];
+const ALL_LIST_KEYS = ['yandex', 'ru-services', 'vk', 'whitelist'];
+const ALL_LIST_COMBOS = [];
+for (let mask = 1; mask < (1 << ALL_LIST_KEYS.length); mask++) {
+  ALL_LIST_COMBOS.push(ALL_LIST_KEYS.filter((_, i) => (mask >> i) & 1).join('_'));
+}
+const HAPP_DNS_SUFFIXES = ['', '-gg', '-nodns'];
 
 function makeStatsFixture(overrides = {}) {
   const files = {
-    'xray/aegis-ip.dat': { core: 'Xray', count: 3770, size: 40045 },
-    'xray/aegis-site.dat': { core: 'Xray', count: 470, size: 10245 },
+    'xray/aegis-ip.dat': { core: 'Xray', count: 4192, size: 40045 },
+    'xray/aegis-site.dat': { core: 'Xray', count: 990, size: 10245 },
     'mihomo/yandex-ip.txt': { core: 'mihomo', count: 732, size: 13318 },
     'mihomo/yandex-domain.txt': { core: 'mihomo', count: 100, size: 1501 },
     'mihomo/ru-services-ip.txt': { core: 'mihomo', count: 2566, size: 44267 },
     'mihomo/ru-services-domain.txt': { core: 'mihomo', count: 307, size: 6427 },
     'mihomo/vk-ip.txt': { core: 'mihomo', count: 472, size: 8211 },
     'mihomo/vk-domain.txt': { core: 'mihomo', count: 63, size: 873 },
+    'mihomo/whitelist-ip.txt': { core: 'mihomo', count: 422, size: 7940 },
+    'mihomo/whitelist-domain.txt': { core: 'mihomo', count: 520, size: 9612 },
     'amnezia/yandex.json': { core: 'AmneziaVPN', count: 650, size: 34123 },
     'amnezia/ru-services.json': { core: 'AmneziaVPN', count: 2497, size: 130123 },
     'amnezia/vk.json': { core: 'AmneziaVPN', count: 444, size: 23139 },
+    'amnezia/whitelist.json': { core: 'AmneziaVPN', count: 380, size: 19840 },
     'shadowrocket/yandex.list': { core: 'Shadowrocket', count: 832, size: 29987 },
     'shadowrocket/ru-services.list': { core: 'Shadowrocket', count: 2873, size: 103220 },
     'shadowrocket/vk.list': { core: 'Shadowrocket', count: 535, size: 18860 },
+    'shadowrocket/whitelist.list': { core: 'Shadowrocket', count: 942, size: 33410 },
+    'sing-box/geosite-aegis-yandex.json': { core: 'sing-box', count: 100, size: 2069 },
+    'sing-box/geoip-aegis-yandex.json': { core: 'sing-box', count: 732, size: 18504 },
+    'sing-box/geosite-aegis-ru-services.json': { core: 'sing-box', count: 307, size: 8030 },
+    'sing-box/geoip-aegis-ru-services.json': { core: 'sing-box', count: 2566, size: 62291 },
+    'sing-box/geosite-aegis-vk.json': { core: 'sing-box', count: 63, size: 1256 },
+    'sing-box/geoip-aegis-vk.json': { core: 'sing-box', count: 472, size: 11577 },
+    'sing-box/geosite-aegis-whitelist.json': { core: 'sing-box', count: 520, size: 12180 },
+    'sing-box/geoip-aegis-whitelist.json': { core: 'sing-box', count: 422, size: 10420 },
+    'lists/yandex-v4.txt': { core: 'list', count: 650, size: 11370 },
+    'lists/yandex-v6.txt': { core: 'list', count: 82, size: 1948 },
+    'lists/ru-services-v4.txt': { core: 'list', count: 2497, size: 42725 },
+    'lists/ru-services-v6.txt': { core: 'list', count: 69, size: 1542 },
+    'lists/vk-v4.txt': { core: 'list', count: 444, size: 7596 },
+    'lists/vk-v6.txt': { core: 'list', count: 28, size: 615 },
+    'lists/whitelist-v4.txt': { core: 'list', count: 380, size: 6520 },
+    'lists/whitelist-v6.txt': { core: 'list', count: 42, size: 960 },
   };
   for (const c of ALL_LIST_COMBOS) {
+    const parts = c.split('_').length;
     files[`wireguard/${c}-allowedips-compact.txt`] = { core: 'WireGuard / AmneziaWG', count: 381, size: 5204 };
     files[`wireguard/${c}-allowedips-full.txt`] = { core: 'WireGuard / AmneziaWG', count: 6745, size: 132368 };
-    files[`happ/${c}-direct.json`] = { core: 'Happ / INCY', count: 1, size: 534 };
-    files[`happ/${c}-block.json`] = { core: 'Happ / INCY', count: 1, size: 532 };
+    for (const act of ['direct', 'block']) {
+      for (const suf of HAPP_DNS_SUFFIXES) {
+        files[`happ/${c}-${act}${suf}.json`] = { core: 'Happ / INCY', count: parts, size: 540 };
+      }
+    }
   }
   return {
     format: 1,
@@ -805,6 +826,16 @@ function makeStatsFixture(overrides = {}) {
         sites: ['vk.com', 'mail.ru', 'mailru@other', 'vk@vkplay.ru', 'aliexpress.ru', 'cian.ru', 'dzen.ru'],
         outside: ['aliexpress.ru', 'cian.ru'],
       },
+      whitelist: {
+        title: 'Белый список и банки РФ',
+        whole: 65,
+        point: 410,
+        v4: 380,
+        v6: 42,
+        domains: 520,
+        sites: ['sberbank.ru', 'tbank.ru', 'vtb.ru', 'gosuslugi.ru', 'nalog.ru'],
+        outside: [],
+      },
     },
     files,
     ...overrides,
@@ -812,12 +843,14 @@ function makeStatsFixture(overrides = {}) {
 }
 
 const DEFAULT_MIHOMO_FILES = {
-  'mihomo/yandex-domain.txt': '+.yandex.ru\n+.xn--d1acpjx3f.xn--p1ai\n+.kinopoisk.ru\n',
+  'mihomo/yandex-domain.txt': '+.yandex.ru\n+.ya.ru\n+.xn--d1acpjx3f.xn--p1ai\n+.kinopoisk.ru\n',
   'mihomo/yandex-ip.txt': '77.88.55.242/32\n77.88.0.0/18\n2a02:6b8::/32\n',
-  'mihomo/ru-services-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.ozon.ru\n+.www.genotek.ru\n+.lk.genotek.ru\n',
+  'mihomo/ru-services-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.ozon.ru\n+.gosuslugi.ru\n+.www.genotek.ru\n+.lk.genotek.ru\n',
   'mihomo/ru-services-ip.txt': '194.186.207.0/24\n',
   'mihomo/vk-domain.txt': '+.vk.com\n+.mail.ru\n+.vkplay.ru\n+.aliexpress.ru\n+.cian.ru\n',
   'mihomo/vk-ip.txt': '87.240.128.0/18\n2a00:1fa0::/32\n',
+  'mihomo/whitelist-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.vtb.ru\n+.gosuslugi.ru\n+.nalog.ru\n',
+  'mihomo/whitelist-ip.txt': '194.54.14.0/24\n2a00:1370::/32\n',
 };
 
 async function flush(rounds = 8) {
@@ -908,6 +941,7 @@ function createSandbox(opts = {}) {
 
   const location = {
     origin: 'https://aegis-routing.github.io',
+    hostname: 'aegis-routing.github.io',
     pathname: opts.pathname || '/',
     search: opts.search ? (opts.search.startsWith('?') ? opts.search : '?' + opts.search) : '',
     hash: opts.hash ? (opts.hash.startsWith('#') ? opts.hash : '#' + opts.hash) : '',
@@ -1020,15 +1054,37 @@ function createSandbox(opts = {}) {
     }
     if (rel.startsWith('happ/') && rel.endsWith('.json')) {
       const name = rel.slice(5, -5);
-      return makeResponse(200, {
+      const isGg = name.endsWith('-gg');
+      const isNoDns = name.endsWith('-nodns');
+      const baseName = isGg ? name.slice(0, -3) : (isNoDns ? name.slice(0, -6) : name);
+      const isBlock = baseName.endsWith('-block');
+      const comboName = baseName.replace(/-(?:direct|block)$/, '');
+      const cats = comboName.split('_').filter(Boolean);
+      const body = {
         Name: 'Aegis: ' + name,
         GlobalProxy: 'true',
         Geoipurl: RAW_PREFIX + 'xray/aegis-ip.dat',
         Geositeurl: RAW_PREFIX + 'xray/aegis-site.dat',
         LastUpdated: String(Math.floor(Date.now() / 1000)),
-        DirectSites: ['geosite:yandex'],
-        DirectIp: ['geoip:yandex'],
-      });
+        DnsHosts: {},
+        DirectSites: isBlock ? [] : cats.map((c) => 'geosite:' + c),
+        DirectIp: (isBlock ? [] : cats.map((c) => 'geoip:' + c)).concat(['geoip:private']),
+        ProxySites: [],
+        ProxyIp: [],
+        BlockSites: isBlock ? cats.map((c) => 'geosite:' + c) : [],
+        BlockIp: isBlock ? cats.map((c) => 'geoip:' + c) : [],
+        DomainStrategy: 'IPIfNonMatch',
+        FakeDNS: 'false',
+      };
+      if (!isNoDns) {
+        body.RemoteDNSType = 'DoH';
+        body.RemoteDNSDomain = isGg ? 'https://dns.google/dns-query' : 'https://cloudflare-dns.com/dns-query';
+        body.RemoteDNSIP = isGg ? '8.8.8.8' : '1.1.1.1';
+        body.DomesticDNSType = 'DoU';
+        body.DomesticDNSDomain = '';
+        body.DomesticDNSIP = '77.88.8.8';
+      }
+      return makeResponse(200, body);
     }
     if (rel.startsWith('wireguard/') && rel.endsWith('.txt')) {
       return makeResponse(200, 'AllowedIPs = 1.0.0.0/8, 2.0.0.0/7, 4.0.0.0/6');
@@ -1193,6 +1249,22 @@ function setDomIp(env, domVal, ipVal) {
   }
 }
 
+function getDnsButton(env, dnsKey) {
+  const btn = env.$('extra').querySelector(`[aria-labelledby="seg-dns"] [data-v="${dnsKey}"]`)
+    || env.$('extra').querySelector(`[data-v="${dnsKey}"]`);
+  assert.ok(btn, `DNS button not found: ${dnsKey}`);
+  return btn;
+}
+
+function selectDns(env, dnsKey) {
+  const btn = getDnsButton(env, dnsKey);
+  if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
+}
+
+function getDnsPressed(env, dnsKey) {
+  return getDnsButton(env, dnsKey).getAttribute('aria-pressed');
+}
+
 function findButtonByText(container, pattern) {
   const re = pattern instanceof RegExp ? pattern : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return container.querySelectorAll('button').find((b) => re.test(b.textContent));
@@ -1215,14 +1287,23 @@ async function runLookupQuery(env, query) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 1. Static Security & CSP Gate
+// 1. Static Security, CSP & .gitignore Gate
 // ═══════════════════════════════════════════════════════════════════════════
 
-describe('1. Static Security & CSP Gate', () => {
+describe('1. Static Security, CSP & .gitignore Gate', () => {
   const rawHtml = readText('index.html');
   const html = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
   const appJs = readText('app.js');
   const aegisCss = readText('aegis.css');
+  const gitignore = readText('.gitignore');
+
+  test('.gitignore ignores _local_aegis', () => {
+    const lines = gitignore.split(/\r?\n/).map((line) => line.trim());
+    assert.ok(
+      lines.some((line) => line === '_local_aegis' || line === '_local_aegis/'),
+      '.gitignore must contain _local_aegis',
+    );
+  });
 
   test('index.html enforces exact CSP meta policy', () => {
     const cspTag = html.match(/<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>/i);
@@ -1289,7 +1370,7 @@ describe('1. Static Security & CSP Gate', () => {
     }
 
     for (const reqId of [
-      'res-acts', 'sr-live', 'lookup', 'explorer', 'apps-c-h', 'apps-s-h',
+      'res-acts', 'sr-live', 'flow', 'lookup', 'explorer', 'apps-c-h', 'apps-s-h',
       'presets', 'preset-in', 'share-back', 'share-sheet', 'share-qr',
       'share-url', 'share-code', 'share-btns', 'share-close',
     ]) {
@@ -1298,6 +1379,23 @@ describe('1. Static Security & CSP Gate', () => {
         `index.html missing required element #${reqId}`,
       );
     }
+
+    const doc = parseHtmlToDocument(rawHtml);
+    const resEl = doc.getElementById('res');
+    const outEl = doc.getElementById('out');
+    const flowEl = doc.getElementById('flow');
+    const lookupEl = doc.getElementById('lookup');
+    const statsCardEl = doc.getElementById('stats-card');
+    const explorerEl = doc.getElementById('explorer');
+    assert.ok(resEl && flowEl && resEl.contains(flowEl), '#flow must exist inside #res');
+    assert.ok(resEl && lookupEl && resEl.contains(lookupEl), '#lookup must exist inside #res');
+    assert.ok(statsCardEl && !statsCardEl.contains(lookupEl), '#lookup must not remain inside #stats-card');
+    assert.ok(statsCardEl && explorerEl && statsCardEl.contains(explorerEl), '#explorer must exist inside #stats-card');
+    const resKids = resEl.children;
+    const outIdx = resKids.indexOf(outEl);
+    const flowIdx = resKids.indexOf(flowEl);
+    const lookupIdx = resKids.indexOf(lookupEl);
+    assert.ok(outIdx >= 0 && flowIdx > outIdx && lookupIdx > flowIdx, '#res children must place #out -> #flow -> #lookup in order');
 
     const outTag = html.match(/<[a-z][a-z0-9-]*\b[^>]*\bid\s*=\s*["']out["'][^>]*>/i);
     assert.ok(outTag, '#out element missing from index.html');
@@ -1347,15 +1445,24 @@ describe('1. Static Security & CSP Gate', () => {
       .filter((u) => u !== 'http://www.w3.org/2000/svg');
     assert.deepEqual(badHttpUrls, [], `app.js must not contain http:// URLs: ${badHttpUrls.join(', ')}`);
 
-    // Verify PUB/RAW constants and every fetch() call stay strictly within allowlisted origin.
+    // Verify PUB/RAW constants and every fetch() call stay strictly within allowlisted origin or local _local_aegis/ ('self').
     assert.ok(
       appJs.includes(`'${RAW_PREFIX}'`) || appJs.includes(`"${RAW_PREFIX}"`),
       'app.js must define allowlisted raw.githubusercontent.com base URL',
     );
     for (const m of appJs.matchAll(/\bfetch(?:WithTimeout)?\s*\(\s*(['"`])([^'"`]+)\1/g)) {
+      const target = m[2];
+      const isAllowedRaw = target.startsWith(RAW_PREFIX);
+      const isLocalSelf = !/^(?:https?:)?\/\//i.test(target) && target.startsWith('_local_aegis/');
       assert.ok(
-        m[2].startsWith(RAW_PREFIX),
-        `Disallowed fetch origin in app.js: ${m[2]}`,
+        isAllowedRaw || isLocalSelf,
+        `Disallowed fetch origin in app.js: ${target}`,
+      );
+    }
+    if (appJs.includes('_local_aegis/')) {
+      assert.ok(
+        appJs.includes('127.0.0.1') && appJs.includes('localhost'),
+        '_local_aegis/ relative fetch must be restricted to 127.0.0.1 / localhost',
       );
     }
   });
@@ -1373,6 +1480,12 @@ describe('1. Static Security & CSP Gate', () => {
       '.ae-presets',
       '.ae-preset-in',
       '.ae-share-back',
+      '.ae-flow',
+      '.ae-nd',
+      '.ae-edge__dots',
+      '.ae-more',
+      '.ae-lookup__try',
+      '.ae-verdict',
     ]) {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
@@ -1400,6 +1513,7 @@ describe('2. Asset & go DS Icon Mask Integrity Gate', () => {
     const usedIcons = new Set([
       'check', 'copy', 'link', 'server', 'phone', 'search', 'xmark',
       'refresh', 'info', 'warn', 'clock', 'globe', 'download', 'external', 'chevron-down', 'ok', 'qr',
+      'nodes', 'error', 'arrow-right', 'shield',
     ]);
 
     for (const src of [html, aegisCss, appJs]) {
@@ -1414,7 +1528,7 @@ describe('2. Asset & go DS Icon Mask Integrity Gate', () => {
       usedIcons.add(m[1]);
       usedIcons.add(m[2]);
     }
-    for (const m of appJs.matchAll(/\bal\s*\(\s*['"][^'"]+['"]\s*,\s*['"]([a-z0-9-]+)['"]/g)) {
+    for (const m of appJs.matchAll(/\bal(?:Btns)?\s*\(\s*['"][^'"]+['"]\s*,\s*['"]([a-z0-9-]+)['"]/g)) {
       usedIcons.add(m[1]);
     }
     for (const m of appJs.matchAll(/\bchip\s*\(\s*['"]([a-z0-9-]+)['"]/g)) {
@@ -1473,7 +1587,7 @@ describe('2. Asset & go DS Icon Mask Integrity Gate', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('3. Behavioral DOM & Logic Suite', () => {
-  test('Boot & All Combinations: 12 apps x actions x lists x dom/ip x xray x wg, QR SVGs, 3X-UI & v2rayNG copies, dl() byte sizes', async () => {
+  test('Boot & All Combinations: 4 lists x 12 apps x actions x dom/ip x xray x wg x dns, QR SVGs, 3X-UI & v2rayNG copies, dl() byte sizes', async () => {
     const env = createSandbox();
     try {
       await flush();
@@ -1483,25 +1597,45 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       assert.ok(dogQrSvg, 'Club dog must render an <svg> QR code inside #dog-qr');
       assert.ok(dogQrSvg.querySelector('path'), 'Club dog QR <svg> must contain a <path>');
 
-      // Stats loaded cleanly without warning chip (fresh fixture).
+      // All 4 lists mounted in Step 1 including whitelist.
+      const listBtns = env.$('lists').querySelectorAll('[data-k]');
+      assert.deepEqual(
+        listBtns.map((b) => b.dataset.k),
+        ALL_LIST_KEYS,
+        'Step 1 must mount all 4 lists in canonical order',
+      );
+      const wlBtn = env.$('lists').querySelector('[data-k="whitelist"]');
+      assert.ok(wlBtn && wlBtn.textContent.includes('Белый список и банки РФ'), '4th list must be «Белый список и банки РФ»');
+
+      // Stats loaded cleanly without warning chip (fresh fixture) and 4 rows.
       assert.equal(env.$('meta').querySelector('.gx-chip--warning'), null, 'Fresh build must not show stale warning chip');
-      assert.equal(env.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 3, 'Stats table must render 3 list rows');
+      assert.equal(env.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 4, 'Stats table must render 4 list rows');
 
       const ALL_APPS = ['xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', 'shadowrocket', 'amnezia', 'wg', '3xui', 'xray-s', 'goinst'];
       const DOMIP_APPS = new Set(['xray', 'mihomo', '3xui', 'xray-s']);
-      const LIST_COMBOS = [[], ['yandex'], ['yandex', 'ru-services', 'vk']];
+      const DNS_MODES = ['cf', 'gg', 'off'];
+      const LIST_SAMPLES = [[], ['yandex'], ['ru-services'], ['vk'], ['whitelist'], ALL_LIST_KEYS];
 
-      for (const lists of LIST_COMBOS) {
+      for (const lists of LIST_SAMPLES) {
         setLists(env, lists);
         for (const appKey of ALL_APPS) {
           selectApp(env, appKey);
           await flush();
           assert.ok(env.$('out').childNodes.length > 0, `#out empty for app=${appKey} lists=${lists.join(',')}`);
 
+          const dnsList = appKey === 'goinst' ? ['cf'] : DNS_MODES;
+          if (appKey === 'goinst') {
+            assert.equal(env.$('extra').hidden, true, '#extra (including DNS) must hide on goinst');
+          }
+
           for (const actKey of ['direct', 'block']) {
             selectAction(env, actKey);
-            await flush();
-            assert.ok(env.$('out').childNodes.length > 0, `#out empty for app=${appKey} act=${actKey}`);
+            for (const dnsMode of dnsList) {
+              if (appKey !== 'goinst') selectDns(env, dnsMode);
+              await flush();
+              assert.ok(env.$('out').childNodes.length > 0, `#out empty for app=${appKey} act=${actKey} dns=${dnsMode}`);
+            }
+            if (appKey !== 'goinst') selectDns(env, 'cf');
           }
 
           if (DOMIP_APPS.has(appKey) && lists.length) {
@@ -1537,6 +1671,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       // Happ QR SVG + deep link.
       selectApp(env, 'happ');
       selectAction(env, 'direct');
+      selectDns(env, 'cf');
       await flush();
       assert.ok(env.$('out').querySelector('svg'), 'Happ must render an <svg> QR code');
       assert.ok(env.$('out').querySelector('a[href^="happ://routing/onadd/"]'), 'Happ must render happ:// link');
@@ -1544,6 +1679,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       // INCY QR SVG + deep link.
       selectApp(env, 'incy');
       selectAction(env, 'direct');
+      selectDns(env, 'cf');
       await flush();
       assert.ok(env.$('out').querySelector('svg'), 'INCY must render an <svg> QR code');
       assert.ok(env.$('out').querySelector('a[href^="incy://autorouting/onadd/"]'), 'INCY must render incy:// link');
@@ -1551,6 +1687,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       // 3X-UI Step 2 has 3 .gx-kv__copy buttons that copy the row values.
       selectApp(env, '3xui');
       setDomIp(env, true, true);
+      selectDns(env, 'cf');
       await flush();
       const xuiCopies = env.$('out').querySelectorAll('.gx-kv__copy');
       assert.equal(xuiCopies.length, 3, '3X-UI Step 2 must have 3 .gx-kv__copy buttons (Домены, IP, Outbound Tag)');
@@ -1565,12 +1702,15 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       selectAction(env, 'direct');
       env.$('extra').querySelector('[data-v="ext"]').click();
       setDomIp(env, true, true);
+      selectDns(env, 'cf');
       await flush();
       const outText = env.$('out').textContent;
       assert.ok(outText.includes(RAW_PREFIX + 'xray/aegis-ip.dat'), 'Xray (ext) Step 1 must include aegis-ip.dat URL for v2rayNG');
       assert.ok(outText.includes(RAW_PREFIX + 'xray/aegis-site.dat'), 'Xray (ext) Step 1 must include aegis-site.dat URL for v2rayNG');
-      const xrayKvCopies = env.$('out').querySelectorAll('.gx-kv__copy');
-      assert.equal(xrayKvCopies.length, 2, 'Xray (ext) Step 1 must have 2 .gx-kv__copy buttons for v2rayNG URLs');
+      const xrayStep1 = env.$('out').querySelector('ol.ae-steps > li.gx-step');
+      assert.ok(xrayStep1, 'Xray (ext) must render Step 1 <li class="gx-step">');
+      const xrayStep1KvCopies = xrayStep1.querySelectorAll('.gx-kv__copy');
+      assert.equal(xrayStep1KvCopies.length, 2, 'Xray (ext) Step 1 must have 2 .gx-kv__copy buttons for v2rayNG URLs');
 
       const dlBtns = env.$('out').querySelectorAll('a[download]');
       assert.equal(dlBtns.length, 2, 'Xray (ext) Step 1 must have 2 download links');
@@ -1583,6 +1723,294 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       assert.ok(siteDl, 'Expected download button for aegis-site.dat');
       assert.match(ipDl.textContent, /39[\s\u00a0]+КБ/, `Expected aegis-ip.dat size ~39 КБ, got: ${ipDl.textContent}`);
       assert.match(siteDl.textContent, /10[\s\u00a0]+КБ/, `Expected aegis-site.dat size ~10 КБ, got: ${siteDl.textContent}`);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Per-App DNS Output (cf / gg / off) & Collapsible .ae-more Details', async () => {
+    const env = createSandbox();
+    try {
+      await flush();
+      setLists(env, ['yandex', 'whitelist']);
+
+      const assertHasMore = (label) => {
+        const more = env.$('out').querySelector('details.ae-more');
+        assert.ok(more, `${label} must include collapsible <details class="ae-more"> for secondary notes/docs`);
+        assert.equal(more.open, false, `${label} <details class="ae-more"> must start collapsed`);
+      };
+
+      const decodeHappLink = () => {
+        const a = env.$('out').querySelector('a[href^="happ://routing/onadd/"]');
+        assert.ok(a, 'Expected happ://routing/onadd/ link');
+        const b64 = a.getAttribute('href').slice('happ://routing/onadd/'.length);
+        return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      };
+
+      // 1. Happ: fetches default .json (cf), -gg.json (gg), -nodns.json (off).
+      selectApp(env, 'happ');
+      selectAction(env, 'direct');
+      selectDns(env, 'cf');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex_whitelist-direct.json'), 'Happ (cf) must fetch default .json');
+      {
+        const cfg = decodeHappLink();
+        assert.equal(cfg.RemoteDNSIP, '1.1.1.1');
+        assert.equal(cfg.DomesticDNSIP, '77.88.8.8');
+      }
+      assertHasMore('Happ');
+
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex_whitelist-direct-gg.json'), 'Happ (gg) must fetch -gg.json');
+      {
+        const cfg = decodeHappLink();
+        assert.equal(cfg.RemoteDNSIP, '8.8.8.8');
+        assert.equal(cfg.DomesticDNSIP, '77.88.8.8');
+      }
+
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex_whitelist-direct-nodns.json'), 'Happ (off) must fetch -nodns.json');
+      {
+        const cfg = decodeHappLink();
+        assert.equal(cfg.RemoteDNSIP, undefined, 'Happ (-nodns.json) must omit RemoteDNSIP');
+        assert.equal(cfg.DomesticDNSIP, undefined, 'Happ (-nodns.json) must omit DomesticDNSIP');
+      }
+
+      selectAction(env, 'block');
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex_whitelist-block-gg.json'), 'Happ (block + gg) must fetch -block-gg.json');
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex_whitelist-block-nodns.json'), 'Happ (block + off) must fetch -block-nodns.json');
+
+      // 2. INCY: generates matching incy://autorouting/onadd/... URLs.
+      selectApp(env, 'incy');
+      selectAction(env, 'direct');
+      selectDns(env, 'cf');
+      await flush();
+      assert.ok(
+        env.$('out').querySelector(`a[href="incy://autorouting/onadd/${RAW_PREFIX}happ/yandex_whitelist-direct.json"]`),
+        'INCY (cf) must generate default .json deep link',
+      );
+      assertHasMore('INCY');
+
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(
+        env.$('out').querySelector(`a[href="incy://autorouting/onadd/${RAW_PREFIX}happ/yandex_whitelist-direct-gg.json"]`),
+        'INCY (gg) must generate -gg.json deep link',
+      );
+
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(
+        env.$('out').querySelector(`a[href="incy://autorouting/onadd/${RAW_PREFIX}happ/yandex_whitelist-direct-nodns.json"]`),
+        'INCY (off) must generate -nodns.json deep link',
+      );
+
+      // 3. mihomo: dns: + 1.1.1.1 / 8.8.8.8 + 77.88.8.8 nameserver-policy in direct mode, omits dns: when off.
+      selectApp(env, 'mihomo');
+      selectAction(env, 'direct');
+      setDomIp(env, true, true);
+      selectDns(env, 'cf');
+      await flush();
+      {
+        const yaml = env.$('out').querySelector('code').textContent;
+        assert.ok(yaml.includes('dns:'), 'mihomo (cf) must include dns: section');
+        assert.ok(yaml.includes('1.1.1.1'), 'mihomo (cf) must include 1.1.1.1');
+        assert.ok(yaml.includes('nameserver-policy:'), 'mihomo (direct + cf) must include nameserver-policy:');
+        assert.ok(yaml.includes('77.88.8.8'), 'mihomo (direct + cf) must include 77.88.8.8');
+        assert.ok(yaml.includes('aegis-whitelist-domain'), 'mihomo must include whitelist rule-set');
+      }
+      assertHasMore('mihomo');
+
+      selectDns(env, 'gg');
+      await flush();
+      {
+        const yaml = env.$('out').querySelector('code').textContent;
+        assert.ok(yaml.includes('dns:'), 'mihomo (gg) must include dns: section');
+        assert.ok(yaml.includes('8.8.8.8'), 'mihomo (gg) must include 8.8.8.8');
+        assert.ok(!yaml.includes('1.1.1.1'), 'mihomo (gg) must not include 1.1.1.1');
+        assert.ok(yaml.includes('nameserver-policy:') && yaml.includes('77.88.8.8'), 'mihomo (direct + gg) must keep 77.88.8.8 nameserver-policy');
+      }
+
+      selectAction(env, 'block');
+      selectDns(env, 'cf');
+      await flush();
+      {
+        const yaml = env.$('out').querySelector('code').textContent;
+        assert.ok(yaml.includes('dns:') && yaml.includes('1.1.1.1'), 'mihomo (block + cf) must include dns: + 1.1.1.1');
+        assert.ok(!yaml.includes('nameserver-policy:'), 'mihomo (block) must not route blocked lists via direct nameserver-policy');
+      }
+
+      selectAction(env, 'direct');
+      selectDns(env, 'off');
+      await flush();
+      {
+        const yaml = env.$('out').querySelector('code').textContent;
+        assert.ok(!yaml.includes('dns:'), 'mihomo (off) must omit dns: section');
+        assert.ok(!yaml.includes('1.1.1.1') && !yaml.includes('8.8.8.8') && !yaml.includes('77.88.8.8'), 'mihomo (off) must omit DNS servers');
+        assert.ok(yaml.includes('rule-providers:') && yaml.includes('rules:'), 'mihomo (off) must keep rule-providers and rules');
+      }
+
+      // 4. WireGuard: DNS = 1.1.1.1, 1.0.0.1 (cf), DNS = 8.8.8.8, 8.8.4.4 (gg), omits DNS = when off.
+      selectApp(env, 'wg');
+      selectDns(env, 'cf');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('DNS = 1.1.1.1, 1.0.0.1'), 'WireGuard (cf) must output DNS = 1.1.1.1, 1.0.0.1');
+      assertHasMore('WireGuard');
+
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('DNS = 8.8.8.8, 8.8.4.4'), 'WireGuard (gg) must output DNS = 8.8.8.8, 8.8.4.4');
+      assert.ok(!env.$('out').textContent.includes('1.1.1.1'), 'WireGuard (gg) must not include 1.1.1.1');
+
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(!env.$('out').textContent.includes('DNS ='), 'WireGuard (off) must omit DNS =');
+
+      // 5. Xray (client): reflects cf / gg + 77.88.8.8 and omits DNS block when off.
+      selectApp(env, 'xray');
+      selectAction(env, 'direct');
+      env.$('extra').querySelector('[data-v="ext"]').click();
+      setDomIp(env, true, true);
+      selectDns(env, 'cf');
+      await flush();
+      {
+        const t = env.$('out').textContent;
+        assert.ok(t.includes('1.1.1.1') && t.includes('1.0.0.1'), 'Xray (cf) must include 1.1.1.1 and 1.0.0.1');
+        assert.ok(t.includes('77.88.8.8'), 'Xray (direct + cf) must include 77.88.8.8');
+        assert.ok(t.includes('ext:aegis-site.dat:whitelist'), 'Xray must include whitelist geosite tag');
+        const dnsCode = env.$('out').querySelectorAll('code').find((c) => c.textContent.includes('"servers"') || c.textContent.includes('"dns"'));
+        assert.ok(dnsCode && dnsCode.textContent.includes('1.1.1.1'), 'Xray (cf) must include DNS config block');
+      }
+      assertHasMore('Xray');
+
+      selectDns(env, 'gg');
+      await flush();
+      {
+        const t = env.$('out').textContent;
+        assert.ok(t.includes('8.8.8.8') && t.includes('8.8.4.4'), 'Xray (gg) must include 8.8.8.8 and 8.8.4.4');
+        assert.ok(t.includes('77.88.8.8'), 'Xray (direct + gg) must include 77.88.8.8');
+        assert.ok(!t.includes('1.1.1.1'), 'Xray (gg) must not include 1.1.1.1');
+      }
+
+      selectDns(env, 'off');
+      await flush();
+      {
+        const t = env.$('out').textContent;
+        assert.ok(!t.includes('1.1.1.1') && !t.includes('8.8.8.8') && !t.includes('77.88.8.8'), 'Xray (off) must omit DNS servers');
+        const dnsCode = env.$('out').querySelectorAll('code').find((c) => c.textContent.includes('"servers"') || c.textContent.includes('"dns"'));
+        assert.equal(dnsCode, undefined, 'Xray (off) must omit DNS config block');
+      }
+
+      // 6. Hiddify & Karing: reflect cf / gg + 77.88.8.8 in direct mode and omit DNS when off.
+      for (const appKey of ['hiddify', 'karing']) {
+        selectApp(env, appKey);
+        selectAction(env, 'direct');
+        selectDns(env, 'cf');
+        await flush();
+        {
+          const t = env.$('out').textContent;
+          assert.ok(t.includes('1.1.1.1') || t.includes('cloudflare-dns.com'), `${appKey} (cf) must reflect Cloudflare DNS`);
+          assert.ok(t.includes('77.88.8.8'), `${appKey} (direct + cf) must include 77.88.8.8`);
+          assert.ok(t.includes('sing-box/geosite-aegis-whitelist.srs'), `${appKey} must include whitelist .srs rule-set`);
+        }
+        assertHasMore(appKey);
+
+        selectDns(env, 'gg');
+        await flush();
+        {
+          const t = env.$('out').textContent;
+          assert.ok(t.includes('8.8.8.8') || t.includes('dns.google'), `${appKey} (gg) must reflect Google DNS`);
+          assert.ok(t.includes('77.88.8.8'), `${appKey} (direct + gg) must include 77.88.8.8`);
+          assert.ok(!t.includes('1.1.1.1') && !t.includes('cloudflare-dns.com'), `${appKey} (gg) must omit Cloudflare DNS`);
+        }
+
+        selectDns(env, 'off');
+        await flush();
+        {
+          const t = env.$('out').textContent;
+          assert.ok(
+            !t.includes('1.1.1.1') && !t.includes('8.8.8.8') && !t.includes('77.88.8.8') &&
+            !t.includes('cloudflare-dns.com') && !t.includes('dns.google'),
+            `${appKey} (off) must omit DNS block`,
+          );
+        }
+      }
+
+      // 7. Shadowrocket: dns-server = ... for cf / gg, omitted for off.
+      selectApp(env, 'shadowrocket');
+      selectAction(env, 'direct');
+      selectDns(env, 'cf');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('1.1.1.1') && env.$('out').textContent.includes('1.0.0.1'), 'Shadowrocket (cf) must reflect 1.1.1.1, 1.0.0.1');
+      assert.ok(env.$('out').textContent.includes('dns-server'), 'Shadowrocket (cf) must output dns-server setting');
+      assertHasMore('Shadowrocket');
+
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('8.8.8.8') && env.$('out').textContent.includes('8.8.4.4'), 'Shadowrocket (gg) must reflect 8.8.8.8, 8.8.4.4');
+      assert.ok(!env.$('out').textContent.includes('1.1.1.1'), 'Shadowrocket (gg) must omit 1.1.1.1');
+
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(
+        !env.$('out').textContent.includes('dns-server') &&
+        !env.$('out').textContent.includes('1.1.1.1') &&
+        !env.$('out').textContent.includes('8.8.8.8'),
+        'Shadowrocket (off) must omit DNS block',
+      );
+
+      // 8. AmneziaVPN: reflects cf / gg, omits when off.
+      selectApp(env, 'amnezia');
+      selectDns(env, 'cf');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('1.1.1.1') && env.$('out').textContent.includes('1.0.0.1'), 'AmneziaVPN (cf) must reflect 1.1.1.1 / 1.0.0.1');
+      assertHasMore('AmneziaVPN');
+
+      selectDns(env, 'gg');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('8.8.8.8') && env.$('out').textContent.includes('8.8.4.4'), 'AmneziaVPN (gg) must reflect 8.8.8.8 / 8.8.4.4');
+      assert.ok(!env.$('out').textContent.includes('1.1.1.1'), 'AmneziaVPN (gg) must omit 1.1.1.1');
+
+      selectDns(env, 'off');
+      await flush();
+      assert.ok(
+        !env.$('out').textContent.includes('1.1.1.1') &&
+        !env.$('out').textContent.includes('1.0.0.1') &&
+        !env.$('out').textContent.includes('8.8.8.8') &&
+        !env.$('out').textContent.includes('8.8.4.4'),
+        'AmneziaVPN (off) must omit DNS block',
+      );
+
+      // 9. 3X-UI & Xray-s: reflect cf / gg server DNS snippet, omit when off.
+      for (const appKey of ['3xui', 'xray-s']) {
+        selectApp(env, appKey);
+        setDomIp(env, true, true);
+        selectDns(env, 'cf');
+        await flush();
+        assert.ok(env.$('out').textContent.includes('1.1.1.1') && env.$('out').textContent.includes('1.0.0.1'), `${appKey} (cf) must reflect 1.1.1.1 / 1.0.0.1`);
+        assert.ok(env.$('out').textContent.includes('"servers"'), `${appKey} (cf) must include DNS servers snippet`);
+        assertHasMore(appKey);
+
+        selectDns(env, 'gg');
+        await flush();
+        assert.ok(env.$('out').textContent.includes('8.8.8.8') && env.$('out').textContent.includes('8.8.4.4'), `${appKey} (gg) must reflect 8.8.8.8 / 8.8.4.4`);
+        assert.ok(!env.$('out').textContent.includes('1.1.1.1'), `${appKey} (gg) must omit 1.1.1.1`);
+
+        selectDns(env, 'off');
+        await flush();
+        assert.ok(
+          !env.$('out').textContent.includes('1.1.1.1') &&
+          !env.$('out').textContent.includes('8.8.8.8') &&
+          !env.$('out').textContent.includes('"servers"'),
+          `${appKey} (off) must omit DNS block`,
+        );
+      }
     } finally {
       env.cleanup();
     }
@@ -1614,6 +2042,16 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       assert.equal(env.fetchCalls.length, beforeActFetches, 'Re-clicking selected action must not trigger extra fetch');
       beforeActNodes.forEach((node, idx) => {
         assert.strictEqual(env.$('out').childNodes[idx], node, 'Re-clicking selected action replaced #out child node');
+      });
+
+      // Re-click already-selected DNS option.
+      const beforeDnsNodes = [...env.$('out').childNodes];
+      const beforeDnsFetches = env.fetchCalls.length;
+      getDnsButton(env, 'cf').click();
+      await flush();
+      assert.equal(env.fetchCalls.length, beforeDnsFetches, 'Re-clicking selected DNS must not trigger extra fetch');
+      beforeDnsNodes.forEach((node, idx) => {
+        assert.strictEqual(env.$('out').childNodes[idx], node, 'Re-clicking selected DNS replaced #out child node');
       });
 
       // Single-action apps: ArrowRight/ArrowLeft on active action must NOT rebuild #out or fetch.
@@ -1742,7 +2180,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       failStats = false;
       statsRetry.click();
       await flush();
-      assert.equal(env2.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 3, 'Clicking Повторить must recover stats table');
+      assert.equal(env2.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 4, 'Clicking Повторить must recover stats table');
 
       // happ/*.json 503 -> Повторить button -> flip to 200 -> recovers.
       selectApp(env2, 'happ');
@@ -1874,14 +2312,16 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
       } finally {
         env.cleanup();
       }
     }
 
-    // 2. #lists=yandex,ru-services&app=happ&act=direct -> both lists + happ + direct, plus #share-btn.
+    // 2. #lists=yandex,ru-services&app=happ&act=direct -> both lists + happ + direct, plus #share-btn (#3h).
     {
       const env = createSandbox({ hash: '#lists=yandex,ru-services&app=happ&act=direct' });
       try {
@@ -1889,6 +2329,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="happ"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
 
@@ -1906,12 +2347,29 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
+    // 2b. Legacy URLSearchParams with whitelist and dns=gg -> canonical #8mg.
+    {
+      const env = createSandbox({ hash: '#lists=whitelist&app=mihomo&dns=gg' });
+      try {
+        await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('apps').querySelector('[data-k="mihomo"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'gg'), 'true');
+        env.$('share-btn').click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#8mg');
+      } finally {
+        env.cleanup();
+      }
+    }
+
     // 3. #lists=none&app=mihomo -> empty lists message.
     {
       const env = createSandbox({ hash: '#lists=none&app=mihomo' });
       try {
         await flush();
-        for (const k of ['yandex', 'ru-services', 'vk']) {
+        for (const k of ALL_LIST_KEYS) {
           assert.equal(env.$('lists').querySelector(`[data-k="${k}"]`).getAttribute('aria-checked'), 'false');
         }
         assert.equal(env.$('apps').querySelector('[data-k="mihomo"]').getAttribute('aria-checked'), 'true');
@@ -1921,46 +2379,54 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 4. #res (plain anchor without '=') -> keeps default yandex + xray + direct, plus hashchange + #sr-live checks.
-    {
-      const env = createSandbox({ hash: '#res' });
+    // 4. Static anchors (#res, #flow) -> keep default yandex + xray + direct + cf, plus hashchange + #sr-live checks.
+    for (const anchor of ['#res', '#flow']) {
+      const env = createSandbox({ hash: anchor });
       try {
         await flush();
-        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true', `${anchor} must keep default yandex`);
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
+        assert.equal(env.$('preset-in').hidden, true, `${anchor} must not trigger incoming preset banner`);
         assert.equal(env.$('sr-live').textContent, '', '#sr-live must remain empty on initial load');
 
-        // User-initiated selection populates #sr-live and syncs URL via history.replaceState.
-        selectApp(env, 'mihomo');
-        await flush();
-        assert.ok(env.$('sr-live').textContent.includes('mihomo'), '#sr-live must announce concise update on user action');
-        assert.equal(env.window.location.hash, '#1m', 'User selection must sync ultra-short URL hash #1m via replaceState');
+        if (anchor === '#res') {
+          // User-initiated selection populates #sr-live and syncs URL via history.replaceState.
+          selectApp(env, 'mihomo');
+          await flush();
+          assert.ok(env.$('sr-live').textContent.includes('mihomo'), '#sr-live must announce concise update on user action');
+          assert.equal(env.window.location.hash, '#1m', 'User selection must sync ultra-short URL hash #1m via replaceState');
 
-        // hashchange event re-applies state.
-        env.window.location.hash = '#lists=vk&app=wg&wg=full';
-        env.window.dispatchEvent(new MockEvent('hashchange'));
-        await flush();
-        assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
-        assert.equal(env.$('apps').querySelector('[data-k="wg"]').getAttribute('aria-checked'), 'true');
-        assert.equal(env.$('extra').querySelector('[data-v="full"]').getAttribute('aria-pressed'), 'true');
+          // hashchange event re-applies state.
+          env.window.location.hash = '#lists=vk&app=wg&wg=full&dns=off';
+          env.window.dispatchEvent(new MockEvent('hashchange'));
+          await flush();
+          assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
+          assert.equal(env.$('apps').querySelector('[data-k="wg"]').getAttribute('aria-checked'), 'true');
+          assert.equal(env.$('extra').querySelector('[data-v="full"]').getAttribute('aria-pressed'), 'true');
+          assert.equal(getDnsPressed(env, 'off'), 'true');
+        }
       } finally {
         env.cleanup();
       }
     }
 
-    // 5. Malicious hash -> safely ignores invalid tokens, selects only vk + default xray, zero injection.
+    // 5. Malicious hash -> safely ignores invalid tokens, selects only vk + default xray + cf, zero injection.
     {
-      const env = createSandbox({ hash: '#app=<script>&lists=__proto__,constructor,vk&wg=evil' });
+      const env = createSandbox({ hash: '#app=<script>&lists=__proto__,constructor,vk&wg=evil&dns=evil' });
       try {
         await flush();
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
         assert.equal(env.document.querySelectorAll('script').filter((s) => !s.getAttribute('src')).length, 0);
         assert.equal(({}).vk, undefined);
       } finally {
@@ -1969,21 +2435,20 @@ describe('3. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Ultra-Short Preset Keys: Exhaustive 368-State Bijection & Edge Cases', async () => {
-    const ALL_LIST_KEYS = ['yandex', 'ru-services', 'vk'];
+  test('Ultra-Short Preset Keys: Exhaustive 2,176-State Bijection & Edge Cases', async () => {
     const APP_SPECS = [
-      { app: 'xray',         short: 'x', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null] },
-      { app: 'mihomo',       short: 'm', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null] },
-      { app: 'happ',         short: 'h', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'incy',         short: 'i', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'hiddify',      short: 'd', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'karing',       short: 'k', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'shadowrocket', short: 'r', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'amnezia',      short: 'a', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: [null] },
-      { app: 'wg',           short: 'w', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: ['compact', 'full'] },
-      { app: '3xui',         short: '3', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null] },
-      { app: 'xray-s',       short: 's', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null] },
-      { app: 'goinst',       short: 'g', acts: ['block'],           domip: false, xrayModes: [null],            wgModes: [null] },
+      { app: 'xray',         short: 'x', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'mihomo',       short: 'm', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'happ',         short: 'h', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'incy',         short: 'i', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'hiddify',      short: 'd', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'karing',       short: 'k', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'shadowrocket', short: 'r', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'amnezia',      short: 'a', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'wg',           short: 'w', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: ['compact', 'full'], dnsModes: ['cf', 'gg', 'off'] },
+      { app: '3xui',         short: '3', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'xray-s',       short: 's', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              dnsModes: ['cf', 'gg', 'off'] },
+      { app: 'goinst',       short: 'g', acts: ['block'],           domip: false, xrayModes: [null],            wgModes: [null],              dnsModes: ['cf'] },
     ];
 
     const states = [];
@@ -1991,24 +2456,27 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       const domipCombos = spec.domip
         ? [[true, true], [true, false], [false, true], [false, false]]
         : [[true, true]];
-      for (let mask = 0; mask < 8; mask++) {
+      for (let mask = 0; mask < 16; mask++) {
         const lists = ALL_LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
         for (const act of spec.acts) {
           for (const [dom, ip] of domipCombos) {
             for (const xray of spec.xrayModes) {
               for (const wg of spec.wgModes) {
-                states.push({
-                  mask,
-                  lists,
-                  app: spec.app,
-                  short: spec.short,
-                  act,
-                  domip: spec.domip,
-                  dom,
-                  ip,
-                  xray: xray || 'ext',
-                  wg: wg || 'compact',
-                });
+                for (const dns of spec.dnsModes) {
+                  states.push({
+                    mask,
+                    lists,
+                    app: spec.app,
+                    short: spec.short,
+                    act,
+                    domip: spec.domip,
+                    dom,
+                    ip,
+                    xray: xray || 'ext',
+                    wg: wg || 'compact',
+                    dns,
+                  });
+                }
               }
             }
           }
@@ -2016,14 +2484,14 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // Exact combinatorial state counts: 259 working configs / 266 valid presets / 368 visible UI states.
+    // Exact combinatorial state counts: 1,665 working configs / 1,680 valid presets / 2,176 visible UI states.
     const workingCount = states.filter((s) => s.mask > 0 && s.app !== 'goinst' && (!s.domip || s.dom || s.ip)).length;
     const validPresetCount = states.filter((s) => s.mask > 0 && (!s.domip || s.dom || s.ip)).length;
-    assert.equal(workingCount, 259, `Expected 259 working rule configurations, got ${workingCount}`);
-    assert.equal(validPresetCount, 266, `Expected 266 valid presets, got ${validPresetCount}`);
-    assert.equal(states.length, 368, `Expected 368 total visible UI states, got ${states.length}`);
+    assert.equal(workingCount, 1665, `Expected 1665 working rule presets, got ${workingCount}`);
+    assert.equal(validPresetCount, 1680, `Expected 1680 valid presets (with goinst), got ${validPresetCount}`);
+    assert.equal(states.length, 2176, `Expected 2176 distinct visible UI states, got ${states.length}`);
 
-    const CODE_RE = /^[0-7][xmhidkraw3sg][bdn0if]{0,3}$/;
+    const CODE_RE = /^[0-9a-f][xmhidkraw3sg][bdn0ifgo]{0,4}$/;
     const seenCodes = new Map();
 
     const env = createSandbox();
@@ -2032,7 +2500,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       const shareBtn = env.$('share-btn');
       assert.ok(shareBtn, '#share-btn must exist in #res-acts');
 
-      // 1. Drive UI through all 368 states and collect canonical ultra-short codes.
+      // 1. Drive UI through all 2,176 states and collect canonical ultra-short codes.
       for (const s of states) {
         setLists(env, s.lists);
         selectApp(env, s.app);
@@ -2048,6 +2516,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
           assert.ok(btn, `WG mode button not found: ${s.wg}`);
           if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
         }
+        if (s.app !== 'goinst') selectDns(env, s.dns);
 
         const prevCopies = env.clipboardWriteTextCalls.length;
         shareBtn.click();
@@ -2057,12 +2526,12 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.ok(copiedUrl.startsWith('https://aegis-routing.github.io/#'), `Share URL must start with origin + #: ${copiedUrl}`);
         const code = copiedUrl.slice('https://aegis-routing.github.io/#'.length);
 
-        assert.ok(code.length >= 2 && code.length <= 5, `Short code length must be 2..5, got "${code}"`);
+        assert.ok(code.length >= 2 && code.length <= 6, `Short code length must be 2..6, got "${code}"`);
         assert.match(code, CODE_RE, `Short code "${code}" does not match ${CODE_RE}`);
         assert.ok(!seenCodes.has(code), `Collision on short code "${code}"`);
         seenCodes.set(code, s);
 
-        const isDefault = s.mask === 1 && s.app === 'xray' && s.act === 'direct' && s.dom && s.ip && s.xray === 'ext';
+        const isDefault = s.mask === 1 && s.app === 'xray' && s.act === 'direct' && s.dom && s.ip && s.xray === 'ext' && s.dns === 'cf';
         assert.equal(
           env.window.location.hash,
           isDefault ? '' : '#' + code,
@@ -2070,14 +2539,23 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         );
       }
 
-      assert.equal(seenCodes.size, 368, 'All 368 visible UI states must map to 368 strictly unique short codes');
-      assert.ok(seenCodes.has('1x') && seenCodes.has('7h') && seenCodes.has('43') && seenCodes.has('7xbi') && seenCodes.has('7wf'));
+      assert.equal(seenCodes.size, 2176, 'All 2,176 visible UI states must map to 2,176 strictly unique short codes');
+      for (const expectedCode of ['1x', '7h', '43', '7wf', '3h', 'fh', 'fhg', 'fho', 'bh', 'f3g', 'fxbig', 'fxbdig', 'fg']) {
+        assert.ok(seenCodes.has(expectedCode), `Expected canonical short code #${expectedCode} in bijection set`);
+      }
 
-      // 2. Round-trip every single one of the 368 short codes via hashchange from a distinct sentinel state.
+      // 2. Round-trip every single one of the 2,176 short codes via hashchange from a distinct fast sentinel state.
       for (const [code, s] of seenCodes.entries()) {
-        const sentinel = (s.app === 'wg' && s.wg === 'compact') || (s.domip && !s.dom && !s.ip) || (s.app === 'xray' && s.xray === 'inline')
-          ? '#0wf'
-          : '#7x0i';
+        let sentinel;
+        if (s.mask === 0) {
+          sentinel = s.app === 'xray'
+            ? (s.dns === 'off' ? '#f30g' : '#f30o')
+            : (s.dns === 'off' ? '#fxb0ig' : '#fxb0io');
+        } else {
+          sentinel = s.app === 'wg'
+            ? (s.dns === 'off' ? '#0xb0ig' : '#0xb0io')
+            : (s.dns === 'off' ? '#0wfg' : '#0wfo');
+        }
         env.window.location.hash = sentinel;
         env.window.dispatchEvent(new MockEvent('hashchange'));
 
@@ -2120,33 +2598,62 @@ describe('3. Behavioral DOM & Logic Suite', () => {
             `Round-trip #${code}: wg=${s.wg} mismatch`,
           );
         }
+        if (s.app !== 'goinst') {
+          assert.equal(
+            getDnsPressed(env, s.dns),
+            'true',
+            `Round-trip #${code}: dns=${s.dns} mismatch`,
+          );
+        } else {
+          assert.equal(env.$('extra').hidden, true, `Round-trip #${code}: #extra must be hidden on goinst`);
+        }
       }
       await flush();
     } finally {
       env.cleanup();
     }
 
-    // 3. Edge case: uppercase #7H -> all 3 lists + happ + direct, canonical #7h.
-    {
-      const env = createSandbox({ hash: '#7H' });
+    // 3. Round-2 compatibility (#7h, #7H, #43, #7wf, #3h) & new 4-list/DNS codes (#fh, #fhg, #fho, #bh, #f3g).
+    const namedCodes = [
+      { hash: '#7h',  canonical: '7h',  lists: ['yandex', 'ru-services', 'vk'],              app: 'happ', act: 'direct', dns: 'cf' },
+      { hash: '#7H',  canonical: '7h',  lists: ['yandex', 'ru-services', 'vk'],              app: 'happ', act: 'direct', dns: 'cf' },
+      { hash: '#43',  canonical: '43',  lists: ['vk'],                                       app: '3xui', act: 'block',  dns: 'cf' },
+      { hash: '#7wf', canonical: '7wf', lists: ['yandex', 'ru-services', 'vk'],              app: 'wg',   act: 'direct', dns: 'cf', wg: 'full' },
+      { hash: '#3h',  canonical: '3h',  lists: ['yandex', 'ru-services'],                    app: 'happ', act: 'direct', dns: 'cf' },
+      { hash: '#fh',  canonical: 'fh',  lists: ALL_LIST_KEYS,                                app: 'happ', act: 'direct', dns: 'cf' },
+      { hash: '#fhg', canonical: 'fhg', lists: ALL_LIST_KEYS,                                app: 'happ', act: 'direct', dns: 'gg' },
+      { hash: '#fho', canonical: 'fho', lists: ALL_LIST_KEYS,                                app: 'happ', act: 'direct', dns: 'off' },
+      { hash: '#bh',  canonical: 'bh',  lists: ['yandex', 'ru-services', 'whitelist'],       app: 'happ', act: 'direct', dns: 'cf' },
+      { hash: '#f3g', canonical: 'f3g', lists: ALL_LIST_KEYS,                                app: '3xui', act: 'block',  dns: 'gg' },
+    ];
+    for (const tc of namedCodes) {
+      const env = createSandbox({ hash: tc.hash });
       try {
         await flush();
         for (const lk of ALL_LIST_KEYS) {
-          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+          assert.equal(
+            env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'),
+            String(tc.lists.includes(lk)),
+            `${tc.hash}: list ${lk} mismatch`,
+          );
         }
-        assert.equal(env.$('apps').querySelector('[data-k="happ"]').getAttribute('aria-checked'), 'true');
-        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('apps').querySelector(`[data-k="${tc.app}"]`).getAttribute('aria-checked'), 'true', `${tc.hash}: app mismatch`);
+        assert.equal(env.$('action').querySelector(`[data-k="${tc.act}"]`).getAttribute('aria-checked'), 'true', `${tc.hash}: act mismatch`);
+        assert.equal(getDnsPressed(env, tc.dns), 'true', `${tc.hash}: dns mismatch`);
+        if (tc.wg) {
+          assert.equal(env.$('extra').querySelector(`[data-v="${tc.wg}"]`).getAttribute('aria-pressed'), 'true', `${tc.hash}: wg mismatch`);
+        }
         env.$('share-btn').click();
         await flush();
-        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7h');
+        assert.equal(env.clipboardWriteTextCalls.at(-1), `https://aegis-routing.github.io/#${tc.canonical}`, `${tc.hash} canonical share URL mismatch`);
       } finally {
         env.cleanup();
       }
     }
 
-    // 4. Edge case: reordered modifiers #7xib -> all 3 lists + xray + block + inline, canonical #7xbi.
+    // 4. Edge case: reordered modifiers #fxigb -> #fxbig (canonical [b][d|n|0][i|f][g|o]) and #7xib -> #7xbi.
     {
-      const env = createSandbox({ hash: '#7xib' });
+      const env = createSandbox({ hash: '#fxigb' });
       try {
         await flush();
         for (const lk of ALL_LIST_KEYS) {
@@ -2158,6 +2665,24 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(boxes[0].checked, true);
         assert.equal(boxes[1].checked, true);
         assert.equal(env.$('extra').querySelector('[data-v="inline"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(getDnsPressed(env, 'gg'), 'true');
+        env.$('share-btn').click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#fxbig');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    {
+      const env = createSandbox({ hash: '#7xib' });
+      try {
+        await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('extra').querySelector('[data-v="inline"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
         env.$('share-btn').click();
         await flush();
         assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7xbi');
@@ -2166,27 +2691,47 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 5. Edge case: duplicate/conflicting modifiers (#7xdd, #7xdn, #7xif) safely ignored -> stays default 1x.
-    for (const badHash of ['#7xdd', '#7xdn', '#7xif']) {
+    // 5. Edge case: duplicate/conflicting modifiers (#7xdd, #7xdn, #7xif, #fxgg, #fxgo, #fxoo) safely ignored -> stays default 1x.
+    for (const badHash of ['#7xdd', '#7xdn', '#7xif', '#fxgg', '#fxgo', '#fxoo']) {
       const env = createSandbox({ hash: badHash });
       try {
         await flush();
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default yandex`);
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false', `${badHash} must not select ru-services`);
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'false', `${badHash} must not select vk`);
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false', `${badHash} must not select whitelist`);
         assert.equal(env.$('apps').querySelector('[data-k="xray"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default xray`);
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true', `${badHash} must keep default direct`);
         const boxes = env.$('extra').querySelectorAll('input[type="checkbox"]');
         assert.equal(boxes[0].checked, true, `${badHash} must keep default dom=true`);
         assert.equal(boxes[1].checked, true, `${badHash} must keep default ip=true`);
         assert.equal(env.$('extra').querySelector('[data-v="ext"]').getAttribute('aria-pressed'), 'true', `${badHash} must keep default xray=ext`);
+        assert.equal(getDnsPressed(env, 'cf'), 'true', `${badHash} must keep default dns=cf`);
         assert.equal(env.$('preset-in').hidden, true, `${badHash} must not show incoming preset banner`);
       } finally {
         env.cleanup();
       }
     }
 
-    // 6. Edge case: query-string fallback ?43 and ?p=7wf -> loads preset and normalizes search -> '' and hash -> #43 / #7wf.
+    // 6. Edge case: query-string fallback ?f3, ?43, and ?p=7wf -> loads preset and normalizes search -> '' and hash -> #f3 / #43 / #7wf.
+    {
+      const env = createSandbox({ search: '?f3' });
+      try {
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+        }
+        assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
+        assert.equal(env.window.location.search, '', '?f3 must normalize location.search to empty string via replaceState');
+        assert.equal(env.window.location.hash, '#f3', '?f3 must normalize location.hash to #f3 via replaceState');
+        assert.ok(env.historyCalls.length >= 1, '?f3 must invoke history.replaceState');
+      } finally {
+        env.cleanup();
+      }
+    }
+
     {
       const env = createSandbox({ search: '?43' });
       try {
@@ -2194,6 +2739,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.window.location.search, '', '?43 must normalize location.search to empty string via replaceState');
@@ -2208,9 +2754,10 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       const env = createSandbox({ search: '?p=7wf' });
       try {
         await flush();
-        for (const lk of ALL_LIST_KEYS) {
+        for (const lk of ['yandex', 'ru-services', 'vk']) {
           assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
         }
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="wg"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('extra').querySelector('[data-v="full"]').getAttribute('aria-pressed'), 'true');
@@ -2224,7 +2771,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
   });
 
   test('Quick Presets Strip, Incoming Preset Banner & Share QR Sheet', async () => {
-    // 1. Quick Presets Strip: 6 chips and clicking 43 (3X-UI · закрыть ВК).
+    // 1. Quick Presets Strip: 6 updated chips (fh, fi, fx, fm, fw, 43) and clicking fh / 43.
     {
       const env = createSandbox();
       try {
@@ -2232,15 +2779,28 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         const presetsBox = env.$('presets');
         assert.ok(presetsBox, '#presets container must exist');
         const chips = presetsBox.querySelectorAll('[data-preset]');
-        const expectedCodes = ['7h', '7i', '7x', '7m', '7w', '43'];
+        const expectedCodes = ['fh', 'fi', 'fx', 'fm', 'fw', '43'];
         assert.deepEqual(
           chips.map((c) => c.dataset.preset),
           expectedCodes,
-          'Expected 6 quick preset chips in exact order',
+          'Expected 6 Round-3 quick preset chips in exact order',
         );
         for (const c of chips) {
           assert.equal(c.getAttribute('aria-pressed'), 'false', `Chip ${c.dataset.preset} should start unpressed on default 1x`);
         }
+
+        const chipFh = chips.find((c) => c.dataset.preset === 'fh');
+        assert.ok(chipFh, 'Preset chip fh must exist');
+        chipFh.click();
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'), 'true');
+        }
+        assert.equal(env.$('apps').querySelector('[data-k="happ"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+        assert.equal(getDnsPressed(env, 'cf'), 'true');
+        assert.equal(env.window.location.hash, '#fh', 'Clicking preset fh must update location.hash to #fh');
+        assert.equal(chipFh.getAttribute('aria-pressed'), 'true');
 
         const chip43 = chips.find((c) => c.dataset.preset === '43');
         assert.ok(chip43, 'Preset chip 43 must exist');
@@ -2250,6 +2810,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="ru-services"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="whitelist"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('apps').querySelector('[data-k="3xui"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.window.location.hash, '#43', 'Clicking preset 43 must update location.hash to #43');
@@ -2266,15 +2827,15 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 2. Incoming Preset Banner + Share QR Sheet on desktop boot with #7h.
+    // 2. Incoming Preset Banner + Share QR Sheet on desktop boot with #fh.
     {
-      const env = createSandbox({ hash: '#7h' });
+      const env = createSandbox({ hash: '#fh' });
       try {
         await flush();
         const banner = env.$('preset-in');
         assert.ok(banner, '#preset-in banner must exist');
-        assert.equal(banner.hidden, false, '#preset-in must be visible on #7h boot');
-        assert.ok(banner.textContent.includes('#7h'), `#preset-in must include #7h: ${banner.textContent}`);
+        assert.equal(banner.hidden, false, '#preset-in must be visible on #fh boot');
+        assert.ok(banner.textContent.includes('#fh'), `#preset-in must include #fh: ${banner.textContent}`);
         assert.ok(banner.textContent.includes('Открыт готовый пресет'), `#preset-in must include "Открыт готовый пресет": ${banner.textContent}`);
 
         // Share QR sheet open, contents, copy, SVG download, and 3 dismissal paths.
@@ -2300,8 +2861,8 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         const qrSvgEl = shareQr.querySelector('svg');
         assert.ok(qrSvgEl, '#share-qr must render an <svg> QR code');
         assert.ok(qrSvgEl.querySelector('path'), '#share-qr <svg> must contain a <path>');
-        assert.equal(shareCode.textContent, '#7h', '#share-code must display #7h');
-        assert.equal(shareUrl.textContent, 'https://aegis-routing.github.io/#7h', '#share-url must display canonical short URL');
+        assert.equal(shareCode.textContent, '#fh', '#share-code must display #fh');
+        assert.equal(shareUrl.textContent, 'https://aegis-routing.github.io/#fh', '#share-url must display canonical short URL');
 
         // Copy button inside Share Sheet.
         assert.ok(shareCopy, '#share-copy button must exist inside #share-btns');
@@ -2309,9 +2870,9 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         shareCopy.click();
         await flush();
         assert.equal(env.clipboardWriteTextCalls.length, copiesBefore + 1, 'Clicking #share-copy must copy share URL');
-        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#7h');
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#fh');
 
-        // Download QR (.svg) triggers clean SVG Blob download named aegis-7h.svg.
+        // Download QR (.svg) triggers clean SVG Blob download named aegis-fh.svg.
         assert.ok(shareDlQr, '#share-dl-qr button must exist inside #share-btns');
         const urlsBefore = env.createdObjectUrls.length;
         const dlsBefore = env.downloadClicks.length;
@@ -2326,7 +2887,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.ok(svgXml.includes('<path'), 'Serialized QR SVG must contain QR <path>');
         assert.equal(env.downloadClicks.length, dlsBefore + 1, '#share-dl-qr must trigger <a download> click');
         const dlEntry = env.downloadClicks.at(-1);
-        assert.equal(dlEntry.download, 'aegis-7h.svg', `Expected download filename aegis-7h.svg, got ${dlEntry.download}`);
+        assert.equal(dlEntry.download, 'aegis-fh.svg', `Expected download filename aegis-fh.svg, got ${dlEntry.download}`);
         assert.equal(dlEntry.href, created.url, 'Download link href must point to created Blob URL');
 
         // Dismissal 1: Escape key on document.
@@ -2357,7 +2918,7 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         assert.equal(qrBtn.getAttribute('aria-expanded'), 'false', 'Closing via #share-close must set aria-expanded="false"');
 
         // Unchecking a list hides #preset-in.
-        env.$('lists').querySelector('[data-k="vk"]').click();
+        env.$('lists').querySelector('[data-k="whitelist"]').click();
         await flush();
         assert.equal(banner.hidden, true, 'Unchecking a list must hide #preset-in banner');
       } finally {
@@ -2365,15 +2926,15 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 3. Phone boot with { isPhone: true, hash: '#7h' } triggers window.scrollTo toward #res.
+    // 3. Phone boot with { isPhone: true, hash: '#fh' } triggers window.scrollTo toward #res.
     {
-      const env = createSandbox({ isPhone: true, hash: '#7h' });
+      const env = createSandbox({ isPhone: true, hash: '#fh' });
       try {
         env.$('res')._rect.top = 720;
         await sleep(20);
         await flush();
-        assert.equal(env.$('preset-in').hidden, false, '#preset-in must be visible on phone #7h boot');
-        assert.ok(env.scrollToCalls.length >= 1, 'Phone boot with preset hash #7h must trigger window.scrollTo toward #res');
+        assert.equal(env.$('preset-in').hidden, false, '#preset-in must be visible on phone #fh boot');
+        assert.ok(env.scrollToCalls.length >= 1, 'Phone boot with preset hash #fh must trigger window.scrollTo toward #res');
         const firstCall = env.scrollToCalls[0];
         const scrollTop = typeof firstCall[0] === 'object' && firstCall[0] !== null ? firstCall[0].top : firstCall[1];
         assert.ok(
@@ -2383,6 +2944,144 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       } finally {
         env.cleanup();
       }
+    }
+  });
+
+  test('Kaskad Flow Diagram (#flow) & Live Route/DNS Verdict (#lookup)', async () => {
+    const env = createSandbox();
+    try {
+      await flush();
+      const flow = env.$('flow');
+      assert.ok(flow, '#flow element must exist');
+
+      // 1. Working default config (yandex + xray + direct + cf) renders Kaskad diagram nodes & edges.
+      assert.equal(flow.hidden, false, '#flow must be visible on working config');
+      assert.ok(flow.querySelector('.ae-nd--filter'), '#flow must render .ae-nd--filter');
+      assert.ok(flow.querySelector('.ae-nd--direct'), '#flow must render .ae-nd--direct in direct mode');
+      assert.ok(flow.querySelector('.ae-nd--vpn'), '#flow must render .ae-nd--vpn');
+      assert.ok(flow.querySelectorAll('.ae-edge__base').length >= 2, '#flow must render .ae-edge__base paths');
+      assert.ok(flow.querySelectorAll('.ae-edge__dots').length >= 2, '#flow must render .ae-edge__dots paths');
+      assert.equal(flow.querySelectorAll('.is-dim').length, 0, '#flow must start neutral with zero .is-dim');
+
+      // Block mode renders .ae-nd--block instead of .ae-nd--direct.
+      selectAction(env, 'block');
+      await flush();
+      assert.equal(flow.hidden, false);
+      assert.ok(flow.querySelector('.ae-nd--block'), '#flow must render .ae-nd--block in block mode');
+      assert.equal(flow.querySelector('.ae-nd--direct'), null, '#flow must not render .ae-nd--direct in block mode');
+      selectAction(env, 'direct');
+
+      // Empty lists hides #flow.
+      setLists(env, []);
+      await flush();
+      assert.equal(flow.hidden, true, '#flow must hide when lists is empty');
+
+      // app === 'goinst' hides #flow even with lists selected.
+      setLists(env, ['yandex']);
+      selectApp(env, 'goinst');
+      await flush();
+      assert.equal(flow.hidden, true, '#flow must hide when app === "goinst"');
+
+      // Restore working config: yandex + xray + direct + cf.
+      selectApp(env, 'xray');
+      selectAction(env, 'direct');
+      setDomIp(env, true, true);
+      selectDns(env, 'cf');
+      await flush();
+      assert.equal(flow.hidden, false, '#flow must reappear on working config');
+
+      // 2. Quick sample pills in .ae-lookup__try.
+      const tryRow = env.$('lookup').querySelector('.ae-lookup__try');
+      assert.ok(tryRow, '#lookup must render .ae-lookup__try quick sample pills row');
+      const pills = tryRow.querySelectorAll('button');
+      const expectedPills = ['ya.ru', 'gosuslugi.ru', 'tbank.ru', 'vk.com', 'youtube.com'];
+      assert.deepEqual(
+        pills.map((p) => p.textContent.trim()),
+        expectedPills,
+        'Quick sample pills in .ae-lookup__try must match expected domains',
+      );
+
+      // 3. Query ya.ru (clicking quick sample pill) on selected yandex + direct + cf on xray.
+      pills[0].click();
+      await flush(12);
+      if (env.$('lookup-res').hidden || /загружа|проверя/i.test(env.$('lookup-res').textContent)) {
+        await sleep(110);
+        await flush(12);
+      }
+      assert.equal(env.$('lookup-in').value, 'ya.ru', 'Clicking ya.ru pill must fill #lookup-in');
+      assert.ok(flow.querySelector('.ae-nd--direct.is-active'), 'ya.ru (matched direct) must mark .ae-nd--direct.is-active');
+      assert.ok(flow.querySelector('.ae-nd--vpn.is-dim'), 'ya.ru (matched direct) must mark .ae-nd--vpn.is-dim');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict, 'Lookup result must include .ae-verdict');
+        assert.ok(verdict.textContent.includes('77.88.8.8'), `ya.ru verdict must show 77.88.8.8: ${verdict.textContent}`);
+        assert.match(verdict.textContent, /напрямую/i, `ya.ru verdict must show напрямую: ${verdict.textContent}`);
+      }
+
+      // 4. Query youtube.com (unlisted): activates VPN branch, shows 1.1.1.1 + через VPN; switching to gg shows 8.8.8.8.
+      await runLookupQuery(env, 'youtube.com');
+      assert.ok(flow.querySelector('.ae-nd--vpn.is-active'), 'youtube.com (unlisted) must mark .ae-nd--vpn.is-active');
+      assert.ok(flow.querySelector('.ae-nd--direct.is-dim'), 'youtube.com (unlisted) must mark .ae-nd--direct.is-dim');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict, 'Unlisted youtube.com lookup must include .ae-verdict');
+        assert.ok(verdict.textContent.includes('1.1.1.1'), `youtube.com (cf) verdict must show 1.1.1.1: ${verdict.textContent}`);
+        assert.match(verdict.textContent, /через[\s\u00a0]+VPN/i, `youtube.com verdict must show через VPN: ${verdict.textContent}`);
+      }
+
+      selectDns(env, 'gg');
+      await flush(12);
+      assert.ok(flow.querySelector('.ae-nd--vpn.is-active'), 'youtube.com (gg) must keep .ae-nd--vpn.is-active');
+      assert.ok(flow.querySelector('.ae-nd--direct.is-dim'), 'youtube.com (gg) must keep .ae-nd--direct.is-dim');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict && verdict.textContent.includes('8.8.8.8'), `youtube.com (gg) verdict must show 8.8.8.8: ${verdict && verdict.textContent}`);
+        assert.match(verdict.textContent, /через[\s\u00a0]+VPN/i);
+      }
+
+      // 5. Query vk.com when vk is unselected (only yandex selected): goes via VPN branch (1.1.1.1 -> 8.8.8.8 on gg).
+      selectDns(env, 'cf');
+      await runLookupQuery(env, 'vk.com');
+      assert.ok(flow.querySelector('.ae-nd--vpn.is-active'), 'vk.com (vk unselected) must mark .ae-nd--vpn.is-active');
+      assert.ok(flow.querySelector('.ae-nd--direct.is-dim'), 'vk.com (vk unselected) must mark .ae-nd--direct.is-dim');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict, 'Unselected vk.com lookup must include .ae-verdict');
+        assert.ok(verdict.textContent.includes('1.1.1.1'), `vk.com (unselected, cf) verdict must show 1.1.1.1: ${verdict.textContent}`);
+        assert.match(verdict.textContent, /через[\s\u00a0]+VPN/i, `vk.com (unselected) verdict must show через VPN: ${verdict.textContent}`);
+      }
+      selectDns(env, 'gg');
+      await flush(12);
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict && verdict.textContent.includes('8.8.8.8'), `vk.com (unselected, gg) verdict must show 8.8.8.8: ${verdict && verdict.textContent}`);
+      }
+
+      // 6. 3xui + vk + query vk.com activates .ae-nd--block.is-active and .ae-verdict shows заблокирован.
+      setLists(env, ['vk']);
+      selectApp(env, '3xui');
+      selectDns(env, 'cf');
+      await runLookupQuery(env, 'vk.com');
+      assert.ok(flow.querySelector('.ae-nd--block.is-active'), '3xui + vk + vk.com must mark .ae-nd--block.is-active');
+      assert.ok(flow.querySelector('.ae-nd--vpn.is-dim'), '3xui + vk + vk.com must mark .ae-nd--vpn.is-dim');
+      {
+        const verdict = env.$('lookup-res').querySelector('.ae-verdict');
+        assert.ok(verdict, '3xui + vk + vk.com must include .ae-verdict');
+        assert.match(verdict.textContent, /заблокирован/i, `3xui + vk + vk.com verdict must show заблокирован: ${verdict.textContent}`);
+      }
+
+      // 7. Clearing #lookup-in resets #flow so neither branch has .is-dim (or .is-active).
+      const clearBtn = env.$('lookup-clear');
+      assert.ok(clearBtn, '#lookup-clear button must exist');
+      clearBtn.click();
+      await flush();
+      assert.equal(env.$('lookup-in').value, '', 'Clicking #lookup-clear must empty #lookup-in');
+      assert.equal(env.$('lookup-res').hidden, true, 'Clearing #lookup-in must hide #lookup-res');
+      assert.equal(flow.hidden, false, '#flow must remain visible after clearing #lookup-in');
+      assert.equal(flow.querySelectorAll('.is-dim').length, 0, 'Clearing #lookup-in must reset #flow so no branch/edge has .is-dim');
+      assert.equal(flow.querySelectorAll('.is-active').length, 0, 'Clearing #lookup-in must reset #flow so no branch has .is-active');
+    } finally {
+      env.cleanup();
     }
   });
 
@@ -2405,6 +3104,8 @@ describe('3. Behavioral DOM & Logic Suite', () => {
         { q: '140.82.121.4', hit: false },
         { q: '2a02:6b8::1', hit: true, list: 'Яндекс', rule: '2a02:6b8::/32' },
         { q: '2001:db8::1', hit: false },
+        { q: 'nalog.ru', hit: true, list: 'Белый список и банки РФ', rule: 'nalog.ru' },
+        { q: '194.54.14.10', hit: true, list: 'Белый список и банки РФ', rule: '194.54.14.0/24' },
       ];
 
       for (const c of cases) {
@@ -2463,8 +3164,9 @@ describe('3. Behavioral DOM & Logic Suite', () => {
       assert.equal(explorer.hidden, false, '#explorer must unhide after stats.json loads');
       const details = explorer.querySelector('details.ae-sites');
       assert.ok(details, '#explorer must render <details class="ae-sites">');
+      assert.ok(details.textContent.includes('Белый список и банки РФ'), '#explorer must include whitelist group');
       const chips = details.querySelectorAll('button.gx-chip');
-      assert.ok(chips.length >= 10, `Expected service chips in #explorer, got ${chips.length}`);
+      assert.ok(chips.length >= 15, `Expected service chips across all 4 lists in #explorer, got ${chips.length}`);
 
       const aliChip = chips.find((c) => c.textContent.trim() === 'aliexpress.ru');
       assert.ok(aliChip && aliChip.classList.contains('gx-chip--warning'), 'vk.outside chip aliexpress.ru must have .gx-chip--warning');
@@ -2522,35 +3224,57 @@ describe('3. Behavioral DOM & Logic Suite', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('4. Optional Local Upstream Contract Check', () => {
-  test('every file path constructed by app.js exists in local upstream stats.json', (t) => {
+  test('all 4 lists, all 15 combos, and all 90 happ/* DNS variant files exist in local upstream stats.json', (t) => {
     if (!fs.existsSync(UPSTREAM_STATS_PATH)) {
       t.skip(`Local upstream stats.json not found at ${UPSTREAM_STATS_PATH}`);
       return;
     }
     const upstream = JSON.parse(fs.readFileSync(UPSTREAM_STATS_PATH, 'utf8'));
     assert.equal(upstream.format, 1, 'Upstream stats.json format must be 1');
+    assert.ok(upstream.lists && typeof upstream.lists === 'object', 'Upstream stats.json must have lists map');
     assert.ok(upstream.files && typeof upstream.files === 'object', 'Upstream stats.json must have files map');
+
+    for (const listKey of ALL_LIST_KEYS) {
+      const entry = upstream.lists[listKey];
+      assert.ok(entry && typeof entry === 'object', `Upstream stats.json missing list "${listKey}"`);
+      assert.ok(typeof entry.title === 'string' && entry.title.length > 0, `Upstream list "${listKey}" missing title`);
+      assert.ok(Number.isFinite(entry.domains) && entry.domains > 0, `Upstream list "${listKey}" must have domains > 0`);
+      assert.ok(Number.isFinite(entry.v4) && entry.v4 > 0, `Upstream list "${listKey}" must have v4 > 0`);
+    }
+
+    assert.equal(ALL_LIST_COMBOS.length, 15, 'Expected 15 non-empty 4-list combos');
 
     const expectedFiles = [
       'xray/aegis-ip.dat',
       'xray/aegis-site.dat',
     ];
-    for (const listKey of ['yandex', 'ru-services', 'vk']) {
+    for (const listKey of ALL_LIST_KEYS) {
       expectedFiles.push(
         `mihomo/${listKey}-domain.txt`,
         `mihomo/${listKey}-ip.txt`,
         `amnezia/${listKey}.json`,
         `shadowrocket/${listKey}.list`,
+        `sing-box/geosite-aegis-${listKey}.json`,
+        `sing-box/geoip-aegis-${listKey}.json`,
+        `lists/${listKey}-v4.txt`,
+        `lists/${listKey}-v6.txt`,
       );
     }
+    const expectedHappFiles = [];
     for (const comboKey of ALL_LIST_COMBOS) {
       expectedFiles.push(
         `wireguard/${comboKey}-allowedips-compact.txt`,
         `wireguard/${comboKey}-allowedips-full.txt`,
-        `happ/${comboKey}-direct.json`,
-        `happ/${comboKey}-block.json`,
       );
+      for (const act of ['direct', 'block']) {
+        for (const suf of HAPP_DNS_SUFFIXES) {
+          const f = `happ/${comboKey}-${act}${suf}.json`;
+          expectedFiles.push(f);
+          expectedHappFiles.push(f);
+        }
+      }
     }
+    assert.equal(expectedHappFiles.length, 90, 'Expected exactly 90 happ/* DNS variant files (15 combos x 2 actions x 3 DNS)');
 
     const missing = expectedFiles.filter((f) => !Object.prototype.hasOwnProperty.call(upstream.files, f));
     assert.deepEqual(missing, [], `Upstream stats.json is missing expected files: ${missing.join(', ')}`);
