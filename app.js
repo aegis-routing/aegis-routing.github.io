@@ -401,11 +401,11 @@ function fmtBytes(bytes) {
 }
 // Скачивание: raw.githubusercontent.com — другой адрес, там атрибут download не работает, и
 // вместо файла открывался текст. Поэтому файл берём fetch и отдаём как Blob; не вышло — ссылка.
-function dl(file, label) {
+function dl(file, label, sm = false) {
   const name = file.split('/').pop();
   const sz = !label && stats && stats.files && stats.files[file] && Number.isFinite(stats.files[file].size) && stats.files[file].size >= 0
     ? ' (' + fmtBytes(stats.files[file].size) + ')' : '';
-  const a = el('a', { class: 'ga-btn ga-btn--tertiary', href: PUB + file, download: name }, icon('download'), label || ('Скачать ' + name + sz));
+  const a = el('a', { class: 'ga-btn ga-btn--tertiary' + (sm ? ' ga-btn--sm' : ''), href: PUB + file, download: name }, icon('download', sm), label || ('Скачать ' + name + sz));
   let busy = false;
   a.addEventListener('click', async (e) => {
     if ((e.button != null && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -1417,7 +1417,7 @@ function cfgSeg(label, opts, currentVal, onSelect) {
     });
     return b;
   });
-  return el('div', { class: 'gx-seg', role: 'group', 'aria-label': label }, btns);
+  return el('div', { class: 'gx-seg ae-cfg__mode', role: 'group', 'aria-label': label }, btns);
 }
 function cfgDownloadBtn(filename, content, mime, primary) {
   const b = el('button', {
@@ -1456,10 +1456,23 @@ function cfgMaskControls(ta, onClear, extraStart, lockText) {
     el('span', { class: 'ae-cfg__lock' }, icon('shield', true), el('span', {}, lockText || 'Ключ не уходит в сеть и не попадает в ссылку')),
     el('div', { class: 'ae-cfg__bar-acts' }, extraStart || null, maskBtn, clearBtn));
 }
-function cfgNodeChips(cfg, items) {
-  if (!items || !items.length) return null;
-  return el('div', { class: 'ae-cfg__nodes' }, items.map((item) =>
-    el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, cfg.maskSecretSummary(item)))));
+function cfgNodeChips(cfg, nodes, subs = []) {
+  const nodeList = Array.isArray(nodes) ? nodes : [];
+  const subList = Array.isArray(subs) ? subs : [];
+  if (!nodeList.length && !subList.length) return null;
+  const multiNodes = nodeList.length > 1;
+  const multiSubs = subList.length > 1;
+  const chips = [
+    ...nodeList.map((node, i) => {
+      const prefix = multiNodes ? 'proxy-' + (i + 1) : '';
+      return el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, cfg.maskSecretSummary(node, prefix)));
+    }),
+    ...subList.map((sub, i) => {
+      const prefix = multiSubs ? 'sub-' + (i + 1) : '';
+      return el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, cfg.maskSecretSummary(sub, prefix)));
+    }),
+  ];
+  return el('div', { class: 'ae-cfg__nodes' }, chips);
 }
 function cfgDiagBlocks(parseErrors, coreErrors, warnings, switchSpec) {
   const blocks = [];
@@ -1481,8 +1494,7 @@ function cfgDiagBlocks(parseErrors, coreErrors, warnings, switchSpec) {
   if (switchSpec) {
     const btn = el('button', { type: 'button', class: 'ga-btn ga-btn--primary ga-btn--sm' }, switchSpec.btnLabel);
     btn.addEventListener('click', switchSpec.onSwitch);
-    const bodyText = coreMsgs.length ? coreMsgs.join(' ') + ' ' + switchSpec.body : switchSpec.body;
-    blocks.push(alBtns('warning', 'warn', switchSpec.lead, [btn], bodyText));
+    blocks.push(alBtns('warning', 'warn', switchSpec.lead, [btn], switchSpec.body));
   } else {
     for (const msg of coreMsgs) {
       blocks.push(al('warning', 'warn', 'Несовместимо с выбранным ядром:', msg));
@@ -1499,20 +1511,28 @@ function cfgDiagBlocks(parseErrors, coreErrors, warnings, switchSpec) {
 function cfgFileTabs(files) {
   if (!files || !files.length) return null;
   if (cfgState.activeTab < 0 || cfgState.activeTab >= files.length) cfgState.activeTab = 0;
+  const labelEl = el('span', { class: 'ae-seglabel ae-cfg__preview-h', id: 'cfg-tabs-h' }, 'Предпросмотр файлов');
   const pathEl = el('div', { class: 'ae-cfg__path gx-hint' });
-  const prevEl = el('div', { class: 'ae-cfg__preview' });
+  const prevEl = el('div', {
+    class: 'ae-cfg__preview',
+    id: 'cfg-tabpanel',
+    role: 'tabpanel',
+    'aria-labelledby': 'cfg-tab-' + cfgState.activeTab,
+  });
   const tabBtns = files.map((f, idx) => {
     const b = el('button', {
       type: 'button',
+      id: 'cfg-tab-' + idx,
       role: 'tab',
       class: 'gx-chip ' + (idx === cfgState.activeTab ? 'gx-chip--accent' : 'gx-chip--tag'),
       'aria-selected': String(idx === cfgState.activeTab),
+      'aria-controls': 'cfg-tabpanel',
       tabindex: idx === cfgState.activeTab ? '0' : '-1',
     }, f.filename);
     b.addEventListener('click', () => activate(idx));
     return b;
   });
-  const tabList = el('div', { class: 'ae-cfg__tabs', role: 'tablist', 'aria-label': 'Предпросмотр файлов' }, tabBtns);
+  const tabList = el('div', { class: 'ae-cfg__tabs', role: 'tablist', 'aria-labelledby': 'cfg-tabs-h' }, tabBtns);
   tabList.addEventListener('keydown', (e) => {
     const i = tabBtns.indexOf(e.target);
     if (i < 0) return;
@@ -1536,6 +1556,7 @@ function cfgFileTabs(files) {
       b.classList.toggle('gx-chip--accent', on);
       b.classList.toggle('gx-chip--tag', !on);
     });
+    prevEl.setAttribute('aria-labelledby', 'cfg-tab-' + idx);
     pathEl.hidden = !f.path;
     if (f.path) {
       pathEl.removeAttribute('hidden');
@@ -1546,7 +1567,7 @@ function cfgFileTabs(files) {
     prevEl.replaceChildren(code(f.content));
   }
   activate(cfgState.activeTab);
-  return el('div', { class: 'ae-contents' }, tabList, pathEl, prevEl);
+  return el('div', { class: 'ae-contents' }, labelEl, tabList, pathEl, prevEl);
 }
 function switchCorePreserveKeys(targetPlat, targetApp, targetFlavor, targetModeKey) {
   if (targetPlat && platHasApp(targetPlat, targetApp)) st.plat = targetPlat;
@@ -1570,8 +1591,8 @@ function buildConfiguratorPanel(kind, my) {
 
   if (kind === 'xkeen') {
     const modeSeg = cfgSeg('Режим сборки XKeen', [
-      ['full', 'С ключом VPN (полный комплект)'],
-      ['rules', 'Только правила и DNS (без ключа)'],
+      ['full', 'По ключу VPN'],
+      ['rules', 'Без ключа'],
     ], cfgState.xkeenMode, (v) => {
       cfgState.xkeenMode = v;
       cfgState.activeTab = 0;
@@ -1613,7 +1634,7 @@ function buildConfiguratorPanel(kind, my) {
         updateXkeen(false);
       });
       optsBlock = el('div', { class: 'ae-cfg__opts' },
-        el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Добавить sockopt.mark: 255', el('small', {}, 'нужно на части сборок Entware / TProxy'))));
+        el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Добавить sockopt.mark: 255', el('small', {}, 'обход самоперехвата Entware при xkeen -pr (выключите при xkeen -pbr)'))));
     } else {
       const tagInp = el('input', {
         type: 'text',
@@ -1665,6 +1686,7 @@ function buildConfiguratorPanel(kind, my) {
         : { nodes: [], subs: [], errors: [], warnings: [] };
       const res = cfg.buildXkeenFiles({
         nodes: extracted.nodes,
+        subs: extracted.subs,
         lists,
         act: st.act,
         dom: st.dom,
@@ -1679,23 +1701,47 @@ function buildConfiguratorPanel(kind, my) {
       });
       const wantMihomo = res.suggestCore === 'mihomo' || extracted.subs.length > 0;
       const switchSpec = wantMihomo ? {
-        lead: 'Этот протокол или подписка поддерживается в mihomo.',
-        body: 'Ядро Xray не поддерживает Hysteria2, TUIC и URL-подписки — переключитесь на XKeen (mihomo), ваш ключ сохранится.',
+        lead: 'Нужно ядро mihomo.',
+        body: 'Xray не поддерживает Hysteria2, TUIC, h2 и URL-подписки — переключитесь в один клик, ваш ключ сохранится.',
         btnLabel: 'Переключить на XKeen (mihomo)',
         onSwitch: () => switchCorePreserveKeys('router', 'xkeen-mihomo', 'xkeen'),
       } : null;
-      const files = Array.isArray(res.files) ? res.files : [];
-      const hasOutbounds = files.some((f) => f.filename === '04_outbounds.json');
-      const dlBtns = files.map((f) => cfgDownloadBtn(
-        f.filename,
-        f.content,
-        f.mime,
-        hasOutbounds ? f.filename === '04_outbounds.json' : f.filename === '05_routing.json',
-      ));
-      if (st.xray === 'ext') {
-        if (st.dom) dlBtns.push(dl('xray/aegis-site.dat'));
-        if (st.ip) dlBtns.push(dl('xray/aegis-ip.dat'));
+      const files = res.ok && Array.isArray(res.files) ? res.files : [];
+      const dlSections = [];
+      if (files.length > 1) {
+        const allBtn = el('button', {
+          type: 'button',
+          class: 'ga-btn ga-btn--primary',
+        }, icon('download'), 'Скачать все файлы (' + files.length + ')');
+        allBtn.addEventListener('click', () => {
+          files.forEach((f, idx) => {
+            const trigger = () => downloadTextFile(f.filename, f.content, f.mime || 'text/plain;charset=utf-8');
+            if (idx === 0) trigger();
+            else setTimeout(trigger, idx * 160);
+          });
+        });
+        dlSections.push(el('div', { class: 'ae-cfg__dl-main' }, allBtn));
+        dlSections.push(el('div', { class: 'ae-cfg__dl-grid' }, files.map((f) => {
+          const b = el('button', {
+            type: 'button',
+            class: 'ga-btn ga-btn--tertiary ga-btn--sm',
+            title: 'Скачать ' + f.filename,
+            'aria-label': 'Скачать ' + f.filename,
+          }, icon('download', true), f.filename);
+          b.addEventListener('click', () => downloadTextFile(f.filename, f.content, f.mime || 'text/plain;charset=utf-8'));
+          return b;
+        })));
+      } else if (files.length === 1) {
+        dlSections.push(el('div', { class: 'ae-cfg__dl-main' }, cfgDownloadBtn(files[0].filename, files[0].content, files[0].mime, true)));
       }
+      if (files.length > 0 && st.xray === 'ext') {
+        const datBtns = [
+          st.dom ? dl('xray/aegis-site.dat', null, true) : null,
+          st.ip ? dl('xray/aegis-ip.dat', null, true) : null,
+        ].filter(Boolean);
+        if (datBtns.length) dlSections.push(el('div', { class: 'ae-cfg__dl-dat' }, datBtns));
+      }
+      const dlBlock = dlSections.length ? el('div', { class: 'ae-cfg__dl' }, dlSections) : null;
       const emptyHint = (cfgState.xkeenMode === 'full' && !cfgState.rawKeys.trim())
         ? el('p', { class: 'gx-hint' }, 'Вставьте ключ выше, чтобы собрать 04_outbounds.json (для нескольких ключей также добавится 00_observatory.json с автопереключением). Файлы маршрутизации и DNS уже готовы.')
         : null;
@@ -1704,7 +1750,7 @@ function buildConfiguratorPanel(kind, my) {
           cfgNodeChips(cfg, res.validNodes),
           emptyHint,
           ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...(res.warnings || [])], switchSpec),
-          dlBtns.length ? el('div', { class: 'ae-cfg__dl' }, dlBtns) : null,
+          dlBlock,
           cfgFileTabs(files),
         ].filter(Boolean),
       );
@@ -1753,7 +1799,7 @@ function buildConfiguratorPanel(kind, my) {
         cfgState.mihomoMark = markChk.checked;
         updateRouterMihomo();
       });
-      optNode = el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Entware routing-mark: 255', el('small', {}, 'метки трафика для TProxy / Redirect в XKeen')));
+      optNode = el('label', { class: 'gx-check' }, markChk, el('span', {}, 'Entware routing-mark: 255', el('small', {}, 'обход самоперехвата Entware (выключите при xkeen -pbr)')));
     } else {
       const tunChk = el('input', { type: 'checkbox', id: 'cfg-tun-chk' });
       tunChk.checked = Boolean(cfgState.openwrtTun);
@@ -1784,24 +1830,26 @@ function buildConfiguratorPanel(kind, my) {
         pubBase: PUB,
       });
       const switchSpec = res.suggestCore === 'xray' ? {
-        lead: 'Транспорт XHTTP / SplitHTTP / KCP поддерживается только в Xray.',
-        body: 'Переключитесь на XKeen (Xray) — ваш ключ сохранится и сразу соберёт 04_outbounds.json.',
+        lead: 'Нужно ядро Xray.',
+        body: 'mihomo не поддерживает транспорт XHTTP/SplitHTTP — переключитесь в один клик, ваш ключ сохранится.',
         btnLabel: 'Переключить на XKeen (Xray)',
         onSwitch: () => switchCorePreserveKeys('router', 'xkeen', null, 'xkeen'),
       } : null;
       const fname = res.filename || 'config.yaml';
       const pathText = res.path || (st.xkeenMihomo === 'openwrt' ? '/etc/nikki/profiles/aegis.yaml' : '/opt/etc/mihomo/config.yaml');
+      const hasConfig = Boolean(res.ok && res.content && (res.hasProxies || !extracted.errors.length));
+      const resWarns = (hasConfig || !extracted.errors.length) ? (res.warnings || []) : [];
       const emptyHint = !cfgState.rawKeys.trim()
         ? el('p', { class: 'gx-hint' }, 'Вставьте ключ VPN или ссылку подписки https://... выше, чтобы заполнить proxies / proxy-providers. Ниже — готовый шаблон config.yaml со списками Aegis и DNS.')
         : null;
       outBox.replaceChildren(
         ...[
-          cfgNodeChips(cfg, [...(res.validNodes || []), ...(res.validSubs || [])]),
+          cfgNodeChips(cfg, res.validNodes, res.validSubs),
           emptyHint,
-          ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...(res.warnings || [])], switchSpec),
-          el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', true)),
-          el('div', { class: 'ae-cfg__path gx-hint' }, icon('file', true), ' ', el('code', {}, pathText)),
-          el('div', { class: 'ae-cfg__preview' }, code(res.content)),
+          ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...resWarns], switchSpec),
+          hasConfig ? el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', true)) : null,
+          hasConfig ? el('div', { class: 'ae-cfg__path gx-hint' }, icon('file', true), ' ', el('code', {}, pathText)) : null,
+          hasConfig ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
         ].filter(Boolean),
       );
     }
@@ -1859,19 +1907,20 @@ function buildConfiguratorPanel(kind, my) {
       }
       const extracted = cfg.extractInputs(cfgState.rawKeys);
       const datBtns = st.xray === 'ext'
-        ? [st.dom ? dl('xray/aegis-site.dat') : null, st.ip ? dl('xray/aegis-ip.dat') : null].filter(Boolean)
+        ? [st.dom ? dl('xray/aegis-site.dat', null, true) : null, st.ip ? dl('xray/aegis-ip.dat', null, true) : null].filter(Boolean)
         : [];
       if (!cfgState.rawKeys.trim()) {
         outBox.replaceChildren(
           ...[
             el('p', { class: 'gx-hint' }, 'Вставьте ключ VPN выше — страница соберёт готовый config.json (SOCKS5 127.0.0.1:10808, HTTP 127.0.0.1:10809, маршрутизация Aegis и DNS).'),
-            datBtns.length ? el('div', { class: 'ae-cfg__dl' }, datBtns) : null,
+            datBtns.length ? el('div', { class: 'ae-cfg__dl' }, el('div', { class: 'ae-cfg__dl-dat' }, datBtns)) : null,
           ].filter(Boolean),
         );
         return;
       }
       const res = cfg.buildXrayClientConfig({
         nodes: extracted.nodes,
+        subs: extracted.subs,
         lists,
         act: st.act,
         dom: st.dom,
@@ -1883,20 +1932,23 @@ function buildConfiguratorPanel(kind, my) {
       });
       const wantMihomo = res.suggestCore === 'mihomo' || extracted.subs.length > 0;
       const switchSpec = wantMihomo ? {
-        lead: 'Этот протокол или подписка поддерживается в mihomo.',
-        body: 'Hysteria2, TUIC и URL-подписки не работают в Xray-core — переключитесь на mihomo, ключ сохранится.',
+        lead: 'Нужно ядро mihomo.',
+        body: 'Xray не поддерживает Hysteria2, TUIC, h2 и URL-подписки — переключитесь в один клик, ваш ключ сохранится.',
         btnLabel: 'Переключить на mihomo',
         onSwitch: () => switchCorePreserveKeys(platHasApp(st.plat, 'mihomo') ? st.plat : 'windows', 'mihomo', null, 'mihomo'),
       } : null;
-      const dlBtns = [];
-      if (res.ok && res.content) dlBtns.push(cfgDownloadBtn(res.filename || 'config.json', res.content, res.mime || 'application/json;charset=utf-8', true));
-      dlBtns.push(...datBtns);
+      const hasConfig = Boolean(res.ok && res.content);
+      const dlSections = [];
+      if (hasConfig) {
+        dlSections.push(el('div', { class: 'ae-cfg__dl-main' }, cfgDownloadBtn(res.filename || 'config.json', res.content, res.mime || 'application/json;charset=utf-8', true)));
+        if (datBtns.length) dlSections.push(el('div', { class: 'ae-cfg__dl-dat' }, datBtns));
+      }
       outBox.replaceChildren(
         ...[
           cfgNodeChips(cfg, res.validNodes),
           ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...(res.warnings || [])], switchSpec),
-          dlBtns.length ? el('div', { class: 'ae-cfg__dl' }, dlBtns) : null,
-          res.ok && res.content ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
+          dlSections.length ? el('div', { class: 'ae-cfg__dl' }, dlSections) : null,
+          hasConfig ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
         ].filter(Boolean),
       );
     }
@@ -1930,6 +1982,12 @@ function buildConfiguratorPanel(kind, my) {
 
     function updateClientMihomo() {
       if (my !== gen) return;
+      if (!cfgState.rawKeys.trim()) {
+        outBox.replaceChildren(
+          el('p', { class: 'gx-hint' }, 'Вставьте ключ (vless://, trojan://, vmess://, ss://, hy2://, tuic://) или ссылку подписки https:// — соберём готовый aegis-mihomo.yaml. Нужен только блок правил — переключитесь на «Только правила» выше.'),
+        );
+        return;
+      }
       const extracted = cfg.extractInputs(cfgState.rawKeys);
       const res = cfg.buildMihomoConfig({
         flavor: 'client',
@@ -1947,24 +2005,20 @@ function buildConfiguratorPanel(kind, my) {
         pubBase: PUB,
       });
       const switchSpec = res.suggestCore === 'xray' ? {
-        lead: 'Транспорт XHTTP / SplitHTTP / KCP поддерживается в Xray.',
-        body: 'Переключитесь на Xray — ваш ключ сохранится и соберёт config.json.',
+        lead: 'Нужно ядро Xray.',
+        body: 'mihomo не поддерживает транспорт XHTTP/SplitHTTP — переключитесь в один клик, ваш ключ сохранится.',
         btnLabel: 'Переключить на Xray',
         onSwitch: () => switchCorePreserveKeys(platHasApp(st.plat, 'xray') ? st.plat : 'windows', 'xray', null, 'xray'),
       } : null;
       const fname = res.filename || 'aegis-mihomo.yaml';
-      const hasInput = Boolean(cfgState.rawKeys.trim());
-      const previewText = hasInput ? res.content : mihomoYaml(st.act === 'direct' ? 'DIRECT' : 'REJECT');
-      const hint = !hasInput
-        ? el('p', { class: 'gx-hint' }, 'Вставьте ключ или ссылку подписки выше, чтобы собрать полный ' + fname + '. Без ключа ниже — готовый блок правил и DNS:')
-        : null;
+      const hasFull = Boolean(res.ok && res.content && res.hasProxies);
+      const resWarns = (hasFull || !extracted.errors.length) ? (res.warnings || []) : [];
       outBox.replaceChildren(
         ...[
-          cfgNodeChips(cfg, [...(res.validNodes || []), ...(res.validSubs || [])]),
-          hint,
-          ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...(res.warnings || [])], switchSpec),
-          el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', hasInput)),
-          el('div', { class: 'ae-cfg__preview' }, code(previewText)),
+          cfgNodeChips(cfg, res.validNodes, res.validSubs),
+          ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...resWarns], switchSpec),
+          hasFull ? el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', true)) : null,
+          hasFull ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
         ].filter(Boolean),
       );
     }
@@ -2211,8 +2265,8 @@ function renderOut() {
     case 'xray': {
       if (cfg) {
         pre.push(cfgSeg('Режим Xray', [
-          ['rules', 'Правила для v2rayN / v2rayNG'],
-          ['full', 'Собрать готовый config.json по ключу'],
+          ['rules', 'Только правила'],
+          ['full', 'Готовый config.json'],
         ], cfgState.xrayMode, (v) => {
           cfgState.xrayMode = v;
           renderOut();
@@ -2275,8 +2329,8 @@ function renderOut() {
       const act = direct ? 'DIRECT' : 'REJECT';
       if (cfg) {
         pre.push(cfgSeg('Режим mihomo', [
-          ['full', 'Собрать готовый config.yaml по ключу'],
-          ['rules', 'Только блок правил'],
+          ['full', 'Готовый config.yaml'],
+          ['rules', 'Только правила'],
         ], cfgState.mihomoMode, (v) => {
           cfgState.mihomoMode = v;
           renderOut();
@@ -2393,7 +2447,7 @@ function renderOut() {
       const wgMode = cfg ? effectiveWgMode() : 'line';
       if (cfg) {
         pre.push(cfgSeg('Режим WireGuard', [
-          ['conf', 'Готовый файл .conf'],
+          ['conf', 'Готовый .conf'],
           ['line', 'Строка AllowedIPs'],
         ], wgMode, (v) => {
           cfgState.wgMode = v;
