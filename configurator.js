@@ -824,6 +824,19 @@
     }
   }
 
+  const SCHEME_RE = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+  const B64_TOKEN_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+  const MAX_B64_DEPTH = 2;
+
+  function tryDecodeBase64Blob(token) {
+    const cleaned = stripWrappingPunctuation(token);
+    if (!cleaned || cleaned.length < 16 || cleaned.includes('://')) return null;
+    if (!B64_TOKEN_RE.test(cleaned)) return null;
+    const dec = decodeBase64Utf8(cleaned);
+    if (!dec.ok || !dec.text || dec.text.includes('\x00') || !SCHEME_RE.test(dec.text)) return null;
+    return dec.text;
+  }
+
   function extractInputs(rawText) {
     const nodes = [];
     const subs = [];
@@ -835,52 +848,119 @@
 
     const seen = new Set();
     let dupCount = 0;
-    const lines = rawText.split(/\r?\n/);
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      const candidates = extractLineCandidates(line);
-      if (!candidates.length) continue;
+    function scanText(text, depth) {
+      const lines = text.split(/\r?\n/);
 
-      for (let j = 0; j < candidates.length; j++) {
-        const cand = candidates[j];
-        if (seen.has(cand)) {
-          dupCount++;
-          continue;
+      // Support multi-line wrapped Base64 subscription blobs (e.g. 64/76-col wrapped Base64).
+      if (depth < MAX_B64_DEPTH && !SCHEME_RE.test(text)) {
+        const nonEmpty = [];
+        for (let i = 0; i < lines.length; i++) {
+          const ln = lines[i].trim();
+          if (ln) nonEmpty.push(ln);
         }
-        seen.add(cand);
-
-        const sm = cand.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
-        if (!sm) continue;
-        const scheme = sm[1].toLowerCase();
-
-        if (scheme === 'https') {
-          const parsedSub = parseSubscriptionUrl(cand);
-          if (parsedSub.ok) {
-            subs.push(parsedSub.sub);
-          } else {
-            errors.push({ line: cand, reason: parsedSub.error });
-          }
-          continue;
-        }
-
-        if (!PROXY_SCHEMES.has(scheme)) {
-          errors.push({ line: cand, reason: 'Неподдерживаемый протокол «' + scheme + '://».' });
-          continue;
-        }
-
-        const parsed = parseProxyUri(cand);
-        if (parsed.ok) {
-          nodes.push(parsed.node);
-          if (parsed.node.warnings && parsed.node.warnings.length) {
-            for (let w = 0; w < parsed.node.warnings.length; w++) {
-              warnings.push(parsed.node.warnings[w]);
+        if (nonEmpty.length > 1) {
+          const allB64Lines = nonEmpty.every((ln, idx) => (
+            idx < nonEmpty.length - 1
+              ? /^[A-Za-z0-9+/_-]+$/.test(ln)
+              : B64_TOKEN_RE.test(ln)
+          ));
+          if (allB64Lines) {
+            const everyLineStartsScheme = nonEmpty.every((ln) => {
+              const d = decodeBase64Utf8(ln);
+              return d.ok && /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(d.text.trimStart());
+            });
+            if (!everyLineStartsScheme) {
+              const joined = nonEmpty.join('');
+              if (joined.length >= 16) {
+                const decJoined = decodeBase64Utf8(joined);
+                if (decJoined.ok && decJoined.text && !decJoined.text.includes('\x00') && SCHEME_RE.test(decJoined.text)) {
+                  scanText(decJoined.text, depth + 1);
+                  return;
+                }
+              }
             }
           }
-        } else {
-          errors.push({ line: cand, reason: parsed.error });
         }
+      }
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const candidates = extractLineCandidates(line);
+        if (!candidates.length) {
+          if (depth < MAX_B64_DEPTH) {
+            const wholeDecoded = tryDecodeBase64Blob(line);
+            if (wholeDecoded) {
+              scanText(wholeDecoded, depth + 1);
+              continue;
+            }
+            const tokens = line.split(/\s+/);
+            if (tokens.length > 1) {
+              for (let ti = 0; ti < tokens.length; ti++) {
+                const tokDecoded = tryDecodeBase64Blob(tokens[ti]);
+                if (tokDecoded) scanText(tokDecoded, depth + 1);
+              }
+            }
+          }
+          continue;
+        }
+
+        for (let j = 0; j < candidates.length; j++) {
+          const cand = candidates[j];
+          if (seen.has(cand)) {
+            dupCount++;
+            continue;
+          }
+          seen.add(cand);
+
+          const sm = cand.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+          if (!sm) continue;
+          const scheme = sm[1].toLowerCase();
+
+          if (scheme === 'https') {
+            const parsedSub = parseSubscriptionUrl(cand);
+            if (parsedSub.ok) {
+              subs.push(parsedSub.sub);
+            } else {
+              errors.push({ line: cand, reason: parsedSub.error });
+            }
+            continue;
+          }
+
+          if (!PROXY_SCHEMES.has(scheme)) {
+            errors.push({ line: cand, reason: 'Неподдерживаемый протокол «' + scheme + '://».' });
+            continue;
+          }
+
+          const parsed = parseProxyUri(cand);
+          if (parsed.ok) {
+            nodes.push(parsed.node);
+            if (parsed.node.warnings && parsed.node.warnings.length) {
+              for (let w = 0; w < parsed.node.warnings.length; w++) {
+                warnings.push(parsed.node.warnings[w]);
+              }
+            }
+          } else {
+            errors.push({ line: cand, reason: parsed.error });
+          }
+        }
+      }
+    }
+
+    scanText(rawText, 0);
+
+    if (nodes.length === 0 && subs.length === 0 && errors.length === 0) {
+      if (/\[Interface\]/i.test(rawText)) {
+        errors.push({
+          line: '',
+          reason: 'Похоже на конфиг WireGuard (.conf) — выберите «WireGuard / AmneziaWG» в шаге 2.',
+        });
+      } else {
+        errors.push({
+          line: '',
+          reason: 'Не найдено ключей VPN (vless://, vmess://, trojan://, ss://, hy2://, tuic://) или ссылок подписки https://.',
+        });
       }
     }
 
@@ -892,10 +972,84 @@
 
   // ── Secret-free Summary ──────────────────────────────────────────────────
 
-  function maskSecretSummary(node) {
+  const SUMMARY_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  const SUMMARY_CRED_AT_RE = /[^\s@]+@[^\s@]+/;
+  const SUMMARY_SECRET_KV_RE = /(?:^|[\s?&;,])(?:pbk|publickey|public-key|sid|shortid|short-id|password|pass|obfs-password|token|secret|uuid|key)\s*=/i;
+
+  function cleanSummaryLabel(raw) {
+    return String(raw == null ? '' : raw)
+      .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function truncateSummaryLabel(str, maxLen) {
+    const chars = Array.from(str);
+    if (chars.length <= maxLen) return str;
+    return chars.slice(0, maxLen - 1).join('') + '…';
+  }
+
+  function collectNodeSecrets(node) {
+    const secrets = [];
+    if (!node || typeof node !== 'object') return secrets;
+    if (node.uuid && String(node.uuid).length >= 6) secrets.push(String(node.uuid));
+    if (node.password && String(node.password).length >= 4) secrets.push(String(node.password));
+    if (node.reality) {
+      if (node.reality.pbk && String(node.reality.pbk).length >= 6) secrets.push(String(node.reality.pbk));
+      if (node.reality.sid && String(node.reality.sid).length >= 4) secrets.push(String(node.reality.sid));
+    }
+    if (node.hy2 && node.hy2.obfsPassword && String(node.hy2.obfsPassword).length >= 4) {
+      secrets.push(String(node.hy2.obfsPassword));
+    }
+    if (node.proto === 'sub' && node.url) {
+      try {
+        const u = new URL(node.url);
+        const segs = u.pathname.split('/').filter((s) => s.length >= 6);
+        for (let i = 0; i < segs.length; i++) secrets.push(safeDecodeUriComponent(segs[i]));
+        u.searchParams.forEach((v) => {
+          if (v && v.length >= 4) secrets.push(v);
+        });
+      } catch (e) { /* ignore malformed URL */ }
+    }
+    return secrets;
+  }
+
+  function sanitizeSummaryRemark(node) {
+    if (!node || typeof node !== 'object' || !node.remark) return '';
+    const cleaned = cleanSummaryLabel(node.remark);
+    if (!cleaned) return '';
+    if (SUMMARY_UUID_RE.test(cleaned)) return '';
+    if (cleaned.includes('://')) return '';
+    if (SUMMARY_CRED_AT_RE.test(cleaned)) return '';
+    if (SUMMARY_SECRET_KV_RE.test(cleaned)) return '';
+    const secrets = collectNodeSecrets(node);
+    for (let i = 0; i < secrets.length; i++) {
+      if (secrets[i] && cleaned.includes(secrets[i])) return '';
+    }
+    return truncateSummaryLabel(cleaned, 28);
+  }
+
+  function sanitizeSummaryPrefix(tagPrefix) {
+    const cleaned = cleanSummaryLabel(tagPrefix);
+    if (!cleaned) return '';
+    if (SUMMARY_UUID_RE.test(cleaned) || cleaned.includes('://') || SUMMARY_CRED_AT_RE.test(cleaned)) return '';
+    return truncateSummaryLabel(cleaned, 28);
+  }
+
+  function maskSecretSummary(node, tagPrefix = '') {
     if (!node || typeof node !== 'object') return 'Неизвестный узел';
+    const prefix = sanitizeSummaryPrefix(tagPrefix);
+    const safeRemark = sanitizeSummaryRemark(node);
+
     if (node.proto === 'sub') {
-      return 'Подписка · ' + (node.host || 'https');
+      const subParts = [];
+      if (prefix) subParts.push(prefix);
+      if (safeRemark && safeRemark !== node.host && safeRemark !== prefix) {
+        subParts.push(safeRemark);
+      }
+      subParts.push('Подписка');
+      subParts.push(node.host || 'https');
+      return subParts.join(' · ');
     }
 
     const protoLabels = {
@@ -922,7 +1076,10 @@
       h2: 'H2',
     };
 
-    const parts = [protoLabels[node.proto] || String(node.proto || '').toUpperCase()];
+    const parts = [];
+    if (prefix) parts.push(prefix);
+    if (safeRemark && safeRemark !== prefix) parts.push(safeRemark);
+    parts.push(protoLabels[node.proto] || String(node.proto || '').toUpperCase());
 
     if (node.proto === 'ss') {
       if (node.method) parts.push(node.method);
@@ -950,7 +1107,6 @@
   function normalizeXrayNet(net) {
     if (net === 'raw') return 'tcp';
     if (net === 'splithttp') return 'xhttp';
-    if (net === 'h2') return 'http';
     return net || 'tcp';
   }
 
@@ -1009,10 +1165,6 @@
       const hdr = { type: 'http' };
       if (Object.keys(req).length) hdr.request = req;
       stream.tcpSettings = { header: hdr };
-    } else if (net === 'http') {
-      const hs = { path: (node.ws && node.ws.path) || '/' };
-      if (node.ws && node.ws.host) hs.host = [node.ws.host];
-      stream.httpSettings = hs;
     } else if (net === 'kcp') {
       const kcp = {};
       if (node.headerType) kcp.header = { type: node.headerType };
@@ -1047,6 +1199,13 @@
       return {
         ok: false,
         error: 'Ссылки подписок (https://) не поддерживаются напрямую в Xray — вставьте отдельные ключи или переключитесь на mihomo.',
+        suggestCore: 'mihomo',
+      };
+    }
+    if (node.net === 'h2' || node.net === 'http') {
+      return {
+        ok: false,
+        error: 'Устаревший транспорт HTTP/2 (h2) удалён в Xray v25+ — переключитесь на mihomo или используйте XHTTP.',
         suggestCore: 'mihomo',
       };
     }
@@ -1747,9 +1906,12 @@
       const proxyOutbounds = rawOutbounds.map((ob, idx) => Object.assign({}, ob, {
         tag: multi ? 'proxy-' + (idx + 1) : 'proxy',
       }));
+      const directOutbound = entwareMark > 0
+        ? { tag: 'direct', protocol: 'freedom', streamSettings: { sockopt: { mark: entwareMark } } }
+        : { tag: 'direct', protocol: 'freedom' };
       const outboundsDoc = {
         outbounds: proxyOutbounds.concat([
-          { tag: 'direct', protocol: 'freedom' },
+          directOutbound,
           { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'none' } } },
         ]),
       };
@@ -1784,11 +1946,17 @@
     const proxyRef = multi ? { balancerTag: 'proxy-pool' } : { outboundTag: proxyTarget };
     const { domainValues, ipValues } = resolveXrayRuleLists(lists, dom, ip, inlineData);
     const listOutbound = act === 'direct' ? 'direct' : 'block';
+    const needsDomesticDnsDirect = Boolean(
+      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+    );
 
     const rules = [
       Object.assign({ type: 'field', inboundTag: ['force-proxy-redirect', 'force-proxy-tproxy'] }, proxyRef),
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
+    if (needsDomesticDnsDirect) {
+      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+    }
     if (domainValues.length) {
       rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
     }
@@ -1954,9 +2122,15 @@
       { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'none' } } },
     ]);
 
+    const needsDomesticDnsDirect = Boolean(
+      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+    );
     const rules = [
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
+    if (needsDomesticDnsDirect) {
+      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+    }
     if (domainValues.length) {
       rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
     }
@@ -2121,15 +2295,26 @@
       },
     };
 
+    const proxyNames = proxies.map((p) => p.name);
+    const hasProxies = proxyNames.length > 0 || validSubs.length > 0;
     const dnsProv = resolveDnsProvider(dns, dnsProviders);
     if (dnsProv) {
+      const bootstrapDns = [ruDns[0] || '77.88.8.8'];
+      const foreignBootstrap = (dnsProv.v4 && dnsProv.v4[0]) || '1.1.1.1';
+      if (foreignBootstrap && !bootstrapDns.includes(foreignBootstrap)) {
+        bootstrapDns.push(foreignBootstrap);
+      }
       const dnsBlock = {
         enable: true,
-        listen: '0.0.0.0:1053',
+        listen: flavor === 'client' ? '127.0.0.1:1053' : '0.0.0.0:1053',
         'enhanced-mode': 'redir-host',
-        'default-nameserver': ['77.88.8.8', dnsProv.v4[0] || '1.1.1.1'],
+        'default-nameserver': bootstrapDns.slice(),
         nameserver: [dnsProv.doh],
       };
+      if (hasProxies) {
+        dnsBlock['respect-rules'] = true;
+        dnsBlock['proxy-server-nameserver'] = bootstrapDns.slice();
+      }
       if (act === 'direct' && dom && lists.length) {
         const policy = {};
         for (let i = 0; i < lists.length; i++) {
@@ -2165,8 +2350,6 @@
       config['proxy-providers'] = proxyProviders;
     }
 
-    const proxyNames = proxies.map((p) => p.name);
-    const hasProxies = proxyNames.length > 0 || providerNames.length > 0;
     const useAuto = proxyNames.length > 1 || providerNames.length > 0;
     const groups = [];
 
@@ -2217,6 +2400,13 @@
       'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
       'IP-CIDR6,::1/128,DIRECT,no-resolve',
     ];
+    if (dnsProv && hasProxies && act === 'direct' && dom && lists.length) {
+      for (let i = 0; i < ruDns.length; i++) {
+        const ruIp = String(ruDns[i] || '').trim();
+        if (isValidIPv4(ruIp)) rules.push('IP-CIDR,' + ruIp + '/32,DIRECT,no-resolve');
+        else if (isValidIPv6(ruIp)) rules.push('IP-CIDR6,' + ruIp + '/128,DIRECT,no-resolve');
+      }
+    }
     const mihomoAction = act === 'direct' ? 'DIRECT' : 'REJECT';
 
     for (let i = 0; i < lists.length; i++) {
