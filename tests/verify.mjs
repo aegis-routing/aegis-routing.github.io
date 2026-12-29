@@ -3706,12 +3706,15 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     }
     assert.deepEqual(redirectInb.inbounds[0].sniffing.destOverride, ['http', 'tls']);
 
-    // 2. buildXkeenConfigJson structure & geodata URLs
+    // 2. buildXkeenConfigJson structure & geodata URLs (#128 B1: root "xkeen" wrapper)
     const xkCfgJson = JSON.parse(cfg.buildXkeenConfigJson({ pubBase: RAW_PREFIX }));
-    assert.equal(xkCfgJson.retries_download, 3);
-    assert.equal(xkCfgJson.retry_delay_download, 5);
-    assert.equal(xkCfgJson.xray.geofile_update, true);
-    assert.deepEqual(xkCfgJson.xray.geodata, [
+    assert.equal(xkCfgJson.xray, undefined, 'xkeen.json must wrap config under root "xkeen", not top-level "xray"');
+    assert.deepEqual(Object.keys(xkCfgJson), ['xkeen'], 'xkeen.json must have exact single root key "xkeen"');
+    assert.equal(xkCfgJson.xkeen.retries_download, 3);
+    assert.equal(xkCfgJson.xkeen.retry_delay_download, 5);
+    assert.equal(xkCfgJson.xkeen.xray.geofile_update, true);
+    assert.equal(xkCfgJson.xkeen.xray.geodata.length, 2);
+    assert.deepEqual(xkCfgJson.xkeen.xray.geodata, [
       { file: 'aegis-ip.dat', url: RAW_PREFIX + 'xray/aegis-ip.dat' },
       { file: 'aegis-site.dat', url: RAW_PREFIX + 'xray/aegis-site.dat' },
     ]);
@@ -3753,10 +3756,17 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.equal(rt.routing.rules.at(-1).balancerTag, 'proxy-pool');
 
       const xkJson = JSON.parse(files.get('xkeen.json'));
-      assert.equal(xkJson.xray.geofile_update, true);
-      assert.equal(xkJson.xray.geodata.length, 2);
-      assert.ok(xkJson.xray.geodata.some((g) => g.file === 'aegis-ip.dat' && g.url === RAW_PREFIX + 'xray/aegis-ip.dat'));
-      assert.ok(xkJson.xray.geodata.some((g) => g.file === 'aegis-site.dat' && g.url === RAW_PREFIX + 'xray/aegis-site.dat'));
+      assert.equal(xkJson.xray, undefined, 'buildXkeenFiles xkeen.json must wrap config under root "xkeen", not top-level "xray"');
+      assert.equal(xkJson.xkeen.retries_download, 3);
+      assert.equal(xkJson.xkeen.retry_delay_download, 5);
+      assert.equal(xkJson.xkeen.xray.geofile_update, true);
+      assert.equal(xkJson.xkeen.xray.geodata.length, 2);
+      assert.ok(xkJson.xkeen.xray.geodata.some((g) => g.file === 'aegis-ip.dat' && g.url === RAW_PREFIX + 'xray/aegis-ip.dat'));
+      assert.ok(xkJson.xkeen.xray.geodata.some((g) => g.file === 'aegis-site.dat' && g.url === RAW_PREFIX + 'xray/aegis-site.dat'));
+      assert.ok(
+        files.get('aegis-xkeen-update.sh').includes('https://*|http://127.0.0.1:*)'),
+        'aegis-xkeen-update.sh must permit loopback http://127.0.0.1: AEGIS_BASE alongside https://',
+      );
     }
 
     // 4. Starter/empty #fe (0 nodes, ext mode) -> exact 5 files; inlineData omits xkeen.json & updater while keeping 03_inbounds.json
@@ -3832,6 +3842,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     // Verify aegis-openwrt-update.sh contents (uclient-fetch/curl fallback, .sha256 verify, xray run -test rollback, service reload)
     const sh = tpFiles.get('aegis-openwrt-update.sh');
     assert.ok(sh.startsWith('#!/bin/sh'), 'aegis-openwrt-update.sh must be POSIX /bin/sh');
+    assert.ok(sh.includes('https://*|http://127.0.0.1:*)'), 'OpenWrt updater must permit loopback http://127.0.0.1: AEGIS_BASE alongside https://');
     assert.ok(sh.includes('uclient-fetch') && sh.includes('curl') && sh.includes('wget'), 'OpenWrt updater must support curl/uclient-fetch/wget fallback');
     assert.ok(sh.includes('.sha256') && sh.includes('sha256sum') && sh.includes('-eq 64'), 'OpenWrt updater must enforce strict 64-hex .sha256 verification');
     assert.ok(sh.includes('XRAY_LOCATION_ASSET="$dir" xray run -test -c /etc/xray/config.json'), 'OpenWrt updater must validate config before restart');
@@ -3978,6 +3989,18 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(blk.content.includes('domain(ext:"aegis-site.dat:vk") -> block'));
     const noDns = cfg.buildV2rayARules({ lists: ['yandex'], act: 'direct', dns: 'off', mode: 'ext' });
     assert.ok(!noDns.content.includes('77.88.8.8/32'), 'dns="off" must NOT emit Yandex DNS direct rule');
+
+    // 4. keyword: and contains: domain prefixes map to RoutingA "contains: " (#128 N1)
+    const kwRes = cfg.buildV2rayARules({
+      mode: 'inline',
+      inlineData: { domains: ['keyword:ya', 'contains:vk'], ips: [] },
+    });
+    assert.equal(kwRes.ok, true);
+    assert.ok(
+      kwRes.content.includes('domain(contains: ya, contains: vk) -> direct'),
+      `buildV2rayARules must map keyword:/contains: to "contains: ", got:\n${kwRes.content}`,
+    );
+    assert.ok(!kwRes.content.includes('keyword:'), 'RoutingA output must never emit invalid "keyword:" matcher');
   });
 
   test('Wave-4: toSingBoxOutbound & buildSingBoxConfig (all 8 protocols, Vision UDP443, XHTTP/sub rejections, combined .srs, modern 1.14 DNS & actions)', () => {
@@ -6967,23 +6990,44 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assertSelectedPlat(env, 'router');
       assertSelectedApp(env, 'xkeen');
 
-      // Hybrid default: 4 tunnel inbounds, Step 4 has non-destructive jq merge + xkeen -ug && xkeen -ugc
+      // Hybrid default: 4 tunnel inbounds, .gx-hint (not warning), Step 1 mentions 0*.json + (кроме xkeen.json), Step 4 has jq -s under .xkeen.xray + chmod 600 + xkeen -ug && xkeen -ugc
       assert.equal(env.$('out').querySelector('[data-inb="hybrid"]').getAttribute('aria-pressed'), 'true');
+      assert.ok(env.$('out').querySelector('.ae-cfg__subopt .gx-hint')?.textContent.trim(), 'Hybrid mode must render .ae-cfg__subopt .gx-hint');
+      assert.equal(env.$('out').querySelector('.ae-cfg__subopt .gx-al--warning'), null, 'Hybrid mode must NOT render .gx-al--warning');
       const hybridInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
       assert.equal(hybridInb.inbounds.length, 4);
       assert.deepEqual(hybridInb.inbounds.map((i) => i.tag), ['redirect', 'tproxy', 'force-proxy-redirect', 'force-proxy-tproxy']);
 
+      const xkSteps = env.$('out').querySelectorAll('ol.ae-steps > li.gx-step');
+      assert.equal(xkSteps.length, 4, 'XKeen ext mode must render 4 steps');
+      const step1Text = xkSteps[0].textContent;
+      assert.ok(
+        step1Text.includes('0*.json') && step1Text.includes('(кроме xkeen.json)'),
+        `XKeen Step 1 must explicitly mention 0*.json and (кроме xkeen.json): ${step1Text}`,
+      );
+      const jqCode = xkSteps[3].querySelector('.gx-code code')?.textContent || '';
+      assert.ok(jqCode.includes('jq -s'), `XKeen Step 4 jq code must use jq -s: ${jqCode}`);
+      assert.ok(jqCode.includes('.xkeen.xray.geofile_update = true'), `XKeen Step 4 jq code must set .xkeen.xray.geofile_update = true: ${jqCode}`);
+      assert.ok(jqCode.includes('.xkeen.xray.geodata'), `XKeen Step 4 jq code must update .xkeen.xray.geodata: ${jqCode}`);
+      assert.ok(jqCode.includes('chmod 600 "$F.tmp"'), `XKeen Step 4 jq code must enforce chmod 600 "$F.tmp": ${jqCode}`);
+      assert.ok(jqCode.includes('xkeen -ug && xkeen -ugc'), `XKeen Step 4 jq code must run xkeen -ug && xkeen -ugc: ${jqCode}`);
+      assert.ok(!jqCode.includes("jq '.xray."), `XKeen Step 4 jq code must not write to top-level .xray: ${jqCode}`);
       const outText = env.$('out').textContent;
-      assert.ok(outText.includes('jq ') && outText.includes('xkeen -ug && xkeen -ugc'), 'XKeen Step 4 must show non-destructive jq + xkeen -ug && xkeen -ugc command');
       assert.ok(outText.includes('aegis-xkeen-update.sh'), 'XKeen Step 4 must include collapsible Entware cron fallback');
 
-      // Switch to TProxy -> #fey, port 443 -> 8443 warning hint, live 03_inbounds.json & 05_routing.json update, .ae-perm updates
+      // Switch to TProxy -> #fey, port 443 -> 8443 .gx-al--warning alert (not .gx-hint), live 03_inbounds.json & 05_routing.json update, .ae-perm updates
       selectXkeenInbound(env, 'tproxy');
       await flush();
       assert.equal(env.window.location.hash, '#fey');
       assert.equal(env.$('out').querySelector('[data-inb="tproxy"]').getAttribute('aria-pressed'), 'true');
-      const suboptHint = env.$('out').querySelector('.ae-cfg__subopt .gx-hint')?.textContent || '';
-      assert.ok(suboptHint.includes('443') && suboptHint.includes('8443'), `TProxy hint must warn about Keenetic HTTPS port 443 -> 8443: ${suboptHint}`);
+      const tproxyWarn = env.$('out').querySelector('.ae-cfg__subopt .gx-al--warning');
+      assert.ok(tproxyWarn, 'TProxy mode must render .ae-cfg__subopt .gx-al--warning');
+      assert.equal(tproxyWarn.id, 'subopt-inb-h', 'TProxy warning alert must carry id="subopt-inb-h" for aria-describedby');
+      assert.ok(
+        tproxyWarn.textContent.includes('443') && tproxyWarn.textContent.includes('8443'),
+        `TProxy warning must warn about Keenetic HTTPS port 443 -> 8443: ${tproxyWarn.textContent}`,
+      );
+      assert.equal(env.$('out').querySelector('.ae-cfg__subopt .gx-hint'), null, 'TProxy mode must render .gx-al--warning instead of .gx-hint');
 
       const tpInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
       assert.deepEqual(tpInb.inbounds.map((i) => i.tag), ['tproxy', 'force-proxy-tproxy']);
@@ -6993,11 +7037,13 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.deepEqual(tpRt.routing.rules.at(-1).inboundTag, ['tproxy']);
       assert.ok(env.$('out').querySelector('details.ae-perm').textContent.includes('presets/xkeen/03_inbounds-tproxy.json'));
 
-      // Switch to Redirect -> #fer, live 03_inbounds.json & 05_routing.json update
+      // Switch to Redirect -> #fer, .gx-hint restored (no warning), live 03_inbounds.json & 05_routing.json update
       selectXkeenInbound(env, 'redirect');
       await flush();
       assert.equal(env.window.location.hash, '#fer');
       assert.equal(env.$('out').querySelector('[data-inb="redirect"]').getAttribute('aria-pressed'), 'true');
+      assert.ok(env.$('out').querySelector('.ae-cfg__subopt .gx-hint')?.textContent.trim(), 'Redirect mode must render .ae-cfg__subopt .gx-hint');
+      assert.equal(env.$('out').querySelector('.ae-cfg__subopt .gx-al--warning'), null, 'Redirect mode must NOT render .gx-al--warning');
       const rdInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
       assert.deepEqual(rdInb.inbounds.map((i) => i.tag), ['redirect', 'force-proxy-redirect']);
       assert.equal(rdInb.inbounds[0].settings.allowedNetwork, 'tcp');
@@ -7006,7 +7052,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.deepEqual(rdRt.routing.rules.at(-1).inboundTag, ['redirect']);
       assert.ok(env.$('out').querySelector('details.ae-perm').textContent.includes('presets/xkeen/03_inbounds-redirect.json'));
 
-      // Download xkeen.json and verify valid JSON with geodata URLs
+      // Download xkeen.json and verify valid JSON with root "xkeen" wrapper & geodata URLs (#128 B1)
       const dlXk = findDownloadControl(env.$('out'), 'xkeen.json');
       assert.ok(dlXk, 'XKeen must offer xkeen.json download');
       dlXk.click();
@@ -7014,14 +7060,17 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       const { filename, text } = await getLastDownloadedText(env);
       assert.equal(filename, 'xkeen.json');
       const xkParsed = JSON.parse(text);
-      assert.equal(xkParsed.xray.geofile_update, true);
-      assert.equal(xkParsed.xray.geodata.length, 2);
+      assert.equal(xkParsed.xray, undefined, 'Downloaded xkeen.json must wrap config under root "xkeen"');
+      assert.equal(xkParsed.xkeen.retries_download, 3);
+      assert.equal(xkParsed.xkeen.retry_delay_download, 5);
+      assert.equal(xkParsed.xkeen.xray.geofile_update, true);
+      assert.equal(xkParsed.xkeen.xray.geodata.length, 2);
     } finally {
       env.cleanup();
     }
   });
 
-  test('Wave-4: OpenWrt Xray (#fu) configurator (TProxy/Hybrid/SOCKS5+HTTP), HY2 -> OpenWrt Nikki 1-click switch & PassWall2 rules mode', async () => {
+  test('Wave-4: OpenWrt Xray (#fu) configurator (TProxy/Hybrid/SOCKS5 / HTTP), HY2 -> OpenWrt Nikki 1-click switch & PassWall2 rules mode', async () => {
     const SECRET_UUID = '44444444-5555-6666-7777-888888888888';
     const SECRET_PBK = 'OpenWrtRealityPbkSecret123456';
     const VLESS_KEY = `vless://${SECRET_UUID}@owrt.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=aa11&fp=chrome&sni=gateway.icloud.com#OWRT-Node`;
@@ -7035,8 +7084,15 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assertSelectedApp(env, 'openwrt-xray');
       assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ'), '#flow must display ФИЛЬТР НА РОУТЕРЕ on #fu');
       assert.ok(findDownloadControl(env.$('out'), 'aegis-openwrt-update.sh'), 'Empty #fu must still offer aegis-openwrt-update.sh download');
+      const owrtInbBtns = env.$('out').querySelectorAll('.ae-cfg__subopt [data-owrt-inb]');
+      assert.equal(owrtInbBtns.length, 3, '#fu must render 3 inbound mode buttons');
+      assert.equal(
+        owrtInbBtns[2].textContent.trim(),
+        'SOCKS5 / HTTP :10808',
+        '#fu 3rd inbound button must use "SOCKS5 / HTTP :10808" (#129 S1)',
+      );
 
-      // Paste VLESS key -> config.json + aegis-openwrt-update.sh, toggle TProxy / Hybrid / SOCKS5+HTTP
+      // Paste VLESS key -> config.json + aegis-openwrt-update.sh, toggle TProxy / Hybrid / SOCKS5 / HTTP
       const keysEl = env.$('cfg-keys');
       assert.ok(keysEl);
       keysEl.value = VLESS_KEY;
@@ -7093,7 +7149,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Wave-4: v2rayA (#fvi / #fv / #fvl) URL 24h mode, lazy preview + retry recovery, .dat mode (OpenWrt & Linux) & Step-3 labels', async () => {
+  test('Wave-4: v2rayA (#fvi / #fv / #fvl) URL 24h mode, lazy preview + retry recovery, .dat mode (OpenWrt & Linux) & single #out mode toggle', async () => {
     let previewFails = 1;
     const env = createSandbox({
       hash: '#fvi',
@@ -7113,9 +7169,18 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assertSelectedApp(env, 'v2raya');
       assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ'), '#fvi on router must show ФИЛЬТР НА РОУТЕРЕ');
 
-      // Step 3 #extra labels are tailored for v2rayA
-      const extraText = env.$('extra').textContent;
-      assert.ok(extraText.includes('По ссылке URL (24 ч)') && extraText.includes('Файлы .dat (ext:)'), `v2rayA Step 3 labels mismatch: ${extraText}`);
+      // #129 N3: Step 3 X.xrayBox is hidden on v2rayA; #out's top toggle is the sole visible mode switch
+      const xrayBox = env.$('seg-xray')?.parentNode;
+      assert.ok(xrayBox, 'Expected Step 3 X.xrayBox (#seg-xray parent) in #extra');
+      assert.equal(xrayBox.hidden, true, 'Step 3 X.xrayBox must be hidden on v2rayA (#129 N3)');
+      const outModeSeg = env.$('out').querySelector('.ae-cfg__mode');
+      assert.ok(outModeSeg && !outModeSeg.hidden, 'v2rayA must render top mode toggle in #out');
+      const inlineToggle = outModeSeg.querySelector('[data-cfg-v="inline"]');
+      const extToggle = outModeSeg.querySelector('[data-cfg-v="ext"]');
+      assert.ok(inlineToggle && extToggle, 'v2rayA #out top toggle must expose inline & ext buttons');
+      assert.ok(inlineToggle.textContent.includes('По ссылке URL (24 ч') && extToggle.textContent.includes('Файлы .dat (ext:)'));
+      assert.equal(inlineToggle.getAttribute('aria-pressed'), 'true', '#fvi must activate inline button on #out top toggle');
+      assert.equal(extToggle.getAttribute('aria-pressed'), 'false');
 
       // URL mode displays canonical presets/v2raya/runet-direct.txt, port 2017, Follow Rule Port
       const outText = env.$('out').textContent;
@@ -7140,21 +7205,41 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/yandex_whitelist-direct.txt'));
 
-      // Switch to .dat (ext) mode -> #fv (with current lists -> #9v)
+      // Switch to .dat (ext) mode via #out's sole top toggle -> syncs st.xray & URL hash (#fv) while keeping X.xrayBox hidden
       setLists(env, ALL_LIST_KEYS);
-      selectXrayMode(env, 'ext');
+      await flush();
+      env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="ext"]').click();
       await flush();
       assert.equal(env.window.location.hash, '#fv');
+      assert.equal(xrayBox.hidden, true, 'Step 3 X.xrayBox must remain hidden on v2rayA ext mode (#fv)');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="ext"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="inline"]').getAttribute('aria-pressed'), 'false');
+      assert.equal(
+        env.$('extra').querySelector('[aria-labelledby="seg-xray"] [data-v="ext"]').getAttribute('aria-pressed'),
+        'true',
+        '#out toggle must keep underlying st.xray synced to "ext"',
+      );
       const datText = env.$('out').textContent;
       assert.ok(datText.includes('ext:"aegis-site.dat:yandex"') && datText.includes('ext:"aegis-ip.dat:whitelist"'));
       assert.ok(datText.includes('/usr/share/xray/') && datText.includes('/etc/crontabs/root'));
       assert.ok(datText.includes('V2RAY_CONF_GEOLOADER="memconservative"'));
       assert.ok(findDownloadControl(env.$('out'), 'aegis-v2raya-update.sh'));
 
-      // Switch to Linux v2rayA (#fvl) -> #flow shows ФИЛЬТР НА УСТРОЙСТВЕ & Linux paths/systemd
+      // Bidirectional sync: toggle back to URL (inline) -> #fvi, then back to .dat (ext) -> #fv via #out toggle
+      env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="inline"]').click();
+      await flush();
+      assert.equal(env.window.location.hash, '#fvi');
+      assert.equal(xrayBox.hidden, true);
+      assert.equal(env.$('extra').querySelector('[aria-labelledby="seg-xray"] [data-v="inline"]').getAttribute('aria-pressed'), 'true');
+      env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="ext"]').click();
+      await flush();
+      assert.equal(env.window.location.hash, '#fv');
+
+      // Switch to Linux v2rayA (#fvl) -> #flow shows ФИЛЬТР НА УСТРОЙСТВЕ, X.xrayBox stays hidden & Linux paths/systemd
       selectApp(env, 'v2raya', { plat: 'linux' });
       await flush();
       assert.equal(env.window.location.hash, '#fvl');
+      assert.equal(xrayBox.hidden, true, 'Step 3 X.xrayBox must remain hidden on Linux v2rayA (#fvl)');
       assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА УСТРОЙСТВЕ'), 'Linux v2rayA must display ФИЛЬТР НА УСТРОЙСТВЕ');
       const linuxText = env.$('out').textContent;
       assert.ok(linuxText.includes('/usr/local/share/xray/') && linuxText.includes('/usr/local/bin/aegis-v2raya-update.sh') && linuxText.includes('crontab -e'));
@@ -7177,11 +7262,34 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assertSelectedApp(env, 'podkop');
 
       // 1. Combined .srs 2-URL optimization for runet (4 lists) & ru-core (3 lists) vs 4 URLs for 2-list subset
-      const getSrsLines = () => env.$('out').querySelector('ol.ae-steps .gx-code code').textContent.trim().split('\n');
-      assert.deepEqual(getSrsLines(), [
+      // #129 n1: Podkop Step 1 renders kv rows + compact "Копировать обе ссылки" button without duplicating URLs in .gx-code
+      const getPodkopStep1 = () => env.$('out').querySelectorAll('ol.ae-steps > li.gx-step')[0];
+      const getSrsLines = () => getPodkopStep1().querySelectorAll('.gx-kv__row .gx-kv__text').map((el) => el.textContent.trim());
+      const expectedRunetSrs = [
         RAW_PREFIX + 'sing-box/geosite-aegis-runet.srs',
         RAW_PREFIX + 'sing-box/geoip-aegis-runet.srs',
-      ], 'Podkop 4-list runet must collapse to exactly 2 combined .srs URLs');
+      ];
+      assert.deepEqual(
+        getSrsLines(),
+        expectedRunetSrs,
+        'Podkop 4-list runet Step 1 kv rows must collapse to exactly 2 combined .srs URLs',
+      );
+      assert.equal(
+        getPodkopStep1().querySelectorAll('.gx-code').length,
+        0,
+        'Podkop Step 1 must NOT duplicate .srs URLs in a .gx-code block (#129 n1)',
+      );
+      const copyBothBtn = findButtonByText(getPodkopStep1(), /^Копировать обе ссылки$/);
+      assert.ok(copyBothBtn, 'Podkop Step 1 must render compact "Копировать обе ссылки" button');
+      assert.ok(
+        copyBothBtn.classList.contains('ga-btn--sm') && copyBothBtn.classList.contains('ga-btn--tertiary'),
+        `Podkop Step 1 copy button must be compact tertiary (.ga-btn--tertiary.ga-btn--sm), got: ${copyBothBtn.className}`,
+      );
+      const prevCopies = env.clipboardWriteTextCalls.length;
+      copyBothBtn.click();
+      await flush(2);
+      assert.equal(env.clipboardWriteTextCalls.length, prevCopies + 1);
+      assert.equal(env.clipboardWriteTextCalls.at(-1), expectedRunetSrs.join('\n'));
       assert.ok(env.$('out').textContent.includes('Podkop') && env.$('out').textContent.includes('HomeProxy'));
 
       setLists(env, ['yandex', 'ru-services', 'vk']);
@@ -7189,11 +7297,15 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.deepEqual(getSrsLines(), [
         RAW_PREFIX + 'sing-box/geosite-aegis-ru-core.srs',
         RAW_PREFIX + 'sing-box/geoip-aegis-ru-core.srs',
-      ], 'Podkop 3-list ru-core must collapse to exactly 2 combined .srs URLs');
+      ], 'Podkop 3-list ru-core Step 1 kv rows must collapse to exactly 2 combined .srs URLs');
+      assert.equal(getPodkopStep1().querySelectorAll('.gx-code').length, 0);
+      assert.ok(findButtonByText(getPodkopStep1(), /^Копировать обе ссылки$/), 'Podkop ru-core Step 1 must render "Копировать обе ссылки"');
 
       setLists(env, ['yandex', 'whitelist']);
       await flush();
-      assert.equal(getSrsLines().length, 4, 'Podkop 2-list custom combo must emit 4 per-list .srs URLs');
+      assert.equal(getSrsLines().length, 4, 'Podkop 2-list custom combo Step 1 kv rows must emit 4 per-list .srs URLs');
+      assert.equal(getPodkopStep1().querySelectorAll('.gx-code').length, 0);
+      assert.ok(findButtonByText(getPodkopStep1(), /^Копировать все ссылки$/), 'Podkop 4-URL Step 1 must render "Копировать все ссылки"');
 
       // Verify Hiddify & Karing also use 2-URL combined .srs for runet
       setLists(env, ALL_LIST_KEYS);
@@ -7553,6 +7665,24 @@ describe('5. Optional Local Upstream Contract Check', () => {
     };
     const diskPresets = walkFiles(path.join(UPSTREAM_ROOT, 'presets'), 'presets').sort();
     assert.deepEqual(diskPresets, referencedPresetsOnly, 'All 41 files under presets/** on disk must match presets/index.json');
+
+    // 5. Upstream presets/xkeen/xkeen.json must enforce root "xkeen" wrapper schema (#128 B1)
+    const upstreamXkeenPath = path.join(UPSTREAM_ROOT, 'presets', 'xkeen', 'xkeen.json');
+    const upstreamXkeen = JSON.parse(fs.readFileSync(upstreamXkeenPath, 'utf8'));
+    assert.equal(
+      upstreamXkeen.xray,
+      undefined,
+      'Upstream presets/xkeen/xkeen.json must wrap config under root "xkeen", not top-level "xray"',
+    );
+    assert.deepEqual(Object.keys(upstreamXkeen), ['xkeen'], 'Upstream presets/xkeen/xkeen.json must have exact single root key "xkeen"');
+    assert.equal(upstreamXkeen.xkeen.retries_download, 3);
+    assert.equal(upstreamXkeen.xkeen.retry_delay_download, 5);
+    assert.equal(upstreamXkeen.xkeen.xray.geofile_update, true);
+    assert.equal(upstreamXkeen.xkeen.xray.geodata.length, 2);
+    assert.deepEqual(upstreamXkeen.xkeen.xray.geodata, [
+      { file: 'aegis-ip.dat', url: RAW_PREFIX + 'xray/aegis-ip.dat' },
+      { file: 'aegis-site.dat', url: RAW_PREFIX + 'xray/aegis-site.dat' },
+    ]);
 
     // Also verify every permanent URL in app.js PRESETS_HUB_CATS exists on disk in local upstream
     const appJs = readText('app.js');
