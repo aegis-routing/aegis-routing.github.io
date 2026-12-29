@@ -5,8 +5,8 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = '8d03421727d1752fc29407d1645b52c89ceb45cb';
-  const AEGIS_XKEEN_SETUP_SHA256 = 'ae6d182b6fdefb9dabead2e72c20bfb5c680c3099a4394eea7c2d1b8b90267be';
+  const AEGIS_XKEEN_SETUP_COMMIT = 'e09b1e882d2028a02b8184f6360caa32a129889b';
+  const AEGIS_XKEEN_SETUP_SHA256 = '518cc0936e1648fb70bcbae66233f7c3150c496f9639067fde16dabb69a3e1c9';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
 
   function getXkeenSetupPin() {
@@ -2779,6 +2779,7 @@
       '  echo "Этап 1 завершился с ошибкой (код $RC). Изменения не применены или откатаны." >&2',
       '  exit "$RC"',
       'fi',
+      'WAN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_WAN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
       'VPN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_VPN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
       'sleep 2',
       'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
@@ -2790,7 +2791,12 @@
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
         '  if [ -n "$VPN_IP" ]; then',
-        '    case ",$VPN_IP," in *,"$CF_IP",*) ;; *) OK=0 ;; esac',
+        '    case ",$VPN_IP," in',
+        '      *,"$CF_IP",*) ;;',
+        '      *) if [ -n "$WAN_IP" ]; then [ "$CF_IP" != "$WAN_IP" ] || OK=0; else OK=0; fi ;;',
+        '    esac',
+        '  elif [ -n "$WAN_IP" ]; then',
+        '    [ "$CF_IP" != "$WAN_IP" ] || OK=0',
         '  elif [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then',
         '    OK=0',
         '  fi',
@@ -2874,16 +2880,17 @@
       ' $w={param($x)$in.Write($x,0,$x.Length)};$sb=[IO.File]::ReadAllBytes($sp)',
       " $nl=if($sb[-1] -eq 10){''}else{\"`n\"}",
       ' try{&$w $sb;&$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n");$in.Flush()}catch [IO.IOException]{}',
-      " $vip=''",
+      " $vip='';$wip=''",
       ' while($null -ne ($ln=$p.StandardOutput.ReadLine())){',
-      "  if($ln -match '^__AEGIS_VPN_IP__=(.+)$'){$vip=$Matches[1].Trim()}",
+      "  if($ln -match '^__AEGIS_WAN_IP__=(.+)$'){$wip=$Matches[1].Trim()}",
+      "  elseif($ln -match '^__AEGIS_VPN_IP__=(.+)$'){$vip=$Matches[1].Trim()}",
       "  elseif($ln -eq '__AEGIS_STAGE1_OK__'){",
       '   sleep 2;$cf=&$c -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace',
       "   $ip='';if($cf -match '(?m)^ip=(.+)'){$ip=$Matches[1].Trim()};$ok=[bool]$ip",
     );
     if (scope !== 'policy') {
       psLines.push(
-        "   if($ok){$ok=if($vip){($vip -split ',') -contains $ip}else{-not($isp -and $ip -eq $isp)}}",
+        "   if($ok){$ok=if($vip -and (($vip -split ',') -contains $ip)){$true}elseif($wip){$ip -ne $wip}elseif($vip){$false}else{-not($isp -and $ip -eq $isp)}}",
       );
     }
     if (needRuCheck) {

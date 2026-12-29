@@ -501,6 +501,12 @@ case "$_cmd" in
         mv -f "${MOCK_STATE}/policies.json.tmp" "${MOCK_STATE}/policies.json"
         printf 'Network::Policy: "%s" deleted.\n' "$_pid"
         ;;
+    "known host "*)
+        printf 'Core::KnownHosts: host registered.\n'
+        ;;
+    "ip hotspot host "*" permit")
+        printf 'Hotspot::Manager: permit applied.\n'
+        ;;
     "ip hotspot host "*" policy "*)
         _mac="$(printf '%s' "$_cmd" | awk '{print $4}')"
         _pid="$(printf '%s' "$_cmd" | awk '{print $6}')"
@@ -583,9 +589,16 @@ if [ -n "$_socks" ]; then
     if [ -f "${MOCK_STATE}/probe_fail_ports" ] && grep -Fx "$_sport" "${MOCK_STATE}/probe_fail_ports" >/dev/null 2>&1; then
         exit 28
     fi
+    if [ "$_url" = "https://ipv4.icanhazip.com" ]; then
+        write_body "198.51.100.42
+"
+        exit 0
+    fi
     _pip="198.51.100.42"
     if [ -f "${MOCK_STATE}/probe_ip_${_sport}" ]; then
         _pip="$(cat "${MOCK_STATE}/probe_ip_${_sport}" | tr -d '\r\n ')"
+    elif [ -f "${MOCK_STATE}/probe_ip_all" ]; then
+        _pip="$(cat "${MOCK_STATE}/probe_ip_all" | tr -d '\r\n ')"
     fi
     write_body "fl=mock
 ip=${_pip}
@@ -630,6 +643,11 @@ case "$_url" in
                 ;;
         esac
         [ -n "$_wfmt" ] && printf '200'
+        exit 0
+        ;;
+    https://ipv4.icanhazip.com)
+        write_body "203.0.113.1
+"
         exit 0
         ;;
     https://mock.aegis.test/xray/aegis-ip.dat.sha256)
@@ -1046,8 +1064,12 @@ mkdir -p "${S_TMP}/.xkeen"
 printf '1\n' > "${S_STATE}/xray_running"
 printf '1\n' > "${S_STATE}/dirty_stop"
 
-# Wait for 2-second detached watchdog to fire without calling --commit
-sleep 4
+# Wait up to 8s for 2-second detached watchdog to fire without calling --commit
+_w9=0
+while [ -f "${S_TMP}/.aegis-canary-armed" ] && [ "$_w9" -lt 8 ]; do
+    sleep 1
+    _w9=$((_w9 + 1))
+done
 
 [ ! -f "${S_TMP}/.aegis-canary-armed" ] || fail "Scenario 9: watchdog must clear .aegis-canary-armed"
 [ ! -f "${S_TMP}/.xkeen/ready" ] || fail "Scenario 9: watchdog must remove /tmp/.xkeen/ready"
@@ -1523,4 +1545,52 @@ _t1="$(date +%s)"
 assert_file_contains "${CASE_DIR}/t.out" "__AEGIS_STAGE1_OK__" "Scenario 17b: must emit __AEGIS_STAGE1_OK__"
 pass "Scenario 17 (#13): Zero orphan sleep 180 after --commit and clean --wait-stdin-verdict timeout"
 
-printf '\nALL %d/17 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
+# ===========================================================================
+# Scenario 18 (Real NDMS 5.02.C.2.0-1 Titan SE): table4 (no .table),
+#              Bridge5 state=up/connected=no, unregistered host auto-register,
+#              and ip rule fallback when table4/table omitted
+# ===========================================================================
+# 18a: Existing Policy0 with real NDMS 5.2 schema (table4: 4096, NO .table) + unregistered host
+setup_sandbox "s18a_real_ndms52_table4"
+printf '{"Policy0":{"description":"Xkeen","mark":"ffffaaa","table4":4096,"route4":{"route":[{"destination":"0.0.0.0/0","gateway":"192.168.100.1","interface":"GigabitEthernet1","rejecting":false}]}}}\n' > "${S_STATE}/policies.json"
+printf '{"GigabitEthernet1":{"id":"GigabitEthernet1","interface-name":"ISP","system-name":null,"global":true,"defaultgw":true,"connected":"yes","link":"up","state":"up","address":"192.168.100.159"},"Bridge5":{"id":"Bridge5","interface-name":"Bridge5","global":true,"defaultgw":false,"connected":"no","link":"down","state":"up"}}\n' > "${S_STATE}/interfaces.json"
+printf '{"host":[{"ip":"192.168.10.85","mac":"02:25:0c:d8:4d:0c","name":"Mac","hostname":"Mac","registered":false,"policy":""}]}\n' > "${S_STATE}/hotspot.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+TEST_SSH_CLIENT="192.168.10.85 61455 222" run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 18a: NDMS 5.2 table4 policy must pass (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_STAGE1_OK__" "Scenario 18a: must emit __AEGIS_STAGE1_OK__"
+assert_file_contains "${S_LOG}/ndmc.log" "CMD=known host Mac 02:25:0c:d8:4d:0c" "Scenario 18a: must auto-register unregistered host"
+assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip hotspot host 02:25:0c:d8:4d:0c policy Policy0" "Scenario 18a: must bind Mac to Policy0"
+run_setup --commit >/dev/null 2>&1 || true
+
+# 18b: From-scratch policy creation with real Titan SE interfaces (GigabitEthernet1 + disconnected Bridge5 state=up)
+setup_sandbox "s18b_real_ndms52_create"
+printf '{}\n' > "${S_STATE}/policies.json"
+printf '{"GigabitEthernet1":{"id":"GigabitEthernet1","interface-name":"ISP","system-name":null,"global":true,"defaultgw":true,"connected":"yes","link":"up","state":"up","address":"192.168.100.159"},"WifiMaster0/WifiStation0":{"id":"WifiMaster0/WifiStation0","global":true,"defaultgw":false,"connected":"no","link":"down","state":"down"},"Bridge5":{"id":"Bridge5","interface-name":"Bridge5","global":true,"defaultgw":false,"connected":"no","link":"down","state":"up"}}\n' > "${S_STATE}/interfaces.json"
+printf '{"host":[{"ip":"192.168.10.85","mac":"02:25:0c:d8:4d:0c","name":"Mac","hostname":"Mac","registered":true,"policy":""}]}\n' > "${S_STATE}/hotspot.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+TEST_SSH_CLIENT="192.168.10.85 61455 222" run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 18b: from-scratch Titan SE policy creation must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip policy Policy0 permit global GigabitEthernet1" "Scenario 18b: must permit GigabitEthernet1 ignoring Bridge5"
+assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip hotspot host 02:25:0c:d8:4d:0c policy Policy0" "Scenario 18b: must bind caller MAC"
+run_setup --commit >/dev/null 2>&1 || true
+# 18c: Dual-stack VPS returning IPv6 on cloudflare trace + IPv4 on ipv4.icanhazip.com -> emits BOTH in __AEGIS_VPN_IP__
+setup_sandbox "s18c_dualstack_vpn_ip"
+printf '2001:db8::42\n' > "${S_STATE}/probe_ip_all"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 1
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 18c: dual-stack probe must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_VPN_IP__=2001:db8::42,198.51.100.42" "Scenario 18c: must emit both IPv6 trace IP and IPv4 fallback IP"
+run_setup --commit >/dev/null 2>&1 || true
+pass "Scenario 18 (Real NDMS 5.2 Titan SE): table4 resolution, Bridge5 filtering, host auto-registration, from-scratch Policy0 creation & dual-stack __AEGIS_VPN_IP__ passed"
+
+printf '\nALL %d/18 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
