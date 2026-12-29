@@ -518,7 +518,7 @@ body { overflow-x: hidden; }
 .ae-cfg__subopt .gx-seg { display: flex; flex-wrap: nowrap; width: 100%; min-width: 0; }
 .ae-cfg__subopt .gx-seg > button {
   flex: 1 1 0; min-width: 0; padding: 5px 8px;
-  white-space: normal; overflow-wrap: anywhere; text-align: center; text-wrap: balance;
+  white-space: normal; overflow-wrap: break-word; text-align: center; text-wrap: balance;
   font-size: var(--fs-xs); line-height: 1.25;
 }
 .ae-cfg__subopt > .gx-hint { margin: 0; line-height: 1.4; }
@@ -588,9 +588,14 @@ button.ae-cfg__dl-main { justify-content: center; }
 
 .ae-cfg__tabs {
   display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%;
-  overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+  overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+  padding-right: 12px; padding-bottom: 6px; scroll-padding-inline: 0 12px;
+  scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.ae-cfg__tabs::-webkit-scrollbar { display: none; }
+.ae-cfg__tabs::-webkit-scrollbar { height: 4px; }
+.ae-cfg__tabs::-webkit-scrollbar-track { background: transparent; }
+.ae-cfg__tabs::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 999px; }
+.ae-cfg__tabs:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
 .ae-cfg__tabs .gx-chip {
   flex: none; white-space: nowrap;
   height: auto; min-height: 28px; padding: 4px 10px; font-family: var(--mono); font-weight: 400;
@@ -603,7 +608,7 @@ button.ae-cfg__dl-main { justify-content: center; }
   background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .ae-cfg__tabs .gx-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-[data-device="phone"] .ae-cfg__tabs .gx-chip { min-height: 40px; padding: 6px 12px; }
+[data-device="phone"] .ae-cfg__tabs .gx-chip { min-height: 40px; padding: 6px 8px; font-size: 12px; }
 
 .ae-cfg__path {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -806,7 +811,10 @@ button.ae-cfg__dl-main { justify-content: center; }
 .ae-hub__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--separator); min-width: 0; }
 .ae-hub__tabs {
   display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
-  overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  padding-right: 12px; padding-bottom: 2px; scroll-padding-inline: 0 12px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), rgba(0, 0, 0, .28) 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 12px), rgba(0, 0, 0, .28) 100%);
 }
 .ae-hub__tabs::-webkit-scrollbar { display: none; }
 .ae-hub__tabs .gx-chip {
@@ -828,7 +836,17 @@ button.ae-cfg__dl-main { justify-content: center; }
 .ae-hub__tabs .gx-chip.is-on:focus-visible {
   box-shadow: inset 0 0 0 1.5px var(--accent), var(--focus-ring);
 }
-[data-device="phone"] .ae-hub__tabs .gx-chip { min-height: 36px; padding: 6px 12px; }
+[data-device="phone"] .ae-hub__tabs .gx-chip { min-height: 36px; padding: 5px 9px; }
+@media (min-width: 768px) {
+  .ae-hub__tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding-right: 0;
+    scroll-padding-inline: 0;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
 .ae-hub__desc { margin: 0; font-size: var(--fs-xs); line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
 .ae-hub__panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .ae-hub > .ae-hub__tabs { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--separator); }
