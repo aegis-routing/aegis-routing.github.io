@@ -8648,4 +8648,191 @@ esac
       }
     }
   });
+
+  test('f) Wave-2 UX/UI audit (#168) regression checks: OS-aware steps, zero #out duplication, SSH alert, consent gate, #flow DNS Xray, .ae-more copy, and CSS rules', async () => {
+    const VLESS_KEY = 'vless://a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab@ux-check.example.net:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=UxAuditPublicKey1234567890&sid=cafe1234&fp=chrome&sni=gateway.icloud.com#UXNode';
+    const cssText = readText('aegis.css');
+    const cssNoComments = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // 1. CSS gates for #2, #3, #4, #5, #6, #7, #9
+    assert.match(
+      cssNoComments,
+      /\[data-device="phone"\]\s+\.ae-cfg__in\s*\{[^}]*min-height\s*:\s*96px\b/i,
+      'aegis.css must set [data-device="phone"] .ae-cfg__in min-height: 96px (#2)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-full\s*>\s*summary::after\s*\{[^}]*chevron-down\.svg/i,
+      'aegis.css must define .ae-full > summary::after chevron icon (#3)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-full\[open\]\s*>\s*summary::after\s*\{[^}]*rotate\(\s*180deg\s*\)/i,
+      'aegis.css must rotate .ae-full[open] > summary::after 180deg (#3)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-cfg\s+\.ae-full\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--border\)/i,
+      'aegis.css must give .ae-cfg .ae-full a bordered surface card (#3)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-cfg__txtin\[aria-invalid="true"\]:focus[^{]*\{[^}]*border-color\s*:\s*var\(--danger-text\)[^}]*box-shadow\s*:\s*var\(--field-error\)/i,
+      'aegis.css must style focused invalid .ae-cfg__txtin with --danger-text and --field-error (#5)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.gx-check\s*>\s*input\[aria-invalid="true"\]:focus-visible\s*\{[^}]*var\(--danger\)[^}]*var\(--focus-ring\)/i,
+      'aegis.css must preserve focus-ring on focused invalid .gx-check input (#6)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-cfg__lazy-opts\s*>\s*\.gx-check:has\(\s*>\s*input\[aria-invalid="true"\]\s*\)\s*\{[^}]*border-color\s*:\s*var\(--danger-text\)/i,
+      'aegis.css must highlight invalid consent card border (#6)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-cfg__dl-grid\s*>\s*\.ga-btn[^{]*\{[^}]*white-space\s*:\s*nowrap/i,
+      'aegis.css must keep .ae-cfg__dl-grid > .ga-btn single-line (#7)',
+    );
+    assert.match(
+      cssNoComments,
+      /\.ae-cfg__lazy-det\s+\.ae-cfg__lazy-acts\s*>\s*\.ga-btn\s*\{[^}]*flex\s*:\s*1\s+1\s+180px/i,
+      'aegis.css must make Guided 2-button actions symmetric on desktop (#9)',
+    );
+    assert.match(
+      cssNoComments,
+      /@media\s*\(\s*max-width\s*:\s*419\.98px\s*\)\s*\{[^}]*#jump\[hidden\]\s*~\s*\.ae-dog-mini\s*\{[^}]*display\s*:\s*none/i,
+      'aegis.css must hide #jump[hidden] ~ .ae-dog-mini below 420px so it never overlaps #res (#9)',
+    );
+
+    // 2. DOM checks on #fe (XKeen Lazy Mode)
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+
+      // Empty key state: zero ol.ae-steps duplication, crisp 3-step prompt strip, shortened placeholder, crisp consent copy
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'Lazy Mode empty state must NOT render duplicate ol.ae-steps (#1)');
+      assert.ok(!env.$('out').textContent.includes('скопированную автоустановку'), 'Empty Lazy Mode must not reference copied command (#1)');
+      assert.equal(
+        env.$('cfg-keys').placeholder,
+        'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
+        'Lazy #cfg-keys placeholder must match crisp mobile-friendly text (#2)',
+      );
+      const consentLabel = env.$('cfg-xk-consent').parentElement.textContent;
+      assert.ok(!consentLabel.includes('RCI-токен'), 'Consent label must omit RCI-токен jargon (#2)');
+      assert.ok(consentLabel.includes('автооткатом'), 'Consent label must mention auto-rollback (#2)');
+      assert.ok(
+        env.$('out').querySelector('.ae-cfg__lazy-empty')?.textContent.includes('1. Вставьте ключ выше'),
+        'Empty Lazy Mode must render 3-step .ae-cfg__lazy-empty prompt strip (#2)',
+      );
+      assert.equal(env.$('cfg-xk-copy'), null, 'Empty Lazy Mode must keep #cfg-xk-copy unmounted (#2)');
+      assert.equal(
+        env.$('subopt-xk-scope-h').textContent,
+        'Определит ваше устройство по SSH и добавит его в политику xkeen.',
+        'Scope hint must be OS-neutral (#1)',
+      );
+
+      // #flow DNS Xray: prefix on xkeen (#8)
+      const flowDns = env.$('flow').querySelectorAll('.ae-nd__dns').map((el) => el.textContent);
+      assert.ok(flowDns.some((t) => t.startsWith('DNS Xray: Яндекс 77.88.8.8')), `Expected "DNS Xray: Яндекс 77.88.8.8" in #flow, got: ${JSON.stringify(flowDns)}`);
+      assert.ok(flowDns.some((t) => t.startsWith('DNS Xray: Cloudflare 1.1.1.1')), `Expected "DNS Xray: Cloudflare 1.1.1.1" in #flow, got: ${JSON.stringify(flowDns)}`);
+
+      // .ae-more on xkeen: single IPIfNonMatch (no redundant ipNote) and matching bold protocol heading (#8)
+      const moreText = env.$('out').querySelector('details.ae-more')?.textContent || '';
+      assert.equal((moreText.match(/IPIfNonMatch/g) || []).length, 1, 'XKeen .ae-more must mention IPIfNonMatch exactly once (#8)');
+      assert.ok(moreText.includes('Протоколы ядра.'), 'XKeen .ae-more protoNote must use "Протоколы ядра." heading (#8)');
+      assert.ok(!moreText.includes('WireGuard и AmneziaWG.'), 'XKeen .ae-more protoNote must not prepend unrelated WireGuard heading (#8)');
+
+      // Paste valid key -> still zero ol.ae-steps in #out, OS-aware .ae-cfg__lazy-steps for mac / win / ssh (#1)
+      const keysEl = env.$('cfg-keys');
+      keysEl.value = VLESS_KEY;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'Lazy Mode with valid key must NOT duplicate ol.ae-steps in #out (#1)');
+
+      // Before consent: #cfg-xk-clear-clip uses subtler ga-btn--ghost; gated click scrolls consentRow into view (#6)
+      assert.ok(env.$('cfg-xk-clear-clip').classList.contains('ga-btn--ghost'), '#cfg-xk-clear-clip must start as ga-btn--ghost before consent (#6)');
+      let scrolledConsent = false;
+      env.$('cfg-xk-consent').parentElement.scrollIntoView = () => { scrolledConsent = true; };
+      env.$('cfg-xk-copy').click();
+      await flush();
+      assert.equal(scrolledConsent, true, 'Clicking gated #cfg-xk-copy must scroll consentRow into view (#6)');
+      assert.equal(env.$('cfg-xk-consent').getAttribute('aria-invalid'), 'true');
+
+      // Check consent -> #cfg-xk-clear-clip upgrades to ga-btn--tertiary (#6)
+      env.$('cfg-xk-consent').checked = true;
+      env.$('cfg-xk-consent').dispatchEvent(new MockEvent('change', { bubbles: true }));
+      await flush();
+      assert.ok(env.$('cfg-xk-clear-clip').classList.contains('ga-btn--tertiary'), '#cfg-xk-clear-clip must become ga-btn--tertiary once consent is checked (#6)');
+
+      // OS-aware .ae-cfg__lazy-steps: mac
+      const getLazyStepsText = () => env.$('out').querySelector('.ae-cfg__lazy-steps')?.textContent || '';
+      const macSteps = getLazyStepsText();
+      assert.ok(macSteps.includes('Терминал') && !macSteps.includes('PowerShell'), `macOS steps must reference Терминал only: ${macSteps}`);
+      assert.ok(macSteps.includes('с этого ПК'), `macOS step 2 must mention "с этого ПК": ${macSteps}`);
+
+      // OS-aware .ae-cfg__lazy-steps: win
+      env.$('out').querySelector('[data-xk-os="win"]').click();
+      await flush();
+      const winSteps = getLazyStepsText();
+      assert.ok(winSteps.includes('PowerShell') && !winSteps.includes('Терминал'), `Windows steps must reference PowerShell only: ${winSteps}`);
+      assert.ok(winSteps.includes('с этого ПК'), `Windows step 2 must mention "с этого ПК": ${winSteps}`);
+
+      // OS-aware .ae-cfg__lazy-steps: ssh
+      env.$('out').querySelector('[data-xk-os="ssh"]').click();
+      await flush();
+      const sshSteps = getLazyStepsText();
+      assert.ok(sshSteps.includes('Termius') && !sshSteps.includes('PowerShell') && !sshSteps.includes('с этого ПК'), `SSH steps must be router-SSH specific: ${sshSteps}`);
+
+      // Combined single SSH warning alert when BOTH host and port are invalid + diagDetails stays mounted (#5)
+      env.$('out').querySelector('[data-xk-os="mac"]').click();
+      await flush();
+      env.$('cfg-xk-host').value = 'bad host;rm';
+      env.$('cfg-xk-host').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      env.$('cfg-xk-port').value = '99999';
+      env.$('cfg-xk-port').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const sshAlerts = env.$('out').querySelectorAll('.gx-al--warning').filter((a) => a.textContent.includes('Проверьте SSH:'));
+      assert.equal(sshAlerts.length, 1, 'Invalid host + invalid port must combine into ONE compact SSH warning alert (#5)');
+      assert.equal(env.$('cfg-xk-copy'), null, 'Invalid SSH params must keep #cfg-xk-copy unmounted (#5)');
+      assert.ok(env.$('out').textContent.includes('aegis-xkeen-rollback'), 'diagDetails must stay mounted when extracted.nodes.length > 0 (#5)');
+
+      // Restore valid SSH params and check inline mode: zero ol.ae-steps and zero "скопированную автоустановку" (#1)
+      env.$('cfg-xk-host').value = '192.168.1.1';
+      env.$('cfg-xk-host').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      env.$('cfg-xk-port').value = '222';
+      env.$('cfg-xk-port').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const inlineBtn = env.$('extra').querySelector('[data-xray="inline"]');
+      if (inlineBtn) {
+        inlineBtn.click();
+        await flush(4);
+        assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'Inline Lazy Mode must NOT render ol.ae-steps (#1)');
+        assert.ok(!env.$('out').textContent.includes('скопированную автоустановку'), 'Inline Lazy Mode must not reference copied command (#1)');
+        env.$('cfg-xk-switch-ext')?.click();
+        await flush();
+      }
+
+      // Check full mode placeholder (#2)
+      selectXkeenCfgMode(env, 'full');
+      await flush();
+      assert.equal(
+        env.$('cfg-keys').placeholder,
+        'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
+        'Full #cfg-keys placeholder must match crisp mobile-friendly text (#2)',
+      );
+
+      // Check xkeen-mihomo protoNote heading & non-xkeen #flow DNS prefix (#8)
+      selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
+      await flush();
+      const mihomoMore = env.$('out').querySelector('details.ae-more')?.textContent || '';
+      assert.ok(mihomoMore.includes('Протоколы ядра.'), 'xkeen-mihomo .ae-more protoNote must use "Протоколы ядра." heading (#8)');
+      const mihomoFlowDns = env.$('flow').querySelectorAll('.ae-nd__dns').map((el) => el.textContent);
+      assert.ok(mihomoFlowDns.some((t) => t.startsWith('DNS: Яндекс 77.88.8.8')), 'Non-xkeen apps must keep standard "DNS: " prefix in #flow');
+    } finally {
+      env.cleanup();
+    }
+  });
 });

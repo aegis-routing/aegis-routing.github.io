@@ -262,6 +262,7 @@ const cfgState = {
   xkeenHost: '192.168.1.1',
   xkeenPort: '222',
   xkeenConsent: false,
+  xkeenCopied: false,
   openwrtXrayMode: 'full',
   openwrtXrayInbound: 'tproxy',
   podkopMode: 'rules',
@@ -591,15 +592,18 @@ const PROTO = {
   xkeen: ['Ядро Xray в XKeen работает с VLESS (TCP/Reality/XHTTP/WS/gRPC), VMess, Trojan, Shadowsocks, SOCKS и HTTP. ' +
     'Для Hysteria2, TUIC или URL-подписок переключитесь на «XKeen (mihomo)».',
     [['XKeen GitHub', 'https://github.com/jameszeroX/XKeen'],
-      ['Xray: маршрутизация', 'https://xtls.github.io/ru/config/routing.html']]],
+      ['Xray: маршрутизация', 'https://xtls.github.io/ru/config/routing.html']],
+    'Протоколы ядра.'],
   'xkeen-mihomo': ['Ядро mihomo поддерживает VLESS (TCP/WS/gRPC), VMess, Trojan, Shadowsocks, Hysteria2, TUIC и подписки (proxy-providers). ' +
     'Для транспорта XHTTP / SplitHTTP выберите «XKeen (Xray)».',
     [['Документация mihomo', 'https://wiki.metacubex.one/en/'],
-      ['XKeen GitHub', 'https://github.com/jameszeroX/XKeen']]],
+      ['XKeen GitHub', 'https://github.com/jameszeroX/XKeen']],
+    'Протоколы ядра.'],
   'openwrt-xray': ['Ядро Xray на OpenWrt поддерживает VLESS (TCP/Reality/XHTTP/WS/gRPC), VMess, Trojan, Shadowsocks, SOCKS5 и HTTP. ' +
     'Для Hysteria2, TUIC или URL-подписок переключитесь на «OpenWrt · Nikki (mihomo)» или «Podkop / HomeProxy (sing-box)».',
     [['Xray: маршрутизация', 'https://xtls.github.io/ru/config/routing.html'],
-      ['PassWall2', 'https://github.com/xiaorouji/openwrt-passwall2']]],
+      ['PassWall2', 'https://github.com/xiaorouji/openwrt-passwall2']],
+    'Протоколы ядра.'],
   v2raya: ['v2rayA управляет ядром Xray/V2Ray и применяет RoutingA ко всем поддерживаемым ядром подключениям (VLESS, VMess, Trojan, Shadowsocks и др.). ' +
     'WireGuard и AmneziaWG не входят в RoutingA — для них выберите «WireGuard / AmneziaWG».',
     [['v2rayA: RoutingA', 'https://v2raya.org/en/docs/manual/routinga/'],
@@ -607,14 +611,15 @@ const PROTO = {
   podkop: ['Ядро sing-box (Podkop / HomeProxy) поддерживает VLESS (TCP/WS/gRPC/HTTPUpgrade), VMess, Trojan, Shadowsocks, Hysteria2, TUIC, SOCKS5, HTTP и WireGuard. ' +
     'Для транспорта XHTTP/SplitHTTP выберите «OpenWrt · Xray», а для URL-подписок — «OpenWrt · Nikki (mihomo)».',
     [['Podkop', 'https://podkop.net/'],
-      ['sing-box: outbound', 'https://sing-box.sagernet.org/configuration/outbound/']]],
+      ['sing-box: outbound', 'https://sing-box.sagernet.org/configuration/outbound/']],
+    'Протоколы ядра.'],
 };
 const protoNote = (app) => {
   const p = PROTO[app];
   if (!p) return null;
   const refs = [];
   p[1].forEach(([t, u], i) => { if (i) refs.push(', '); refs.push(link(t, u)); });
-  return note(el('b', {}, 'WireGuard и AmneziaWG.'), ' ', p[0], ' Источники: ', refs, '.');
+  return note(el('b', {}, p[2] || 'WireGuard и AmneziaWG.'), ' ', p[0], ' Источники: ', refs, '.');
 };
 const count = (f) => (stats && stats.files && stats.files[f] && Number.isFinite(Number(stats.files[f].count))) ? Number(stats.files[f].count) : null;
 const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : Number(x).toLocaleString('ru-RU'));
@@ -1817,7 +1822,7 @@ function buildConfiguratorPanel(kind, my) {
         id: 'cfg-keys',
         class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
         rows: '3',
-        placeholder: 'Вставьте один или несколько VPN-ключей (vless://, trojan://, ss://…) или текст из Telegram',
+        placeholder: 'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
         autocomplete: 'off',
         autocapitalize: 'off',
         spellcheck: 'false',
@@ -1838,7 +1843,7 @@ function buildConfiguratorPanel(kind, my) {
       const makeScopeHint = (scope) => {
         const h = scope === 'all'
           ? al('warning', 'warn', '', 'Весь домашний трафик пойдёт через XKeen (без политики xkeen).')
-          : el('span', { class: 'gx-hint' }, 'Автоматически определит этот ПК по SSH и добавит его в политику xkeen.');
+          : el('span', { class: 'gx-hint' }, 'Определит ваше устройство по SSH и добавит его в политику xkeen.');
         h.setAttribute('id', 'subopt-xk-scope-h');
         return h;
       };
@@ -1914,6 +1919,7 @@ function buildConfiguratorPanel(kind, my) {
       });
 
       let activeCopyBtn = null;
+      let activeClearClipBtn = null;
       let activeConsentHint = null;
       const syncConsentUi = () => {
         const okConsent = Boolean(cfgState.xkeenConsent);
@@ -1929,6 +1935,11 @@ function buildConfiguratorPanel(kind, my) {
             activeCopyBtn.setAttribute('aria-describedby', 'cfg-xk-consent-hint');
           }
         }
+        if (activeClearClipBtn) {
+          const strongClear = okConsent || Boolean(cfgState.xkeenCopied);
+          activeClearClipBtn.classList.toggle('ga-btn--tertiary', strongClear);
+          activeClearClipBtn.classList.toggle('ga-btn--ghost', !strongClear);
+        }
         if (activeConsentHint) {
           activeConsentHint.hidden = okConsent;
           if (!okConsent) activeConsentHint.removeAttribute('hidden');
@@ -1943,13 +1954,14 @@ function buildConfiguratorPanel(kind, my) {
       });
       const consentRow = el('label', { class: 'gx-check' },
         consentChk,
-        el('span', {}, 'Согласен установить XKeen и базы Aegis, настроить политику xkeen (сохранив RCI-токен) и включить автообновление со стартом после самопроверки'));
+        el('span', {}, 'Установить XKeen и правила Aegis на роутер, включить автозапуск и автообновление (с автооткатом при сбое)'));
 
       const lazyOpts = el('div', { class: 'ae-cfg__lazy-opts' }, scopeSubopt, osSubopt, connRow, consentRow);
 
       function updateXkeenLazy(freshInline) {
         if (my !== gen) return;
         activeCopyBtn = null;
+        activeClearClipBtn = null;
         activeConsentHint = null;
 
         const sshErrors = [];
@@ -1971,10 +1983,12 @@ function buildConfiguratorPanel(kind, my) {
 
         if (!cfgState.rawKeys.trim()) {
           const blocks = [
-            el('p', { class: 'gx-hint' }, 'Вставьте VPN-ключ выше — появится одна команда быстрой установки.'),
-            ...sshErrors.map((msg) => al('warning', 'warn', 'Проверьте параметры SSH:', msg)),
+            el('div', { class: 'ae-cfg__lazy-empty' },
+              icon('info', true),
+              el('span', {}, '1. Вставьте ключ выше → 2. Отметьте согласие → 3. Скопируйте команду установки.')),
+            sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null,
           ];
-          outBox.replaceChildren(...blocks);
+          outBox.replaceChildren(...blocks.filter(Boolean));
           return;
         }
 
@@ -2034,7 +2048,7 @@ function buildConfiguratorPanel(kind, my) {
           onSwitch: () => switchCorePreserveKeys('router', 'xkeen-mihomo', 'xkeen'),
         } : null;
 
-        const sshErrBlocks = sshErrors.map((msg) => al('warning', 'warn', 'Проверьте параметры SSH:', msg));
+        const sshErrBlock = sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null;
         const coreErrors = (oneshot.errors || []).filter((e) => {
           const msg = typeof e === 'string' ? e : (e && e.reason ? e.reason : '');
           return msg && !sshErrors.includes(msg);
@@ -2043,7 +2057,7 @@ function buildConfiguratorPanel(kind, my) {
         const ready = Boolean(oneshot.ok && Array.isArray(oneshot.validNodes) && oneshot.validNodes.length > 0);
         const blocks = [
           cfgNodeChips(cfg, oneshot.validNodes),
-          ...sshErrBlocks,
+          sshErrBlock,
           ...cfgDiagBlocks(extracted.errors, coreErrors, [...extracted.warnings, ...(oneshot.warnings || [])], switchSpec),
         ];
 
@@ -2073,6 +2087,9 @@ function buildConfiguratorPanel(kind, my) {
                 consentChk.setAttribute('aria-invalid', 'true');
                 copyIc.className = iconCls('warn', false);
                 copyTxt.textContent = 'Отметьте согласие выше';
+                if (typeof consentRow.scrollIntoView === 'function') {
+                  consentRow.scrollIntoView({ block: 'nearest' });
+                }
                 if (typeof consentChk.focus === 'function') consentChk.focus();
                 copyTimer = setTimeout(() => {
                   copyIc.className = iconCls('copy', false);
@@ -2096,6 +2113,8 @@ function buildConfiguratorPanel(kind, my) {
               }
               // Call navigator.clipboard.writeText synchronously inside click handler for Safari activation.
               Promise.resolve(navigator.clipboard.writeText(cmdText)).then(() => {
+                cfgState.xkeenCopied = true;
+                syncConsentUi();
                 copyLazyBtn.classList.add('is-done');
                 copyIc.className = iconCls('check', false);
                 copyTxt.textContent = 'Скопировано';
@@ -2118,7 +2137,7 @@ function buildConfiguratorPanel(kind, my) {
             const clearClipBtn = el('button', {
               type: 'button',
               id: 'cfg-xk-clear-clip',
-              class: 'ga-btn ga-btn--tertiary',
+              class: 'ga-btn ' + ((cfgState.xkeenConsent || cfgState.xkeenCopied) ? 'ga-btn--tertiary' : 'ga-btn--ghost'),
             }, clearIc, clearTxt);
             let clearTimer = 0;
             clearClipBtn.addEventListener('click', () => {
@@ -2152,18 +2171,27 @@ function buildConfiguratorPanel(kind, my) {
               class: 'ae-cfg__lazy-note ae-cfg__lazy-note--warn',
             }, 'Отметьте согласие выше, чтобы скопировать команду.');
             activeCopyBtn = copyLazyBtn;
+            activeClearClipBtn = clearClipBtn;
             activeConsentHint = consentHint;
             syncConsentUi();
 
             const actsRow = el('div', { class: 'ae-cfg__lazy-acts' }, copyLazyBtn, clearClipBtn);
             const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Историю буфера ОС (Win+V, Maccy) очистите отдельно');
+            const step1Text = cfgState.xkeenOs === 'win'
+              ? '1. Вставьте команду в PowerShell и введите пароль root от SSH.'
+              : (cfgState.xkeenOs === 'ssh'
+                ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
+                : '1. Вставьте команду в Терминал и введите пароль root от SSH.');
+            const step2Text = cfgState.xkeenOs === 'ssh'
+              ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
+              : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).';
             const microSteps = el('div', { class: 'ae-cfg__lazy-steps' },
               el('p', { class: 'ae-cfg__lazy-prereq' },
                 el('b', {}, 'До запуска (1 раз в роутере): '),
-                'включены OPKG, SSH (222) и «Модули ядра подсистемы Netfilter».'),
+                'включены OPKG, SSH (порт 222) и модули Netfilter.'),
               el('ul', { class: 'ae-cfg__lazy-list' },
-                el('li', {}, '1. Откройте Терминал / PowerShell, вставьте команду и введите пароль root от SSH.'),
-                el('li', {}, '2. Скрипт сам проверит ключ до фаервола, настроит роутер и проверит VPN + Рунет с этого ПК (предохранитель 180 сек).')));
+                el('li', {}, step1Text),
+                el('li', {}, step2Text)));
 
             blocks.push(actsRow, consentHint, clipNote, microSteps, previewDetails);
           }
@@ -2238,7 +2266,11 @@ function buildConfiguratorPanel(kind, my) {
               ...offCmdNodes,
               el('p', { class: 'ae-cfg__lazy-note' }, 'Не оставляйте файл в «Загрузках» iCloud / OneDrive — внутри ваш VPN-ключ (команда выше удаляет его после переноса).')));
 
-          // Details #3: ChatGPT / routing diagnostics and 1-command rollback.
+          blocks.push(offlineDetails);
+        }
+
+        // Details #3: ChatGPT / routing diagnostics and 1-command rollback (kept mounted while editing host/port).
+        if (extracted.nodes.length > 0) {
           const diagDetails = el('details', { class: 'ae-full' },
             el('summary', {}, 'Диагностика ChatGPT / маршрутов и откат'),
             el('div', { class: 'ae-cfg__lazy-det' },
@@ -2248,8 +2280,7 @@ function buildConfiguratorPanel(kind, my) {
               el('div', { class: 'ae-cfg__lazy-cmd' },
                 el('span', { class: 'ae-cfg__opt-lbl' }, 'Полный откат в 1 команду:'),
                 code('aegis-xkeen-rollback'))));
-
-          blocks.push(offlineDetails, diagDetails);
+          blocks.push(diagDetails);
         }
 
         outBox.replaceChildren(...blocks.filter(Boolean));
@@ -2283,7 +2314,7 @@ function buildConfiguratorPanel(kind, my) {
         id: 'cfg-keys',
         class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
         rows: '3',
-        placeholder: 'Вставьте один или несколько VPN-ключей (vless://, trojan://, ss://…) или текст из Telegram',
+        placeholder: 'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
         autocomplete: 'off',
         autocapitalize: 'off',
         spellcheck: 'false',
@@ -3497,10 +3528,7 @@ function renderOut() {
         pre.push(code(xrayRules(ob)));
       }
       if (isLazy) {
-        list = steps(
-          { t: 'Вставьте скопированную автоустановку в Терминал / PowerShell и введите пароль SSH роутера.' },
-          { t: 'При необходимости откат в любой момент одной командой по SSH:', code: 'aegis-xkeen-rollback' },
-        );
+        list = null;
         notes.push(ok(outcome));
       } else {
         const xkJsonList = '03_inbounds.json, 04_outbounds.json, 05_routing.json'
@@ -3534,7 +3562,6 @@ function renderOut() {
         );
       }
       more.push(
-        ipNote(),
         note('Правило force-proxy-redirect / force-proxy-tproxy стоит первым в 05_routing.json, чтобы сохранить принудительный VPN (DSCP 61) в XKeen 2.3+.'),
         note('DNS в XKeen (proxy_dns="off"): 02_dns.json используется только для внутренних проверок IP-правил Xray (IPIfNonMatch), а не для LAN-клиентов. Не включайте xkeen -dns on — для защиты DNS сети настройте DoH/DoT в веб-интерфейсе Keenetic («Интернет-фильтры → Настройка DNS»).'),
       );
@@ -4084,16 +4111,17 @@ function svgEl(tag, attrs, ...kids) {
 function describeBranchDns(branch) {
   const app = APPS[st.app];
   const targetWord = app.side === 's' ? 'сервера' : (st.plat === 'router' ? 'роутера' : 'приложения');
+  const dnsPrefix = st.app === 'xkeen' ? 'DNS Xray: ' : 'DNS: ';
   if (branch === 'match') {
     if (st.act === 'block') {
       return app.side === 's' ? 'Сброс на сервере (blackhole)' : 'DNS не уходит (блок)';
     }
     if (st.dns === 'off') return 'DNS: настройки ' + targetWord;
-    if (hasSplitDns()) return 'DNS: Яндекс ' + RU_DNS[0];
-    return 'DNS: ' + DNS_PROVIDERS[st.dns].v4[0] + ' (туннель)';
+    if (hasSplitDns()) return dnsPrefix + 'Яндекс ' + RU_DNS[0];
+    return dnsPrefix + DNS_PROVIDERS[st.dns].v4[0] + ' (туннель)';
   }
   if (st.dns === 'off') return 'DNS: настройки ' + targetWord;
-  return 'DNS: ' + DNS_PROVIDERS[st.dns].label + ' ' + DNS_PROVIDERS[st.dns].v4[0];
+  return dnsPrefix + DNS_PROVIDERS[st.dns].label + ' ' + DNS_PROVIDERS[st.dns].v4[0];
 }
 function flowNode(cls, icoName, eyebrow, name, sub, dnsText) {
   return el('div', { class: cls },
