@@ -643,6 +643,110 @@ button.ae-cfg__dl-main { justify-content: center; }
 [data-device="phone"] .ae-cfg__preview .gx-code > code { padding-top: 40px; }
 [data-device="phone"] .ae-cfg__preview .gx-code > .ga-btn--copy { min-height: 34px; padding: 4px 10px; }
 
+/* XKeen Lazy Mode one-shot installer controls inside .ae-cfg */
+.ae-cfg__lazy-pill {
+  display: inline-flex; align-items: flex-start; gap: 6px;
+  justify-self: start; max-width: 100%; min-width: 0;
+  padding: 5px 10px; border-radius: var(--r-tag);
+  background: var(--surface); border: 1px solid var(--border);
+  font: 500 var(--fs-xs)/1.35 var(--font); color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.ae-cfg__lazy-pill > .gm { color: var(--success-text); margin-top: 1px; flex: none; }
+
+.ae-cfg__lazy-opts {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0;
+}
+.ae-cfg__lazy-opts > .gx-check {
+  font-size: var(--fs-xs); line-height: 1.45; color: var(--foreground);
+  padding: 8px 10px; border-radius: var(--r-field);
+  background: var(--surface); border: 1px solid var(--border);
+}
+.ae-cfg__lazy-opts > .gx-check > span { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+
+.ae-cfg__lazy-conn {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(84px, 112px);
+  gap: 8px; align-items: end; min-width: 0;
+}
+.ae-cfg__lazy-field {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0;
+}
+.ae-cfg__lazy-field > .ae-cfg__opt-lbl {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ae-cfg__lazy-conn .ae-cfg__txtin {
+  min-width: 0; width: 100%; flex: none;
+}
+@media (max-width: 767.98px) {
+  .ae-cfg__lazy-conn .ae-cfg__txtin { height: var(--touch); font-size: 16px; }
+}
+[data-device="phone"] .ae-cfg__lazy-conn .ae-cfg__txtin {
+  height: var(--touch); font-size: 16px;
+}
+
+.ae-cfg__lazy-acts {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; min-width: 0;
+}
+.ae-cfg__lazy-acts > .ga-btn { min-width: 0; }
+.ae-cfg__lazy-acts > .ga-btn--primary { flex: 1 1 200px; }
+.ae-cfg__lazy-acts > .ga-btn--tertiary { flex: 0 1 auto; }
+[data-device="phone"] .ae-cfg__lazy-acts {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+}
+[data-device="phone"] .ae-cfg__lazy-acts > .ga-btn {
+  width: 100%; min-height: var(--touch);
+}
+
+.ae-cfg__lazy-note {
+  margin: 0; font-size: var(--fs-xs); line-height: 1.4; color: var(--text-2);
+  text-wrap: pretty; overflow-wrap: anywhere;
+}
+.ae-cfg__lazy-note--warn { color: var(--warning-text); }
+
+.ae-cfg__lazy-steps {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+  padding: 10px 12px; border-radius: var(--r-field);
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: var(--fs-xs); line-height: 1.45; color: var(--text-2); min-width: 0;
+}
+.ae-cfg__lazy-prereq {
+  margin: 0; padding-bottom: 6px; border-bottom: 1px solid var(--separator);
+  color: var(--text-2); overflow-wrap: anywhere; text-wrap: pretty;
+}
+.ae-cfg__lazy-prereq > b { font-weight: 600; color: var(--foreground); }
+.ae-cfg__lazy-list {
+  list-style: none; margin: 0; padding: 0; display: grid; gap: 4px;
+  color: var(--foreground);
+}
+.ae-cfg__lazy-list > li { overflow-wrap: anywhere; text-wrap: pretty; }
+
+.ae-cfg .ae-full { min-width: 0; }
+.ae-cfg__lazy-det {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+  margin-top: 8px; min-width: 0;
+}
+.ae-cfg__lazy-det > .ga-btn { justify-self: start; }
+.ae-cfg__lazy-det > .gx-code { margin-top: 0; }
+.ae-cfg__lazy-cmd {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0;
+}
+.ae-cfg__lazy-cmd > .gx-code { margin-top: 0; }
+.ae-cfg .gx-code.gx-code--1l { align-items: center; padding: 6px 8px 6px 12px; }
+[data-device="phone"] .ae-cfg__lazy-det > .ga-btn { width: 100%; min-height: 40px; }
+[data-device="phone"] .ae-cfg__lazy-det .ae-cfg__lazy-acts > .ga-btn { min-height: 40px; }
+[data-device="phone"] .ae-cfg__lazy-det .gx-code:not(.gx-code--1l) {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-items: start;
+  gap: 0; padding: 10px 12px 10px 14px;
+}
+[data-device="phone"] .ae-cfg__lazy-det .gx-code:not(.gx-code--1l) > code {
+  grid-area: 1 / 1; display: block; min-width: 0; padding-top: 40px;
+}
+[data-device="phone"] .ae-cfg__lazy-det .gx-code:not(.gx-code--1l) > .ga-btn--copy {
+  grid-area: 1 / 1; position: sticky; top: 0; justify-self: end; align-self: start;
+  z-index: 1; min-height: 34px; padding: 4px 10px;
+  background: var(--surface-3); box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+}
+
 /* Kaskad-style live Traffic & DNS Flow Diagram */
 .ae-flow { display: grid; gap: 10px; padding-top: 18px; border-top: 1px solid var(--separator); min-width: 0; }
 .ae-flow__h { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
