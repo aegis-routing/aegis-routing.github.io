@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RAW_PREFIX = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
-const UPSTREAM_STATS_PATH = '/Users/vitalijlitvinov/Documents/Claude/Projects/aegis/stats.json';
+const UPSTREAM_ROOT = '/Users/vitalijlitvinov/Documents/Claude/Projects/aegis';
+const UPSTREAM_STATS_PATH = path.join(UPSTREAM_ROOT, 'stats.json');
 
 const readText = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
 const fileExists = (...parts) => fs.existsSync(path.join(ROOT, ...parts));
@@ -885,6 +886,9 @@ const DEFAULT_PLAT = {
   wg: 'windows',
   xkeen: 'router',
   'xkeen-mihomo': 'router',
+  'openwrt-xray': 'router',
+  v2raya: 'router',
+  podkop: 'router',
   '3xui': 'server',
   'xray-s': 'server',
   goinst: 'server',
@@ -895,17 +899,20 @@ const CATALOG_APPS = {
   android: ['happ', 'incy', 'xray', 'mihomo', 'hiddify', 'karing', 'wg', 'amnezia'],
   windows: ['xray', 'mihomo', 'happ', 'hiddify', 'karing', 'incy', 'wg', 'amnezia'],
   macos: ['happ', 'mihomo', 'xray', 'karing', 'hiddify', 'shadowrocket', 'wg', 'amnezia'],
-  linux: ['mihomo', 'xray', 'hiddify', 'wg', 'amnezia'],
+  linux: ['mihomo', 'xray', 'v2raya', 'hiddify', 'wg', 'amnezia'],
   router: [
     { app: 'xkeen', flavor: null, brand: 'keenetic' },
     { app: 'xkeen-mihomo', flavor: 'xkeen', brand: 'keenetic' },
     { app: 'xkeen-mihomo', flavor: 'openwrt', brand: 'openwrt' },
+    { app: 'openwrt-xray', flavor: null, brand: 'openwrt' },
+    { app: 'v2raya', flavor: null, brand: 'openwrt' },
+    { app: 'podkop', flavor: null, brand: 'openwrt' },
     { app: 'wg', flavor: null, brand: 'other' },
   ],
   server: ['3xui', 'xray-s', 'goinst'],
 };
 
-const APP_ICONS_11 = [
+const APP_ICONS_13 = [
   'happ.png',
   'incy.png',
   'hiddify.png',
@@ -917,6 +924,8 @@ const APP_ICONS_11 = [
   'wireguard.png',
   'xkeen.png',
   'openwrt.png',
+  'v2raya.png',
+  'singbox.png',
 ];
 
 function stripJsComments(src) {
@@ -1329,7 +1338,22 @@ function createSandbox(opts = {}) {
     if (rel.startsWith('wireguard/') && rel.endsWith('.txt')) {
       return makeResponse(200, 'AllowedIPs = 1.0.0.0/8, 2.0.0.0/7, 4.0.0.0/6');
     }
-    if (rel.startsWith('xray/') || rel.startsWith('amnezia/') || rel.startsWith('shadowrocket/')) {
+    if ((rel.startsWith('v2raya/') || rel.startsWith('presets/v2raya/')) && rel.endsWith('.txt')) {
+      const isBlock = /block/.test(rel);
+      const act = isBlock ? 'block' : 'direct';
+      const lines = [
+        `# Aegis RoutingA (${rel})`,
+        'default: proxy',
+        'ip("10.0.0.0/8", "192.168.0.0/16") -> direct',
+        'ip("fc00::/7", "fe80::/10", "::1/128") -> direct',
+        ...(isBlock ? [] : ['ip("77.88.8.8/32", "77.88.8.1/32") -> direct']),
+        `domain(domain: yandex.ru, domain: ya.ru) -> ${act}`,
+        `ip("77.88.0.0/18", "2a02:6b8::/32") -> ${act}`,
+        '',
+      ];
+      return makeResponse(200, lines.join('\n'));
+    }
+    if (rel.startsWith('presets/') || rel.startsWith('xray/') || rel.startsWith('amnezia/') || rel.startsWith('shadowrocket/')) {
       return makeResponse(200, 'mock-binary-or-list-content');
     }
     return makeResponse(404, 'Not Found');
@@ -1549,6 +1573,9 @@ function matchRowApp(row, appKey, flavor = null) {
     wg: /\bWireGuard\b/i,
     xkeen: /XKeen\s*\(Xray\)/i,
     'xkeen-mihomo': flavor === 'openwrt' ? /OpenWrt/i : /XKeen\s*\(mihomo\)/i,
+    'openwrt-xray': /OpenWrt\s*·\s*Xray/i,
+    v2raya: /\bv2rayA\b/i,
+    podkop: /\bPodkop\b/i,
     '3xui': /\b3X-UI\b/i,
     'xray-s': /Xray на сервере/i,
     goinst: /goInstaller/i,
@@ -1634,6 +1661,12 @@ function selectWgMode(env, mode) {
   if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
 }
 
+function selectXkeenInbound(env, mode) {
+  const btn = env.$('out').querySelector(`[data-inb="${mode}"]`);
+  assert.ok(btn, `XKeen inbound button not found: [data-inb="${mode}"]`);
+  if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
+}
+
 function getDnsButton(env, dnsKey) {
   const btn = env.$('extra').querySelector(`[aria-labelledby="seg-dns"] [data-v="${dnsKey}"]`)
     || env.$('extra').querySelector(`[data-v="${dnsKey}"]`);
@@ -1685,6 +1718,10 @@ function assertNoSecretLeak(env, secrets, contextLabel) {
   const search = env.window.location.search || '';
   const shareUrlEl = env.$('share-url');
   const shareUrlText = shareUrlEl ? shareUrlEl.textContent : '';
+  const permEl = env.$('out') ? env.$('out').querySelector('.ae-perm') : null;
+  const permText = permEl ? permEl.textContent : '';
+  const hubEl = env.$('presets-hub');
+  const hubText = hubEl ? hubEl.textContent : '';
   const historyUrls = env.historyCalls.map((c) => String(c.url || '')).join('\n');
   const fetchUrls = env.fetchCalls.map((c) => c.url).join('\n');
   const localDump = [];
@@ -1701,6 +1738,8 @@ function assertNoSecretLeak(env, secrets, contextLabel) {
     ['location.hash', hash],
     ['location.search', search],
     ['#share-url', shareUrlText],
+    ['.ae-perm', permText],
+    ['#presets-hub', hubText],
     ['history.replaceState', historyUrls],
     ['fetch URLs', fetchUrls],
     ['localStorage', localDump.join('\n')],
@@ -1824,7 +1863,7 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
 
     for (const reqId of [
       'plat-bar', 'router-bar', 'router-bar-wrap', 'app-list',
-      'res-acts', 'sr-live', 'flow', 'lookup', 'explorer',
+      'res-acts', 'sr-live', 'flow', 'lookup', 'explorer', 'presets-hub-slot',
       'presets', 'preset-in', 'share-back', 'share-sheet', 'share-qr',
       'share-url', 'share-code', 'share-btns', 'share-close',
     ]) {
@@ -1847,10 +1886,14 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
     const lookupEl = doc.getElementById('lookup');
     const statsCardEl = doc.getElementById('stats-card');
     const explorerEl = doc.getElementById('explorer');
+    const hubSlotEl = doc.getElementById('presets-hub-slot');
     assert.ok(resEl && flowEl && resEl.contains(flowEl), '#flow must exist inside #res');
     assert.ok(resEl && lookupEl && resEl.contains(lookupEl), '#lookup must exist inside #res');
     assert.ok(statsCardEl && !statsCardEl.contains(lookupEl), '#lookup must not remain inside #stats-card');
     assert.ok(statsCardEl && explorerEl && statsCardEl.contains(explorerEl), '#explorer must exist inside #stats-card');
+    assert.ok(statsCardEl && hubSlotEl && statsCardEl.contains(hubSlotEl), '#presets-hub-slot must exist inside #stats-card');
+    const statsKids = statsCardEl.children;
+    assert.ok(statsKids.indexOf(hubSlotEl) > statsKids.indexOf(explorerEl), '#presets-hub-slot must appear after #explorer inside #stats-card');
     const resKids = resEl.children;
     const outIdx = resKids.indexOf(outEl);
     const flowIdx = resKids.indexOf(flowEl);
@@ -1975,6 +2018,9 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       '.ae-cat__rec',
       '.ae-cfg',
       '.ae-cfg__in',
+      '.ae-cfg__subopt',
+      '.ae-perm',
+      '.ae-hub',
     ]) {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
@@ -2145,15 +2191,21 @@ describe('2. Asset, App Icons & go DS Icon Mask Integrity Gate', () => {
   const controlsCss = readText('ds', 'css', 'controls.css');
   const tokensCss = readText('ds', 'css', 'tokens.css');
 
-  test('all 11 app icons in assets/apps/ exist on disk, are valid PNGs, and are < 12 KB', () => {
+  test('all 13 app icons in assets/apps/ exist on disk, are valid PNGs, and are < 12 KB', () => {
     const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    for (const name of APP_ICONS_11) {
+    assert.equal(APP_ICONS_13.length, 13, 'Expected 13 app icons (including v2raya.png and singbox.png)');
+    assert.ok(APP_ICONS_13.includes('v2raya.png') && APP_ICONS_13.includes('singbox.png'), 'Icon list must include v2raya.png and singbox.png');
+    for (const name of APP_ICONS_13) {
       const iconPath = path.join(ROOT, 'assets', 'apps', name);
       assert.ok(fs.existsSync(iconPath), `Missing app icon: assets/apps/${name}`);
       const stat = fs.statSync(iconPath);
       assert.ok(stat.size > 0 && stat.size < 12 * 1024, `App icon assets/apps/${name} size must be < 12 KB (got ${stat.size} B)`);
       const buf = fs.readFileSync(iconPath);
       assert.ok(buf.subarray(0, 8).equals(PNG_SIG), `App icon assets/apps/${name} must be a valid PNG file`);
+    }
+    const referencedIcons = new Set([...appJs.matchAll(/assets\/apps\/([a-z0-9._-]+\.png)/gi)].map((m) => m[1]));
+    for (const name of referencedIcons) {
+      assert.ok(APP_ICONS_13.includes(name), `app.js references unlisted icon assets/apps/${name}`);
     }
   });
 
@@ -2292,10 +2344,17 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       'maskSecretSummary',
       'toXrayOutbound',
       'toMihomoProxy',
+      'toSingBoxOutbound',
       'toYaml',
+      'buildXkeenInbounds',
+      'buildXkeenConfigJson',
       'buildXkeenFiles',
+      'buildOpenWrtUpdaterScript',
+      'buildOpenWrtXrayFiles',
+      'buildV2rayARules',
       'buildXrayClientConfig',
       'buildMihomoConfig',
+      'buildSingBoxConfig',
       'mergeWireGuardConf',
       'buildWireGuardSkeleton',
       'buildServerRoutingFile',
@@ -3504,7 +3563,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       }
     }
 
-    // Clean Xray JSON generation (XKeen 5-file modular bundle + standalone Xray client)
+    // Clean Xray JSON generation (XKeen 7-file modular bundle in unconditional tidy order + standalone Xray client)
     const xkeenBuilt = cfg.buildXkeenFiles({
       nodes: extracted.nodes,
       subs: extracted.subs,
@@ -3520,7 +3579,15 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     const xkFiles = extractFileMap(xkeenBuilt);
     assert.deepEqual(
       [...xkFiles.keys()],
-      ['04_outbounds.json', '00_observatory.json', '05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
+      [
+        '00_observatory.json',
+        '02_dns.json',
+        '03_inbounds.json',
+        '04_outbounds.json',
+        '05_routing.json',
+        'xkeen.json',
+        'aegis-xkeen-update.sh',
+      ],
     );
     for (const [fname, body] of xkFiles.entries()) {
       if (fname.endsWith('.json')) {
@@ -3585,6 +3652,549 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.ok(yaml.includes('respect-rules: true') && yaml.includes('proxy-server-nameserver:') && yaml.includes('MATCH,PROXY'));
     }
   });
+
+  test('Wave-4: buildXkeenInbounds, buildXkeenConfigJson & buildXkeenFiles across hybrid / tproxy / redirect modes', () => {
+    const { cfg } = loadAegisCfg();
+    const plain = (v) => JSON.parse(JSON.stringify(v));
+    const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+    const trojanNode = cfg.parseProxyUri(SAMPLE_TROJAN).node;
+
+    // 1. Direct buildXkeenInbounds assertions across all 3 modes (+ default/unknown fallback to hybrid)
+    const hybridInb = plain(cfg.buildXkeenInbounds('hybrid'));
+    assert.deepEqual(plain(cfg.buildXkeenInbounds()), hybridInb, 'Default buildXkeenInbounds() must equal hybrid');
+    assert.deepEqual(plain(cfg.buildXkeenInbounds('unknown')), hybridInb, 'Unknown mode must fall back to hybrid');
+    assert.equal(hybridInb.inbounds.length, 4, 'hybrid mode must emit 4 tunnel inbounds');
+    assert.deepEqual(
+      hybridInb.inbounds.map((i) => i.tag),
+      ['redirect', 'tproxy', 'force-proxy-redirect', 'force-proxy-tproxy'],
+    );
+    for (const ib of hybridInb.inbounds) {
+      assert.equal(ib.protocol, 'tunnel', `XKeen inbound ${ib.tag} must use modern protocol: "tunnel"`);
+      assert.equal(ib.settings.followRedirect, true, `XKeen inbound ${ib.tag} must set followRedirect: true`);
+    }
+    assert.equal(hybridInb.inbounds[0].port, 1181);
+    assert.equal(hybridInb.inbounds[0].settings.allowedNetwork, 'tcp');
+    assert.equal(hybridInb.inbounds[0].streamSettings, undefined);
+    assert.equal(hybridInb.inbounds[1].port, 1181);
+    assert.equal(hybridInb.inbounds[1].settings.allowedNetwork, 'udp');
+    assert.equal(hybridInb.inbounds[1].streamSettings.sockopt.tproxy, 'tproxy');
+    assert.equal(hybridInb.inbounds[2].port, 1191);
+    assert.equal(hybridInb.inbounds[2].settings.allowedNetwork, 'tcp');
+    assert.equal(hybridInb.inbounds[3].port, 1191);
+    assert.equal(hybridInb.inbounds[3].settings.allowedNetwork, 'udp');
+    assert.equal(hybridInb.inbounds[3].streamSettings.sockopt.tproxy, 'tproxy');
+
+    const tproxyInb = plain(cfg.buildXkeenInbounds('tproxy'));
+    assert.equal(tproxyInb.inbounds.length, 2, 'tproxy mode must emit 2 tunnel inbounds');
+    assert.deepEqual(tproxyInb.inbounds.map((i) => i.tag), ['tproxy', 'force-proxy-tproxy']);
+    for (const ib of tproxyInb.inbounds) {
+      assert.equal(ib.protocol, 'tunnel');
+      assert.equal(ib.settings.allowedNetwork, 'tcp,udp');
+      assert.equal(ib.settings.followRedirect, true);
+      assert.equal(ib.streamSettings.sockopt.tproxy, 'tproxy');
+    }
+    assert.deepEqual(tproxyInb.inbounds[0].sniffing.destOverride, ['http', 'tls', 'quic']);
+
+    const redirectInb = plain(cfg.buildXkeenInbounds('redirect'));
+    assert.equal(redirectInb.inbounds.length, 2, 'redirect mode must emit 2 tunnel inbounds');
+    assert.deepEqual(redirectInb.inbounds.map((i) => i.tag), ['redirect', 'force-proxy-redirect']);
+    for (const ib of redirectInb.inbounds) {
+      assert.equal(ib.protocol, 'tunnel');
+      assert.equal(ib.settings.allowedNetwork, 'tcp');
+      assert.equal(ib.settings.followRedirect, true);
+      assert.equal(ib.streamSettings, undefined, 'redirect inbound must NOT set tproxy sockopt');
+    }
+    assert.deepEqual(redirectInb.inbounds[0].sniffing.destOverride, ['http', 'tls']);
+
+    // 2. buildXkeenConfigJson structure & geodata URLs
+    const xkCfgJson = JSON.parse(cfg.buildXkeenConfigJson({ pubBase: RAW_PREFIX }));
+    assert.equal(xkCfgJson.retries_download, 3);
+    assert.equal(xkCfgJson.retry_delay_download, 5);
+    assert.equal(xkCfgJson.xray.geofile_update, true);
+    assert.deepEqual(xkCfgJson.xray.geodata, [
+      { file: 'aegis-ip.dat', url: RAW_PREFIX + 'xray/aegis-ip.dat' },
+      { file: 'aegis-site.dat', url: RAW_PREFIX + 'xray/aegis-site.dat' },
+    ]);
+
+    // 3. buildXkeenFiles across all 3 modes: 03_inbounds.json + matching 05_routing.json inboundTags + xkeen.json
+    const modeExpectations = [
+      { mode: 'hybrid', forceTags: ['force-proxy-redirect', 'force-proxy-tproxy'], catchTags: ['redirect', 'tproxy'], inbCount: 4 },
+      { mode: 'tproxy', forceTags: ['force-proxy-tproxy'], catchTags: ['tproxy'], inbCount: 2 },
+      { mode: 'redirect', forceTags: ['force-proxy-redirect'], catchTags: ['redirect'], inbCount: 2 },
+    ];
+    for (const spec of modeExpectations) {
+      const built = cfg.buildXkeenFiles({
+        nodes: [vlessNode, trojanNode],
+        lists: ['yandex', 'ru-services', 'vk', 'whitelist'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        inboundMode: spec.mode,
+        pubBase: RAW_PREFIX,
+      });
+      assert.equal(built.ok, true);
+      assert.equal(built.inboundMode, spec.mode);
+      const files = extractFileMap(built);
+      assert.deepEqual(
+        [...files.keys()],
+        ['00_observatory.json', '02_dns.json', '03_inbounds.json', '04_outbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
+        `XKeen ${spec.mode} multi-key must emit 7 files in tidy order`,
+      );
+      const inb = JSON.parse(files.get('03_inbounds.json'));
+      assert.equal(inb.inbounds.length, spec.inbCount);
+      assert.deepEqual(inb, plain(cfg.buildXkeenInbounds(spec.mode)));
+
+      const rt = JSON.parse(files.get('05_routing.json'));
+      assert.deepEqual(rt.routing.rules[0].inboundTag, spec.forceTags, `${spec.mode} Rule 1 must match DSCP 61 force-proxy tags`);
+      assert.equal(rt.routing.rules[0].balancerTag, 'proxy-pool');
+      assert.deepEqual(rt.routing.rules.at(-1).inboundTag, spec.catchTags, `${spec.mode} catch-all rule must match inbound tags`);
+      assert.equal(rt.routing.rules.at(-1).balancerTag, 'proxy-pool');
+
+      const xkJson = JSON.parse(files.get('xkeen.json'));
+      assert.equal(xkJson.xray.geofile_update, true);
+      assert.equal(xkJson.xray.geodata.length, 2);
+      assert.ok(xkJson.xray.geodata.some((g) => g.file === 'aegis-ip.dat' && g.url === RAW_PREFIX + 'xray/aegis-ip.dat'));
+      assert.ok(xkJson.xray.geodata.some((g) => g.file === 'aegis-site.dat' && g.url === RAW_PREFIX + 'xray/aegis-site.dat'));
+    }
+
+    // 4. Starter/empty #fe (0 nodes, ext mode) -> exact 5 files; inlineData omits xkeen.json & updater while keeping 03_inbounds.json
+    const starter = cfg.buildXkeenFiles({
+      nodes: [],
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+    });
+    assert.equal(starter.ok, true);
+    assert.deepEqual(
+      [...extractFileMap(starter).keys()],
+      ['02_dns.json', '03_inbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
+    );
+
+    const inlineBuilt = cfg.buildXkeenFiles({
+      nodes: [vlessNode],
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      inboundMode: 'tproxy',
+      inlineData: { domains: ['domain:yandex.ru'], ips: ['77.88.0.0/18'] },
+    });
+    assert.equal(inlineBuilt.ok, true);
+    const inlineFiles = extractFileMap(inlineBuilt);
+    assert.deepEqual([...inlineFiles.keys()], ['02_dns.json', '03_inbounds.json', '04_outbounds.json', '05_routing.json']);
+  });
+
+  test('Wave-4: buildOpenWrtXrayFiles (tproxy / hybrid / socks, multi-key balancer, aegis-openwrt-update.sh & incompatible key suggestCore)', () => {
+    const { cfg } = loadAegisCfg();
+    const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+    const trojanNode = cfg.parseProxyUri(SAMPLE_TROJAN).node;
+    const hy2Node = cfg.parseProxyUri(SAMPLE_HY2).node;
+
+    // 1. Default tproxy mode (single key)
+    const tp = cfg.buildOpenWrtXrayFiles({
+      nodes: [vlessNode],
+      lists: ['yandex', 'whitelist'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      pubBase: RAW_PREFIX,
+    });
+    assert.equal(tp.ok, true);
+    assert.equal(tp.inboundMode, 'tproxy');
+    const tpFiles = extractFileMap(tp);
+    assert.deepEqual([...tpFiles.keys()], ['config.json', 'aegis-openwrt-update.sh']);
+    assert.equal(tp.files[0].path, '/etc/xray/config.json');
+    assert.equal(tp.files[1].path, '/usr/bin/aegis-openwrt-update.sh');
+
+    const tpCfg = JSON.parse(tpFiles.get('config.json'));
+    assert.equal(tpCfg.inbounds.length, 1);
+    assert.equal(tpCfg.inbounds[0].tag, 'tproxy');
+    assert.equal(tpCfg.inbounds[0].port, 1181);
+    assert.equal(tpCfg.inbounds[0].protocol, 'tunnel');
+    assert.equal(tpCfg.inbounds[0].settings.allowedNetwork, 'tcp,udp');
+    assert.equal(tpCfg.inbounds[0].streamSettings.sockopt.tproxy, 'tproxy');
+    assert.equal(tpCfg.outbounds[0].streamSettings.sockopt.mark, 255, 'OpenWrt tproxy must default to fwmark 255 on proxy outbound');
+    const tpDirect = tpCfg.outbounds.find((o) => o.tag === 'direct');
+    assert.equal(tpDirect.streamSettings.sockopt.mark, 255, 'OpenWrt tproxy must default to fwmark 255 on direct outbound');
+    assert.deepEqual(tpCfg.routing.rules.at(-1).inboundTag, ['tproxy']);
+    assert.equal(tpCfg.routing.rules.at(-1).outboundTag, 'proxy');
+    assert.ok(tpCfg.routing.rules.some((r) => Array.isArray(r.ip) && r.ip.includes('77.88.8.8') && r.outboundTag === 'direct'));
+
+    // Verify aegis-openwrt-update.sh contents (uclient-fetch/curl fallback, .sha256 verify, xray run -test rollback, service reload)
+    const sh = tpFiles.get('aegis-openwrt-update.sh');
+    assert.ok(sh.startsWith('#!/bin/sh'), 'aegis-openwrt-update.sh must be POSIX /bin/sh');
+    assert.ok(sh.includes('uclient-fetch') && sh.includes('curl') && sh.includes('wget'), 'OpenWrt updater must support curl/uclient-fetch/wget fallback');
+    assert.ok(sh.includes('.sha256') && sh.includes('sha256sum') && sh.includes('-eq 64'), 'OpenWrt updater must enforce strict 64-hex .sha256 verification');
+    assert.ok(sh.includes('XRAY_LOCATION_ASSET="$dir" xray run -test -c /etc/xray/config.json'), 'OpenWrt updater must validate config before restart');
+    assert.ok(sh.includes('for svc in xray passwall2 passwall;'), 'OpenWrt updater must restart active xray/passwall2/passwall service');
+
+    // 2. Hybrid mode + multi-key balancer (observatory + leastPing)
+    const hyb = cfg.buildOpenWrtXrayFiles({
+      nodes: [vlessNode, trojanNode],
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'gg',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      inboundMode: 'hybrid',
+    });
+    assert.equal(hyb.ok, true);
+    assert.equal(hyb.inboundMode, 'hybrid');
+    const hybCfg = JSON.parse(hyb.byName['config.json']);
+    assert.deepEqual(hybCfg.inbounds.map((i) => i.tag), ['redirect', 'tproxy']);
+    assert.equal(hybCfg.inbounds[0].settings.allowedNetwork, 'tcp');
+    assert.equal(hybCfg.inbounds[1].settings.allowedNetwork, 'udp');
+    assert.equal(hybCfg.inbounds[1].streamSettings.sockopt.tproxy, 'tproxy');
+    assert.ok(hybCfg.observatory && hybCfg.observatory.subjectSelector.includes('proxy-'), 'Multi-key OpenWrt Xray must include observatory');
+    assert.equal(hybCfg.routing.balancers[0].tag, 'proxy-pool');
+    assert.equal(hybCfg.routing.balancers[0].strategy.type, 'leastPing');
+    assert.deepEqual(hybCfg.routing.rules.at(-1).inboundTag, ['redirect', 'tproxy']);
+    assert.equal(hybCfg.routing.rules.at(-1).balancerTag, 'proxy-pool');
+    assert.equal(hybCfg.outbounds.filter((o) => o.tag.startsWith('proxy-')).length, 2);
+
+    // 3. SOCKS5 + HTTP mode (0.0.0.0:10808 + 0.0.0.0:10809, no mark) + inlineData omits updater
+    const sk = cfg.buildOpenWrtXrayFiles({
+      nodes: [vlessNode],
+      lists: ['vk'],
+      act: 'block',
+      dom: true,
+      ip: false,
+      dns: 'off',
+      inboundMode: 'socks',
+      inlineData: { domains: ['domain:vk.com'], ips: [] },
+    });
+    assert.equal(sk.ok, true);
+    assert.deepEqual([...extractFileMap(sk).keys()], ['config.json'], 'inlineData must omit aegis-openwrt-update.sh');
+    const skCfg = JSON.parse(sk.byName['config.json']);
+    assert.equal(skCfg.dns, undefined, 'dns="off" must omit dns object');
+    assert.equal(skCfg.inbounds.length, 2);
+    assert.equal(skCfg.inbounds[0].protocol, 'socks');
+    assert.equal(skCfg.inbounds[0].listen, '0.0.0.0');
+    assert.equal(skCfg.inbounds[0].port, 10808);
+    assert.equal(skCfg.inbounds[1].protocol, 'http');
+    assert.equal(skCfg.inbounds[1].listen, '0.0.0.0');
+    assert.equal(skCfg.inbounds[1].port, 10809);
+    assert.equal(skCfg.outbounds[0].streamSettings.sockopt, undefined, 'socks mode must default to mark=0');
+    assert.equal(skCfg.routing.rules.at(-1).network, 'tcp,udp');
+
+    // 4. Incompatible keys (hy2:// and https:// sub) rejected with suggestCore: 'mihomo'
+    const badHy2 = cfg.buildOpenWrtXrayFiles({ nodes: [hy2Node], lists: ['yandex'] });
+    assert.equal(badHy2.ok, false);
+    assert.equal(badHy2.suggestCore, 'mihomo');
+    assert.equal(badHy2.files.length, 0);
+    assert.ok(badHy2.errors.length >= 1);
+
+    const badSub = cfg.buildOpenWrtXrayFiles({ nodes: [], subs: [SAMPLE_SUB_URL], lists: ['yandex'] });
+    assert.equal(badSub.ok, false);
+    assert.equal(badSub.suggestCore, 'mihomo');
+    assert.equal(badSub.files.length, 0);
+    assert.ok(badSub.errors.some((e) => /подписок/i.test(e)));
+  });
+
+  test('Wave-4: buildV2rayARules (ext & inline 16-item chunks, quoted IPv6 CIDRs, Yandex DNS, OpenWrt & Linux aegis-v2raya-update.sh)', () => {
+    const { cfg } = loadAegisCfg();
+
+    // 1. ext mode on OpenWrt (direct + dns=cf -> includes Yandex DNS 77.88.8.8/32)
+    const extOwrt = cfg.buildV2rayARules({
+      lists: ['yandex', 'ru-services', 'vk', 'whitelist'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      mode: 'ext',
+      platform: 'openwrt',
+      pubBase: RAW_PREFIX,
+    });
+    assert.equal(extOwrt.ok, true);
+    assert.equal(extOwrt.filename, 'aegis-routinga.txt');
+    assert.equal(extOwrt.mode, 'ext');
+    assert.equal(extOwrt.updaterFilename, 'aegis-v2raya-update.sh');
+    assert.equal(extOwrt.updaterPath, '/usr/bin/aegis-v2raya-update.sh');
+    assert.ok(extOwrt.content.includes('default: proxy'), 'RoutingA must include default: proxy');
+    assert.ok(extOwrt.content.includes('ip("fc00::/7", "fe80::/10", "::1/128") -> direct'), 'RoutingA must quote IPv6 LAN CIDRs');
+    assert.ok(extOwrt.content.includes('ip("77.88.8.8/32", "77.88.8.1/32") -> direct'), 'direct + dns!=off must include Yandex DNS');
+    assert.ok(
+      extOwrt.content.includes('domain(ext:"aegis-site.dat:yandex", ext:"aegis-site.dat:ru-services", ext:"aegis-site.dat:vk", ext:"aegis-site.dat:whitelist") -> direct'),
+      `ext domain rule mismatch: ${extOwrt.content}`,
+    );
+    assert.ok(
+      extOwrt.content.includes('ip(ext:"aegis-ip.dat:yandex", ext:"aegis-ip.dat:ru-services", ext:"aegis-ip.dat:vk", ext:"aegis-ip.dat:whitelist") -> direct'),
+      `ext ip rule mismatch: ${extOwrt.content}`,
+    );
+    assert.ok(extOwrt.updaterContent.startsWith('#!/bin/sh'));
+    assert.ok(extOwrt.updaterContent.includes('/etc/init.d/v2raya') && extOwrt.updaterContent.includes('uclient-fetch') && extOwrt.updaterContent.includes('.sha256'));
+
+    // 2. inline mode on Linux with 20 domains & 19 IPs (incl. IPv6 CIDRs & duplicates -> 16-item chunks, quoted IPv6, Linux updater)
+    const manyDomains = [];
+    for (let i = 1; i <= 20; i++) manyDomains.push(`+.site${i}.ru`);
+    manyDomains.push('+.site1.ru', 'full:exact.example.ru'); // 1 dup + 1 full: -> 21 unique domains (16 + 5)
+    const manyIps = [];
+    for (let i = 1; i <= 16; i++) manyIps.push(`77.88.${i}.0/24`);
+    manyIps.push('2a02:6b8::/32', '2a00:1fa0::/32', '77.88.55.242', '2a02:6b8::1'); // +4 -> 20 unique IPs (16 + 4)
+
+    const inlLinux = cfg.buildV2rayARules({
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      mode: 'inline',
+      platform: 'linux',
+      inlineData: { domains: manyDomains, ips: manyIps },
+    });
+    assert.equal(inlLinux.ok, true);
+    assert.equal(inlLinux.mode, 'inline');
+    assert.equal(inlLinux.updaterPath, '/usr/local/bin/aegis-v2raya-update.sh');
+    assert.ok(inlLinux.updaterContent.includes('/usr/local/share/xray') && inlLinux.updaterContent.includes('systemctl restart v2raya'));
+
+    const domLines = inlLinux.content.split('\n').filter((l) => l.startsWith('domain('));
+    assert.equal(domLines.length, 2, `21 unique domains must split into 2 chunks (16 + 5), got ${domLines.length}`);
+    assert.equal(domLines[0].split(',').length, 16, 'First domain chunk must contain exactly 16 items');
+    assert.equal(domLines[1].split(',').length, 5, 'Second domain chunk must contain 5 items');
+    assert.ok(domLines[1].includes('full: exact.example.ru'));
+    assert.ok(!inlLinux.content.includes('+.site1.ru'), 'Inline RoutingA must strip +. prefix');
+
+    const ipLines = inlLinux.content.split('\n').filter((l) => l.startsWith('ip('));
+    // 2 LAN lines + 1 Yandex DNS line + 2 inline IP chunks (16 + 4) = 5 ip(...) lines
+    assert.equal(ipLines.length, 5, `Expected 5 ip(...) lines (2 LAN + 1 DNS + 2 inline chunks), got ${ipLines.length}`);
+    assert.equal(ipLines[3].split(',').length, 16, 'First inline IP chunk must contain exactly 16 items');
+    assert.equal(ipLines[4].split(',').length, 4, 'Second inline IP chunk must contain 4 items');
+    assert.ok(ipLines[4].includes('"2a02:6b8::/32"') && ipLines[4].includes('"2a00:1fa0::/32"'), 'IPv6 CIDRs must be double-quoted');
+    assert.ok(ipLines[4].includes('"77.88.55.242/32"') && ipLines[4].includes('"2a02:6b8::1/128"'), 'Bare IPv4/IPv6 must be normalized to /32 and /128');
+
+    // 3. block / dns='off' omits Yandex DNS 77.88.8.8/32 direct line
+    const blk = cfg.buildV2rayARules({ lists: ['vk'], act: 'block', dns: 'cf', mode: 'ext' });
+    assert.ok(!blk.content.includes('77.88.8.8/32'), 'act="block" must NOT emit Yandex DNS direct rule');
+    assert.ok(blk.content.includes('domain(ext:"aegis-site.dat:vk") -> block'));
+    const noDns = cfg.buildV2rayARules({ lists: ['yandex'], act: 'direct', dns: 'off', mode: 'ext' });
+    assert.ok(!noDns.content.includes('77.88.8.8/32'), 'dns="off" must NOT emit Yandex DNS direct rule');
+  });
+
+  test('Wave-4: toSingBoxOutbound & buildSingBoxConfig (all 8 protocols, Vision UDP443, XHTTP/sub rejections, combined .srs, modern 1.14 DNS & actions)', () => {
+    const { cfg } = loadAegisCfg();
+
+    const SAMPLE_VLESS_UDP443 =
+      'vless://11111111-2222-3333-4444-555555555555@v443.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision-udp443&pbk=PublicKeyReality1234567890&sid=cafe&fp=chrome&sni=gateway.icloud.com#VisionUDP443';
+    const SAMPLE_VMESS =
+      'vmess://' + b64(JSON.stringify({ v: '2', ps: 'VMessWS', add: 'vmess.example.com', port: '443', id: '22222222-3333-4444-5555-666666666666', aid: '0', scy: 'auto', net: 'ws', path: '/vm', host: 'cdn.vm.example.com', tls: 'tls', sni: 'vmess.example.com' }));
+    const SAMPLE_SS =
+      'ss://' + b64('chacha20-ietf-poly1305:SsPass123') + '@ss.example.com:8388#SSNode';
+    const SAMPLE_HY2_PORTS =
+      'hy2://Hy2SecretPass99@hy2.example.com:8443?sni=hy2.example.com&mport=20000-20010,25000&obfs=salamander&obfs-password=ObfsSecret77#HY2Ports';
+    const SAMPLE_SOCKS5 = 'socks5://suser:spass@socks.example.com:1080#SocksNode';
+    const SAMPLE_HTTP = 'http://huser:hpass@http.example.com:8080#HttpNode';
+
+    // 1. All 8 protocols convert cleanly via toSingBoxOutbound
+    const vlessReality = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node, 'proxy');
+    assert.equal(vlessReality.ok, true);
+    assert.equal(vlessReality.outbound.type, 'vless');
+    assert.equal(vlessReality.outbound.flow, 'xtls-rprx-vision');
+    assert.equal(vlessReality.outbound.tls.reality.enabled, true);
+    assert.equal(vlessReality.outbound.tls.reality.public_key, 'PublicKeyReality1234567890');
+    assert.equal(vlessReality.outbound.tls.reality.short_id, 'a1b2c3d4');
+    assert.equal(vlessReality.outbound.tls.utls.fingerprint, 'chrome');
+
+    // Vision UDP443 normalizes to xtls-rprx-vision with warning
+    const vlessUdp443 = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_VLESS_UDP443).node, 'proxy');
+    assert.equal(vlessUdp443.ok, true);
+    assert.equal(vlessUdp443.outbound.flow, 'xtls-rprx-vision');
+    assert.ok(vlessUdp443.warnings.some((w) => /udp443/i.test(w)), 'xtls-rprx-vision-udp443 must emit normalization warning');
+
+    const vmessOb = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_VMESS).node, 'p-vmess');
+    assert.equal(vmessOb.ok, true);
+    assert.equal(vmessOb.outbound.type, 'vmess');
+    assert.equal(vmessOb.outbound.transport.type, 'ws');
+    assert.equal(vmessOb.outbound.transport.headers.Host, 'cdn.vm.example.com');
+
+    const trojanOb = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_TROJAN).node, 'p-trojan');
+    assert.equal(trojanOb.ok, true);
+    assert.equal(trojanOb.outbound.type, 'trojan');
+    assert.equal(trojanOb.outbound.password, 'SuperSecretTrojan99');
+    assert.equal(trojanOb.outbound.tls.enabled, true);
+
+    const ssOb = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_SS).node, 'p-ss');
+    assert.equal(ssOb.ok, true);
+    assert.equal(ssOb.outbound.type, 'shadowsocks');
+    assert.equal(ssOb.outbound.method, 'chacha20-ietf-poly1305');
+
+    const hy2Ob = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_HY2_PORTS).node, 'p-hy2');
+    assert.equal(hy2Ob.ok, true);
+    assert.equal(hy2Ob.outbound.type, 'hysteria2');
+    assert.deepEqual([...hy2Ob.outbound.server_ports], ['20000:20010', '25000:25000']);
+    assert.deepEqual(JSON.parse(JSON.stringify(hy2Ob.outbound.obfs)), { type: 'salamander', password: 'ObfsSecret77' });
+    assert.equal(hy2Ob.outbound.tls.enabled, true);
+
+    const tuicOb = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_TUIC).node, 'p-tuic');
+    assert.equal(tuicOb.ok, true);
+    assert.equal(tuicOb.outbound.type, 'tuic');
+    assert.equal(tuicOb.outbound.congestion_control, 'bbr');
+    assert.equal(tuicOb.outbound.udp_relay_mode, 'native');
+    assert.ok(tuicOb.outbound.tls.alpn.includes('h3'));
+
+    const socksOb = cfg.toSingBoxOutbound(cfg.parseProxyUri(SAMPLE_SOCKS5).node, 'p-socks');
+    assert.equal(socksOb.ok, true);
+    assert.equal(socksOb.outbound.type, 'socks');
+    assert.equal(socksOb.outbound.version, '5');
+    assert.equal(socksOb.outbound.username, 'suser');
+
+    const parsedHttp = cfg.parseProxyUri(SAMPLE_HTTP);
+    assert.equal(parsedHttp.ok, true);
+    const httpOb = cfg.toSingBoxOutbound(parsedHttp.node, 'p-http');
+    assert.equal(httpOb.ok, true);
+    assert.equal(httpOb.outbound.type, 'http');
+    assert.equal(httpOb.outbound.server_port, 8080);
+    assert.equal(httpOb.outbound.username, 'huser');
+    assert.equal(httpOb.outbound.password, 'hpass');
+    const httpTlsOb = cfg.toSingBoxOutbound(Object.assign({}, parsedHttp.node, { security: 'tls', sni: 'http.example.com' }), 'p-https');
+    assert.equal(httpTlsOb.ok, true);
+    assert.equal(httpTlsOb.outbound.tls.enabled, true);
+
+    // 2. XHTTP -> suggestCore: 'xray'; https:// sub -> suggestCore: 'mihomo'
+    const badXhttp = cfg.buildSingBoxConfig({
+      nodes: [cfg.parseProxyUri(SAMPLE_VLESS_XHTTP).node],
+      lists: ['yandex'],
+    });
+    assert.equal(badXhttp.ok, false);
+    assert.equal(badXhttp.suggestCore, 'xray');
+    assert.ok(badXhttp.errors.some((e) => /Xray/i.test(e)));
+
+    const badSub = cfg.buildSingBoxConfig({
+      nodes: [],
+      subs: [SAMPLE_SUB_URL],
+      lists: ['yandex'],
+    });
+    assert.equal(badSub.ok, false);
+    assert.equal(badSub.suggestCore, 'mihomo');
+    assert.ok(badSub.errors.some((e) => /mihomo/i.test(e)));
+
+    // 3. Combined runet (4 lists) -> 2 binary .srs URLs + modern sing-box 1.14 typed DNS, default_domain_resolver, actions, zero legacy block/dns outbounds
+    const runetSb = cfg.buildSingBoxConfig({
+      flavor: 'openwrt',
+      openwrtTun: true,
+      nodes: [cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node, cfg.parseProxyUri(SAMPLE_HY2_PORTS).node],
+      lists: ['yandex', 'ru-services', 'vk', 'whitelist'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      pubBase: RAW_PREFIX,
+    });
+    assert.equal(runetSb.ok, true);
+    assert.equal(runetSb.filename, 'aegis-singbox.json');
+    assert.equal(runetSb.path, '/etc/sing-box/config.json');
+    assert.equal(runetSb.inboundMode, 'tun');
+    const c = JSON.parse(runetSb.content);
+    assert.equal(c.inbounds[0].type, 'tun');
+    assert.equal(c.route.auto_detect_interface, true);
+    assert.equal(c.route.default_domain_resolver, 'dns-direct');
+    // Typed 1.14 DNS servers (no legacy address field)
+    assert.equal(c.dns.servers.length, 2);
+    assert.deepEqual(c.dns.servers[0], {
+      tag: 'dns-remote',
+      type: 'https',
+      server: '1.1.1.1',
+      server_port: 443,
+      path: '/dns-query',
+      detour: 'proxy',
+    });
+    assert.deepEqual(c.dns.servers[1], {
+      tag: 'dns-direct',
+      type: 'udp',
+      server: '77.88.8.8',
+      server_port: 53,
+    });
+    for (const s of c.dns.servers) {
+      assert.equal(s.address, undefined, 'sing-box 1.14 dns.servers must NOT use legacy "address" field');
+    }
+    // Combined runet .srs (2 URLs)
+    assert.equal(c.route.rule_set.length, 2, '4-list runet must use 2 combined .srs rule_sets');
+    assert.deepEqual(
+      c.route.rule_set.map((rs) => rs.url),
+      [RAW_PREFIX + 'sing-box/geosite-aegis-runet.srs', RAW_PREFIX + 'sing-box/geoip-aegis-runet.srs'],
+    );
+    assert.ok(c.route.rule_set.every((rs) => rs.type === 'remote' && rs.format === 'binary' && rs.update_interval === '24h'));
+    // Modern actions & ZERO legacy block/dns outbounds
+    assert.ok(c.route.rules.some((r) => r.action === 'sniff'), 'sing-box 1.14 must include { action: "sniff" }');
+    assert.ok(c.route.rules.some((r) => r.protocol === 'dns' && r.action === 'hijack-dns'), 'sing-box 1.14 must include { protocol: "dns", action: "hijack-dns" }');
+    assert.ok(!c.outbounds.some((o) => o.type === 'block' || o.type === 'dns'), 'sing-box 1.14 must NOT emit legacy block/dns outbounds');
+    assert.ok(c.outbounds.some((o) => o.type === 'selector' && o.tag === 'proxy'));
+    assert.ok(c.outbounds.some((o) => o.type === 'urltest' && o.tag === 'auto'));
+
+    // 4. Combined ru-core (3 lists) -> 2 binary .srs URLs (geosite/geoip-aegis-ru-core.srs) & tproxy openwrt mode
+    const ruCoreSb = cfg.buildSingBoxConfig({
+      flavor: 'openwrt',
+      openwrtTun: false,
+      nodes: [cfg.parseProxyUri(SAMPLE_TUIC).node],
+      lists: ['yandex', 'ru-services', 'vk'],
+      act: 'direct',
+      dns: 'gg',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      pubBase: RAW_PREFIX,
+    });
+    assert.equal(ruCoreSb.ok, true);
+    assert.equal(ruCoreSb.inboundMode, 'tproxy');
+    const ruCoreCfg = JSON.parse(ruCoreSb.content);
+    assert.equal(ruCoreCfg.inbounds[0].type, 'tproxy');
+    assert.equal(ruCoreCfg.inbounds[0].listen_port, 1181);
+    assert.deepEqual(
+      ruCoreCfg.route.rule_set.map((rs) => rs.url),
+      [RAW_PREFIX + 'sing-box/geosite-aegis-ru-core.srs', RAW_PREFIX + 'sing-box/geoip-aegis-ru-core.srs'],
+    );
+    assert.equal(ruCoreCfg.dns.servers[0].server, '8.8.8.8');
+
+    // 5. Per-list subset + act='block' -> action: 'reject' (no legacy block outbound) + client mixed :7890
+    const subsetBlock = cfg.buildSingBoxConfig({
+      flavor: 'client',
+      nodes: [cfg.parseProxyUri(SAMPLE_SS).node],
+      lists: ['yandex', 'whitelist'],
+      act: 'block',
+      dns: 'cf',
+      dnsProviders: TEST_DNS_PROVIDERS,
+      pubBase: RAW_PREFIX,
+    });
+    assert.equal(subsetBlock.ok, true);
+    const subCfg = JSON.parse(subsetBlock.content);
+    assert.equal(subCfg.inbounds[0].type, 'mixed');
+    assert.equal(subCfg.inbounds[0].listen, '127.0.0.1');
+    assert.equal(subCfg.inbounds[0].listen_port, 7890);
+    assert.equal(subCfg.route.rule_set.length, 4);
+    assert.deepEqual(
+      subCfg.route.rule_set.map((rs) => rs.url),
+      [
+        RAW_PREFIX + 'sing-box/geosite-aegis-yandex.srs',
+        RAW_PREFIX + 'sing-box/geoip-aegis-yandex.srs',
+        RAW_PREFIX + 'sing-box/geosite-aegis-whitelist.srs',
+        RAW_PREFIX + 'sing-box/geoip-aegis-whitelist.srs',
+      ],
+    );
+    assert.ok(subCfg.route.rules.some((r) => Array.isArray(r.rule_set) && r.action === 'reject'));
+    assert.ok(subCfg.dns.rules.some((r) => Array.isArray(r.rule_set) && r.action === 'reject'));
+    assert.ok(!subCfg.outbounds.some((o) => o.type === 'block' || o.type === 'dns'));
+
+    // 6. dns='off' omits dns, hijack-dns, and default_domain_resolver
+    const noDnsSb = cfg.buildSingBoxConfig({
+      flavor: 'openwrt',
+      nodes: [cfg.parseProxyUri(SAMPLE_SS).node],
+      lists: ['vk'],
+      act: 'block',
+      dns: 'off',
+    });
+    assert.equal(noDnsSb.ok, true);
+    assert.equal(noDnsSb.config.dns, undefined);
+    assert.equal(noDnsSb.config.route.default_domain_resolver, undefined);
+    assert.ok(!noDnsSb.config.route.rules.some((r) => r.action === 'hijack-dns'));
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -3592,7 +4202,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('4. Behavioral DOM & Logic Suite', () => {
-  test('Boot & All Combinations: 4 lists x 14 apps x actions x dom/ip x xray/xkeen x wg x dns, QR SVGs, 3X-UI & v2rayNG copies, dl() byte sizes', async () => {
+  test('Boot & All Combinations: 4 lists x 17 apps x actions x dom/ip x xray/xkeen(3 inbounds)/openwrt-xray/v2raya x wg x dns, QR SVGs, 3X-UI & v2rayNG copies, dl() byte sizes', async () => {
     const env = createSandbox();
     try {
       await flush();
@@ -3618,9 +4228,13 @@ describe('4. Behavioral DOM & Logic Suite', () => {
 
       const ALL_APPS = [
         'xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', 'shadowrocket',
-        'amnezia', 'wg', 'xkeen', 'xkeen-mihomo', '3xui', 'xray-s', 'goinst',
+        'amnezia', 'wg', 'xkeen', 'xkeen-mihomo', 'openwrt-xray', 'v2raya', 'podkop',
+        '3xui', 'xray-s', 'goinst',
       ];
-      const DOMIP_APPS = new Set(['xray', 'mihomo', 'xkeen', 'xkeen-mihomo', '3xui', 'xray-s']);
+      const DOMIP_APPS = new Set([
+        'xray', 'mihomo', 'xkeen', 'xkeen-mihomo', 'openwrt-xray', 'v2raya', 'podkop', '3xui', 'xray-s',
+      ]);
+      const XRAY_MODE_APPS = new Set(['xray', 'xkeen', 'openwrt-xray', 'v2raya']);
       const DNS_MODES = ['cf', 'gg', 'off'];
       const LIST_SAMPLES = [[], ['yandex'], ['ru-services'], ['vk'], ['whitelist'], ALL_LIST_KEYS];
 
@@ -3655,11 +4269,27 @@ describe('4. Behavioral DOM & Logic Suite', () => {
             setDomIp(env, true, true);
           }
 
-          if ((appKey === 'xray' || appKey === 'xkeen') && lists.length) {
+          if (XRAY_MODE_APPS.has(appKey) && lists.length) {
             for (const mode of ['inline', 'ext']) {
               selectXrayMode(env, mode);
               await flush();
               assert.ok(env.$('out').childNodes.length > 0, `#out empty for ${appKey} mode=${mode}`);
+            }
+          }
+
+          if (appKey === 'xkeen' && lists.length) {
+            for (const inb of ['tproxy', 'redirect', 'hybrid']) {
+              selectXkeenInbound(env, inb);
+              await flush();
+              assert.ok(env.$('out').childNodes.length > 0, `#out empty for xkeen inbound=${inb}`);
+            }
+          }
+
+          if (appKey === 'v2raya' && lists.length) {
+            for (const plat of ['linux', 'router']) {
+              selectApp(env, 'v2raya', { plat });
+              await flush();
+              assert.ok(env.$('out').childNodes.length > 0, `#out empty for v2raya plat=${plat}`);
             }
           }
 
@@ -3700,13 +4330,19 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.ok(env.$('out').querySelector('svg'), 'INCY must render an <svg> QR code');
       assert.ok(env.$('out').querySelector('a[href^="incy://autorouting/onadd/"]'), 'INCY must render incy:// link');
 
-      // 3X-UI Step 2 has 3 .gx-kv__copy buttons that copy the row values.
+      // 3X-UI Step 2 (rules ol.ae-steps) has 3 .gx-kv__copy buttons AND .ae-perm has permanent URL copy buttons.
       selectApp(env, '3xui');
       setDomIp(env, true, true);
       selectDns(env, 'cf');
       await flush();
-      const xuiCopies = env.$('out').querySelectorAll('.gx-kv__copy');
-      assert.equal(xuiCopies.length, 3, '3X-UI Step 2 must have 3 .gx-kv__copy buttons (Домены, IP, Outbound Tag)');
+      const xuiSteps = env.$('out').querySelector('ol.ae-steps');
+      assert.ok(xuiSteps, '3X-UI must render rules ol.ae-steps');
+      const xuiCopies = xuiSteps.querySelectorAll('.gx-kv__copy');
+      assert.equal(xuiCopies.length, 3, '3X-UI rules ol.ae-steps must have 3 .gx-kv__copy buttons (Домены, IP, Outbound Tag)');
+      const xuiPerm = env.$('out').querySelector('details.ae-perm');
+      assert.ok(xuiPerm, '3X-UI must render .ae-perm permanent URLs details block');
+      const xuiPermCopies = xuiPerm.querySelectorAll('.gx-kv__copy');
+      assert.equal(xuiPermCopies.length, 3, '3X-UI .ae-perm must have 3 .gx-kv__copy buttons (aegis-site.dat, aegis-ip.dat, aegis-update.sh)');
       const prevClips = env.clipboardWriteTextCalls.length;
       xuiCopies[0].click();
       await flush();
@@ -3790,12 +4426,14 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.ok(findAppRow(env, 'xray').textContent.includes('Xray-core / V2RayU'), 'macOS xray row must display "Xray-core / V2RayU"');
       assert.ok(findAppRow(env, 'shadowrocket'), 'macOS catalog must include shadowrocket');
 
-      // Switch macos (happ) -> linux: happ NOT on linux -> falls back to linux rec app (mihomo).
+      // Switch macos (happ) -> linux: happ NOT on linux -> falls back to linux rec app (mihomo); v2raya present on linux.
       selectPlat(env, 'linux');
       await flush();
       assertSelectedPlat(env, 'linux');
       assertSelectedApp(env, 'mihomo', null, 'Switching to linux when happ is unavailable must fall back to rec app (mihomo)');
+      assert.equal(getVisibleAppRows(env).length, 6, 'Linux catalog must have 6 apps (incl. v2raya)');
       assert.ok(findAppRow(env, 'xray').textContent.includes('Xray-core / v2rayN'), 'Linux xray row must display "Xray-core / v2rayN"');
+      assert.ok(findAppRow(env, 'v2raya'), 'Linux catalog must include v2raya');
       assert.equal(findAppRow(env, 'happ'), null, 'Linux catalog must not include happ');
 
       // Switch to server: 3xui (rec), xray-s, goinst; #flow shows ФИЛЬТР НА VPN-СЕРВЕРЕ.
@@ -3822,7 +4460,17 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         ROUTER_BRAND_KEYS.map((k) => ROUTER_BRAND_LABELS[k]),
         '#router-bar must render all 4 router brand chips',
       );
-      assert.equal(getVisibleAppRows(env).length, 4, 'Router "all" filter must show all 4 rows');
+      assert.equal(getVisibleAppRows(env).length, 7, 'Router "all" filter must show all 7 rows');
+      assert.ok(
+        findAppRow(env, 'xkeen')
+          && findAppRow(env, 'xkeen-mihomo', 'xkeen')
+          && findAppRow(env, 'xkeen-mihomo', 'openwrt')
+          && findAppRow(env, 'openwrt-xray')
+          && findAppRow(env, 'v2raya')
+          && findAppRow(env, 'podkop')
+          && findAppRow(env, 'wg'),
+        'Router "all" filter must list xkeen, xkeen-mihomo (xkeen & openwrt), openwrt-xray, v2raya, podkop, and wg',
+      );
 
       // Filter by keenetic: only Keenetic XKeen (Xray + mihomo) rows visible.
       selectRouterBrand(env, 'keenetic');
@@ -3830,11 +4478,19 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(getVisibleAppRows(env).length, 2, 'Keenetic brand filter must show 2 Keenetic rows');
       assert.ok(findAppRow(env, 'xkeen') && findAppRow(env, 'xkeen-mihomo', 'xkeen'));
       assert.equal(findAppRow(env, 'xkeen-mihomo', 'openwrt'), null);
+      assert.equal(findAppRow(env, 'openwrt-xray'), null);
 
-      // Filter by openwrt: sets OpenWrt mihomo row active.
+      // Filter by openwrt: shows all 4 OpenWrt rows and sets OpenWrt mihomo active.
       selectRouterBrand(env, 'openwrt');
       await flush();
-      assert.equal(getVisibleAppRows(env).length, 1, 'OpenWrt brand filter must show 1 OpenWrt row');
+      assert.equal(getVisibleAppRows(env).length, 4, 'OpenWrt brand filter must show 4 OpenWrt rows');
+      assert.ok(
+        findAppRow(env, 'xkeen-mihomo', 'openwrt')
+          && findAppRow(env, 'openwrt-xray')
+          && findAppRow(env, 'v2raya')
+          && findAppRow(env, 'podkop'),
+        'OpenWrt brand filter must show xkeen-mihomo:openwrt, openwrt-xray, v2raya, and podkop',
+      );
       assertSelectedApp(env, 'xkeen-mihomo', 'openwrt');
 
       // Filter by other: sets router WireGuard row active.
@@ -3843,10 +4499,10 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(getVisibleAppRows(env).length, 1, 'Other brand filter must show 1 WireGuard row');
       assertSelectedApp(env, 'wg');
 
-      // Filter back to all: all 4 rows restored.
+      // Filter back to all: all 7 rows restored.
       selectRouterBrand(env, 'all');
       await flush();
-      assert.equal(getVisibleAppRows(env).length, 4, 'Router "all" filter must restore all 4 rows');
+      assert.equal(getVisibleAppRows(env).length, 7, 'Router "all" filter must restore all 7 rows');
 
       // 4. Arrow-key navigation on #plat-bar, #router-bar, and #app-list.
       // #router-bar ArrowRight -> keenetic, End -> other, Home -> all
@@ -4654,23 +5310,27 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Ultra-Short Preset Keys: Exhaustive 9,088-State Bijection, hashchange Round-Trip & Backward Compatibility', async () => {
+  test('Ultra-Short Preset Keys: Exhaustive 13,312-State Bijection, hashchange Round-Trip, Backward Compatibility & 18 Friendly Aliases', async () => {
     const APP_SPECS = [
-      { app: 'xray',         short: 'x', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['android', 'windows', 'macos', 'linux'] },
-      { app: 'mihomo',       short: 'm', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['android', 'windows', 'macos', 'linux'] },
-      { app: 'happ',         short: 'h', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos'] },
-      { app: 'incy',         short: 'i', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows'] },
-      { app: 'hiddify',      short: 'd', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux'] },
-      { app: 'karing',       short: 'k', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos'] },
-      { app: 'shadowrocket', short: 'r', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'macos'] },
-      { app: 'amnezia',      short: 'a', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux'] },
-      { app: 'wg',           short: 'w', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: ['compact', 'full'], flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux', 'router'] },
-      { app: 'xkeen',        short: 'e', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
-      { app: 'xkeen-mihomo', short: 'c', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              flavors: ['xkeen', 'openwrt'], dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
-      { app: '3xui',         short: '3', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['server'] },
-      { app: 'xray-s',       short: 's', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf', 'gg', 'off'], plats: ['server'] },
-      { app: 'goinst',       short: 'g', acts: ['block'],           domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               dnsModes: ['cf'],              plats: ['server'] },
+      { app: 'xray',         short: 'x', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['android', 'windows', 'macos', 'linux'] },
+      { app: 'mihomo',       short: 'm', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['android', 'windows', 'macos', 'linux'] },
+      { app: 'happ',         short: 'h', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos'] },
+      { app: 'incy',         short: 'i', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows'] },
+      { app: 'hiddify',      short: 'd', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux'] },
+      { app: 'karing',       short: 'k', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos'] },
+      { app: 'shadowrocket', short: 'r', acts: ['direct', 'block'], domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'macos'] },
+      { app: 'amnezia',      short: 'a', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux'] },
+      { app: 'wg',           short: 'w', acts: ['direct'],          domip: false, xrayModes: [null],            wgModes: ['compact', 'full'], flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['ios', 'android', 'windows', 'macos', 'linux', 'router'] },
+      { app: 'xkeen',        short: 'e', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               inbounds: ['hybrid', 'tproxy', 'redirect'], dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
+      { app: 'xkeen-mihomo', short: 'c', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              flavors: ['xkeen', 'openwrt'], inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
+      { app: 'openwrt-xray', short: 'u', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
+      { app: 'v2raya',       short: 'v', acts: ['direct', 'block'], domip: true,  xrayModes: ['ext', 'inline'], wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['router', 'linux'] },
+      { app: 'podkop',       short: 'p', acts: ['direct', 'block'], domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['router'] },
+      { app: '3xui',         short: '3', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['server'] },
+      { app: 'xray-s',       short: 's', acts: ['block'],           domip: true,  xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf', 'gg', 'off'], plats: ['server'] },
+      { app: 'goinst',       short: 'g', acts: ['block'],           domip: false, xrayModes: [null],            wgModes: [null],              flavors: [null],               inbounds: [null],                         dnsModes: ['cf'],              plats: ['server'] },
     ];
+    const XRAY_MODE_APPS = new Set(['xray', 'xkeen', 'openwrt-xray', 'v2raya']);
 
     const states = [];
     for (const spec of APP_SPECS) {
@@ -4679,29 +5339,32 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         : [[true, true]];
       for (const plat of spec.plats) {
         for (const flavor of spec.flavors) {
-          for (const act of spec.acts) {
-            for (const [dom, ip] of domipCombos) {
-              for (const xray of spec.xrayModes) {
-                for (const wg of spec.wgModes) {
-                  for (const dns of spec.dnsModes) {
-                    for (let mask = 0; mask < 16; mask++) {
-                      const lists = ALL_LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
-                      states.push({
-                        mask,
-                        lists,
-                        plat,
-                        app: spec.app,
-                        short: spec.short,
-                        flavor,
-                        act,
-                        domip: spec.domip,
-                        dom,
-                        ip,
-                        xray: xray || 'ext',
-                        wg: wg || 'compact',
-                        xkeenMihomo: flavor || 'xkeen',
-                        dns,
-                      });
+          for (const xkeenInbound of spec.inbounds) {
+            for (const act of spec.acts) {
+              for (const [dom, ip] of domipCombos) {
+                for (const xray of spec.xrayModes) {
+                  for (const wg of spec.wgModes) {
+                    for (const dns of spec.dnsModes) {
+                      for (let mask = 0; mask < 16; mask++) {
+                        const lists = ALL_LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
+                        states.push({
+                          mask,
+                          lists,
+                          plat,
+                          app: spec.app,
+                          short: spec.short,
+                          flavor,
+                          xkeenInbound: xkeenInbound || 'hybrid',
+                          act,
+                          domip: spec.domip,
+                          dom,
+                          ip,
+                          xray: xray || 'ext',
+                          wg: wg || 'compact',
+                          xkeenMihomo: flavor || 'xkeen',
+                          dns,
+                        });
+                      }
                     }
                   }
                 }
@@ -4712,9 +5375,9 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    assert.equal(states.length, 9088, `Expected 9,088 distinct Wave-1 UI states across 16 masks x valid plat/app/modifiers, got ${states.length}`);
+    assert.equal(states.length, 13312, `Expected 13,312 distinct UI states across 16 masks x valid plat/app/modifiers, got ${states.length}`);
 
-    const CODE_RE = /^[0-9a-f][xmhidkrawec3sg][bdn0ifgopawmlt]{0,5}$/;
+    const CODE_RE = /^[0-9a-f][xmhidkrawec3sguvp][bdn0ifgoyrpawmlt]{0,6}$/;
     const seenCodes = new Map();
 
     const env = createSandbox();
@@ -4723,10 +5386,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       const shareBtn = env.$('share-btn');
       assert.ok(shareBtn, '#share-btn must exist in #res-acts');
 
-      // 1. Drive UI through all 9,088 states (ordered to minimize redundant DOM rebuilds) & collect canonical codes.
+      // 1. Drive UI through all 13,312 states (ordered to minimize redundant DOM rebuilds) & collect canonical codes.
       let lastPlat = null;
       let lastAppKey = null;
       let lastFlavor = null;
+      let lastXkeenInb = null;
       let lastAct = null;
       let lastDom = null;
       let lastIp = null;
@@ -4740,12 +5404,24 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           lastPlat = s.plat;
           lastAppKey = s.app;
           lastFlavor = s.flavor;
+          lastXkeenInb = null;
           lastAct = null;
           lastDom = null;
           lastIp = null;
           lastXray = null;
           lastWg = null;
           lastDns = null;
+        }
+        if (s.app === 'xkeen' && s.xkeenInbound !== lastXkeenInb) {
+          // Ensure configurator panel with [data-inb] is mounted before switching XKeen inbound mode.
+          if (!env.$('out').querySelector(`[data-inb="${s.xkeenInbound}"]`)) {
+            setDomIp(env, true, true);
+            lastDom = true;
+            lastIp = true;
+            setLists(env, ['yandex']);
+          }
+          selectXkeenInbound(env, s.xkeenInbound);
+          lastXkeenInb = s.xkeenInbound;
         }
         if (s.act !== lastAct) {
           selectAction(env, s.act);
@@ -4756,7 +5432,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           lastDom = s.dom;
           lastIp = s.ip;
         }
-        if ((s.app === 'xray' || s.app === 'xkeen') && s.xray !== lastXray) {
+        if (XRAY_MODE_APPS.has(s.app) && s.xray !== lastXray) {
           selectXrayMode(env, s.xray);
           lastXray = s.xray;
         }
@@ -4788,24 +5464,27 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           code = env.window.location.hash.slice(1);
         }
 
-        assert.ok(code.length >= 2 && code.length <= 7, `Short code length must be 2..7, got "${code}"`);
+        assert.ok(code.length >= 2 && code.length <= 8, `Short code length must be 2..8, got "${code}"`);
         assert.match(code, CODE_RE, `Short code "${code}" does not match ${CODE_RE}`);
         assert.ok(!seenCodes.has(code), `Collision on short code "${code}"`);
         seenCodes.set(code, s);
       }
 
-      assert.equal(seenCodes.size, 9088, 'All 9,088 UI states must map to 9,088 strictly unique short codes');
+      assert.equal(seenCodes.size, 13312, 'All 13,312 UI states must map to 13,312 strictly unique short codes');
       for (const expectedCode of [
         '1x', '7h', '43', '7wf', '3h', 'fh', 'fhg', 'fho', 'bh', 'f3g', 'fxbig', 'fxbdig', 'fg',
-        'fe', 'fc', 'fcf', 'fwt', 'fwft', 'fha', 'fxm', 'fml', 'fwp', 'fxbdigm',
+        'fe', 'fey', 'fer', 'fc', 'fcf', 'fu', 'fui', 'fv', 'fvi', 'fvl', 'fvil', 'fp',
+        'fi', 'fx', 'fm', 'fw', 'fwt', 'fwft', 'fha', 'fxm', 'fml', 'fwp', 'fxbdigm',
       ]) {
         assert.ok(seenCodes.has(expectedCode), `Expected canonical short code #${expectedCode} in bijection set`);
       }
 
-      // 2. Round-trip every single one of the 9,088 short codes via hashchange from a distinct sentinel state.
+      // 2. Round-trip every single one of the 13,312 short codes via hashchange from a distinct sentinel state.
       for (const [code, s] of seenCodes.entries()) {
         let sentinel;
-        if (s.mask === 0) {
+        if (s.app === 'xkeen' && s.xkeenInbound === 'hybrid') {
+          sentinel = s.mask === 0 ? '#feyg' : '#0eyo';
+        } else if (s.mask === 0) {
           sentinel = s.plat === 'server'
             ? (s.dns === 'off' ? '#fe0ig' : '#fe0io')
             : (s.dns === 'off' ? '#f30g' : '#f30o');
@@ -4839,7 +5518,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           assert.equal(boxes[0].checked, s.dom, `Round-trip #${code}: dom mismatch`);
           assert.equal(boxes[1].checked, s.ip, `Round-trip #${code}: ip mismatch`);
         }
-        if (s.app === 'xray' || s.app === 'xkeen') {
+        if (XRAY_MODE_APPS.has(s.app)) {
           assert.equal(
             env.$('extra').querySelector(`[aria-labelledby="seg-xray"] [data-v="${s.xray}"]`).getAttribute('aria-pressed'),
             'true',
@@ -4862,28 +5541,47 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         } else {
           assert.equal(env.$('extra').hidden, true, `Round-trip #${code}: #extra must be hidden on goinst`);
         }
+        if (s.app === 'xkeen') {
+          if (s.lists.length === 0) env.$('lists').querySelector('[data-k="yandex"]').click();
+          if (!s.dom && !s.ip) setDomIp(env, true, false);
+          const inbBtn = env.$('out').querySelector(`[data-inb="${s.xkeenInbound}"]`);
+          assert.ok(inbBtn, `Round-trip #${code}: missing [data-inb="${s.xkeenInbound}"]`);
+          assert.equal(inbBtn.getAttribute('aria-pressed'), 'true', `Round-trip #${code}: xkeenInbound=${s.xkeenInbound} mismatch`);
+        }
       }
       await flush();
     } finally {
       env.cleanup();
     }
 
-    // 3. Round-2/Round-3 backward compatibility & Wave-1 router/platform codes.
+    // 3. Backward compatibility & Wave-1/Wave-2 named short codes.
     const namedCodes = [
+      { hash: '#1x',   canonical: '1x',   lists: ['yandex'],                             plat: 'windows', app: 'xray',         act: 'direct', dns: 'cf', xray: 'ext' },
       { hash: '#7h',   canonical: '7h',   lists: ['yandex', 'ru-services', 'vk'],        plat: 'ios',     app: 'happ',         act: 'direct', dns: 'cf' },
       { hash: '#7H',   canonical: '7h',   lists: ['yandex', 'ru-services', 'vk'],        plat: 'ios',     app: 'happ',         act: 'direct', dns: 'cf' },
       { hash: '#43',   canonical: '43',   lists: ['vk'],                                 plat: 'server',  app: '3xui',         act: 'block',  dns: 'cf' },
       { hash: '#7wf',  canonical: '7wf',  lists: ['yandex', 'ru-services', 'vk'],        plat: 'windows', app: 'wg',           act: 'direct', dns: 'cf', wg: 'full' },
       { hash: '#3h',   canonical: '3h',   lists: ['yandex', 'ru-services'],              plat: 'ios',     app: 'happ',         act: 'direct', dns: 'cf' },
       { hash: '#fh',   canonical: 'fh',   lists: ALL_LIST_KEYS,                          plat: 'ios',     app: 'happ',         act: 'direct', dns: 'cf' },
+      { hash: '#fi',   canonical: 'fi',   lists: ALL_LIST_KEYS,                          plat: 'ios',     app: 'incy',         act: 'direct', dns: 'cf' },
+      { hash: '#fx',   canonical: 'fx',   lists: ALL_LIST_KEYS,                          plat: 'windows', app: 'xray',         act: 'direct', dns: 'cf', xray: 'ext' },
+      { hash: '#fm',   canonical: 'fm',   lists: ALL_LIST_KEYS,                          plat: 'windows', app: 'mihomo',       act: 'direct', dns: 'cf' },
+      { hash: '#fw',   canonical: 'fw',   lists: ALL_LIST_KEYS,                          plat: 'windows', app: 'wg',           act: 'direct', dns: 'cf', wg: 'compact' },
       { hash: '#fhg',  canonical: 'fhg',  lists: ALL_LIST_KEYS,                          plat: 'ios',     app: 'happ',         act: 'direct', dns: 'gg' },
       { hash: '#fho',  canonical: 'fho',  lists: ALL_LIST_KEYS,                          plat: 'ios',     app: 'happ',         act: 'direct', dns: 'off' },
       { hash: '#bh',   canonical: 'bh',   lists: ['yandex', 'ru-services', 'whitelist'], plat: 'ios',     app: 'happ',         act: 'direct', dns: 'cf' },
       { hash: '#f3g',  canonical: 'f3g',  lists: ALL_LIST_KEYS,                          plat: 'server',  app: '3xui',         act: 'block',  dns: 'gg' },
       { hash: '#fxbig',canonical: 'fxbig',lists: ALL_LIST_KEYS,                          plat: 'windows', app: 'xray',         act: 'block',  dns: 'gg', xray: 'inline' },
-      { hash: '#fe',   canonical: 'fe',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen',        act: 'direct', dns: 'cf', xray: 'ext' },
+      { hash: '#fe',   canonical: 'fe',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen',        act: 'direct', dns: 'cf', xray: 'ext', xkeenInbound: 'hybrid' },
+      { hash: '#fey',  canonical: 'fey',  lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen',        act: 'direct', dns: 'cf', xray: 'ext', xkeenInbound: 'tproxy' },
+      { hash: '#fer',  canonical: 'fer',  lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen',        act: 'direct', dns: 'cf', xray: 'ext', xkeenInbound: 'redirect' },
       { hash: '#fc',   canonical: 'fc',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen-mihomo', flavor: 'xkeen',   act: 'direct', dns: 'cf' },
       { hash: '#fcf',  canonical: 'fcf',  lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'xkeen-mihomo', flavor: 'openwrt', act: 'direct', dns: 'cf' },
+      { hash: '#fu',   canonical: 'fu',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'openwrt-xray', act: 'direct', dns: 'cf', xray: 'ext' },
+      { hash: '#fv',   canonical: 'fv',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'v2raya',       act: 'direct', dns: 'cf', xray: 'ext' },
+      { hash: '#fvi',  canonical: 'fvi',  lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'v2raya',       act: 'direct', dns: 'cf', xray: 'inline' },
+      { hash: '#fvl',  canonical: 'fvl',  lists: ALL_LIST_KEYS,                          plat: 'linux',   app: 'v2raya',       act: 'direct', dns: 'cf', xray: 'ext' },
+      { hash: '#fp',   canonical: 'fp',   lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'podkop',       act: 'direct', dns: 'cf' },
       { hash: '#fwt',  canonical: 'fwt',  lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'wg',           act: 'direct', dns: 'cf', wg: 'compact' },
       { hash: '#fwft', canonical: 'fwft', lists: ALL_LIST_KEYS,                          plat: 'router',  app: 'wg',           act: 'direct', dns: 'cf', wg: 'full' },
       { hash: '#fha',  canonical: 'fha',  lists: ALL_LIST_KEYS,                          plat: 'android', app: 'happ',         act: 'direct', dns: 'cf' },
@@ -4910,6 +5608,9 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         if (tc.xray) {
           assert.equal(env.$('extra').querySelector(`[aria-labelledby="seg-xray"] [data-v="${tc.xray}"]`).getAttribute('aria-pressed'), 'true', `${tc.hash}: xray mismatch`);
         }
+        if (tc.xkeenInbound) {
+          assert.equal(env.$('out').querySelector(`[data-inb="${tc.xkeenInbound}"]`).getAttribute('aria-pressed'), 'true', `${tc.hash}: xkeenInbound mismatch`);
+        }
         env.$('share-btn').click();
         await flush();
         assert.equal(env.clipboardWriteTextCalls.at(-1), `https://aegis-routing.github.io/#${tc.canonical}`, `${tc.hash} canonical share URL mismatch`);
@@ -4918,8 +5619,93 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 4. Edge case: reordered modifiers normalize to canonical order [b][d|n|0][i|f][g|o][p|a|w|m|l|t].
-    for (const [reordered, canonical] of [['#fxigb', 'fxbig'], ['#7xib', '7xbi'], ['#fxmgib', 'fxbigm']]) {
+    // 4. All 18 one-way friendly hash aliases (plus uppercase & ?p= query fallback).
+    const FRIENDLY_ALIAS_CASES = [
+      { alias: 'xkeen',          canonical: 'fe',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'xkeen',        act: 'direct', xkeenInbound: 'hybrid' },
+      { alias: 'xkeen-tproxy',   canonical: 'fey', lists: ALL_LIST_KEYS, plat: 'router',  app: 'xkeen',        act: 'direct', xkeenInbound: 'tproxy' },
+      { alias: 'xkeen-redirect', canonical: 'fer', lists: ALL_LIST_KEYS, plat: 'router',  app: 'xkeen',        act: 'direct', xkeenInbound: 'redirect' },
+      { alias: 'openwrt',        canonical: 'fcf', lists: ALL_LIST_KEYS, plat: 'router',  app: 'xkeen-mihomo', flavor: 'openwrt', act: 'direct' },
+      { alias: 'nikki',          canonical: 'fcf', lists: ALL_LIST_KEYS, plat: 'router',  app: 'xkeen-mihomo', flavor: 'openwrt', act: 'direct' },
+      { alias: 'openwrt-xray',   canonical: 'fu',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'openwrt-xray', act: 'direct', xray: 'ext' },
+      { alias: 'passwall',       canonical: 'fu',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'openwrt-xray', act: 'direct', xray: 'ext' },
+      { alias: 'passwall2',      canonical: 'fu',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'openwrt-xray', act: 'direct', xray: 'ext' },
+      { alias: 'v2raya',         canonical: 'fvi', lists: ALL_LIST_KEYS, plat: 'router',  app: 'v2raya',       act: 'direct', xray: 'inline' },
+      { alias: 'podkop',         canonical: 'fp',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'podkop',       act: 'direct' },
+      { alias: 'homeproxy',      canonical: 'fp',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'podkop',       act: 'direct' },
+      { alias: 'singbox',        canonical: 'fp',  lists: ALL_LIST_KEYS, plat: 'router',  app: 'podkop',       act: 'direct' },
+      { alias: 'runet',          canonical: 'fx',  lists: ALL_LIST_KEYS, plat: 'windows', app: 'xray',         act: 'direct', xray: 'ext' },
+      { alias: 'happ',           canonical: 'fh',  lists: ALL_LIST_KEYS, plat: 'ios',     app: 'happ',         act: 'direct' },
+      { alias: 'incy',           canonical: 'fi',  lists: ALL_LIST_KEYS, plat: 'ios',     app: 'incy',         act: 'direct' },
+      { alias: 'mihomo',         canonical: 'fm',  lists: ALL_LIST_KEYS, plat: 'windows', app: 'mihomo',       act: 'direct' },
+      { alias: 'wg',             canonical: 'fw',  lists: ALL_LIST_KEYS, plat: 'windows', app: 'wg',           act: 'direct', wg: 'compact' },
+      { alias: '3xui',           canonical: '43',  lists: ['vk'],        plat: 'server',  app: '3xui',         act: 'block' },
+    ];
+    assert.equal(FRIENDLY_ALIAS_CASES.length, 18, 'Expected all 18 friendly hash aliases');
+    for (const tc of FRIENDLY_ALIAS_CASES) {
+      const env = createSandbox({ hash: '#' + tc.alias });
+      try {
+        await flush();
+        for (const lk of ALL_LIST_KEYS) {
+          assert.equal(
+            env.$('lists').querySelector(`[data-k="${lk}"]`).getAttribute('aria-checked'),
+            String(tc.lists.includes(lk)),
+            `#${tc.alias}: list ${lk} mismatch`,
+          );
+        }
+        assertSelectedPlat(env, tc.plat, `#${tc.alias}: plat mismatch`);
+        assertSelectedApp(env, tc.app, tc.flavor || null, `#${tc.alias}: app mismatch`);
+        assert.equal(env.$('action').querySelector(`[data-k="${tc.act}"]`).getAttribute('aria-checked'), 'true', `#${tc.alias}: act mismatch`);
+        if (tc.xray) {
+          assert.equal(env.$('extra').querySelector(`[aria-labelledby="seg-xray"] [data-v="${tc.xray}"]`).getAttribute('aria-pressed'), 'true', `#${tc.alias}: xray mismatch`);
+        }
+        if (tc.wg) {
+          assert.equal(env.$('extra').querySelector(`[aria-labelledby="seg-wg"] [data-v="${tc.wg}"]`).getAttribute('aria-pressed'), 'true', `#${tc.alias}: wg mismatch`);
+        }
+        if (tc.xkeenInbound) {
+          assert.equal(env.$('out').querySelector(`[data-inb="${tc.xkeenInbound}"]`).getAttribute('aria-pressed'), 'true', `#${tc.alias}: xkeenInbound mismatch`);
+        }
+        env.$('share-btn').click();
+        await flush();
+        assert.equal(env.clipboardWriteTextCalls.at(-1), `https://aegis-routing.github.io/#${tc.canonical}`, `#${tc.alias} must share canonical #${tc.canonical}`);
+      } finally {
+        env.cleanup();
+      }
+    }
+    // Case-insensitive alias + ?p=alias + legacy inb= param
+    {
+      const env = createSandbox({ hash: '#XKEEN-TPROXY' });
+      try {
+        await flush();
+        assertSelectedApp(env, 'xkeen');
+        assert.equal(env.$('out').querySelector('[data-inb="tproxy"]').getAttribute('aria-pressed'), 'true');
+      } finally {
+        env.cleanup();
+      }
+    }
+    {
+      const env = createSandbox({ search: '?p=v2raya' });
+      try {
+        await flush();
+        assert.equal(env.window.location.search, '');
+        assert.equal(env.window.location.hash, '#fvi');
+        assertSelectedApp(env, 'v2raya');
+      } finally {
+        env.cleanup();
+      }
+    }
+    {
+      const env = createSandbox({ hash: '#lists=yandex&app=xkeen&inb=redirect' });
+      try {
+        await flush();
+        assertSelectedApp(env, 'xkeen');
+        assert.equal(env.$('out').querySelector('[data-inb="redirect"]').getAttribute('aria-pressed'), 'true');
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // 5. Edge case: reordered modifiers normalize to canonical order [b][d|n|0][i|f][g|o][y|r][p|a|w|m|l|t].
+    for (const [reordered, canonical] of [['#fxigb', 'fxbig'], ['#7xib', '7xbi'], ['#fxmgib', 'fxbigm'], ['#feygb', 'febgy'], ['#fvli', 'fvil']]) {
       const env = createSandbox({ hash: reordered });
       try {
         await flush();
@@ -4931,8 +5717,12 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 5. Edge case: duplicate/conflicting modifiers safely ignored -> stays default 1x.
-    for (const badHash of ['#7xdd', '#7xdn', '#7xif', '#fxgg', '#fxgo', '#fxoo', '#fhpa']) {
+    // 6. Edge case: duplicate/conflicting modifiers AND non-XKeen y/r modifiers safely ignored -> stays default 1x.
+    for (const badHash of [
+      '#7xdd', '#7xdn', '#7xif', '#fxgg', '#fxgo', '#fxoo', '#fhpa',
+      '#fxy', '#fxr', '#fuy', '#fur', '#fvy', '#fvr', '#fpy', '#fpr',
+      '#fhy', '#fhr', '#fcy', '#fcr', '#f3y', '#f3r', '#feyr', '#feyy', '#ferr',
+    ]) {
       const env = createSandbox({ hash: badHash });
       try {
         await flush();
@@ -4959,8 +5749,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       }
     }
 
-    // 6. Query-string fallbacks ?f3, ?43, ?p=7wf, ?fe, ?fwt -> normalize search -> '' and hash -> #...
-    for (const [search, expectedHash] of [['?f3', '#f3'], ['?43', '#43'], ['?p=7wf', '#7wf'], ['?fe', '#fe'], ['?fwt', '#fwt']]) {
+    // 7. Query-string fallbacks ?f3, ?43, ?p=7wf, ?fe, ?fwt, ?fey, ?fu, ?fvi, ?fp -> normalize search -> '' and hash -> #...
+    for (const [search, expectedHash] of [
+      ['?f3', '#f3'], ['?43', '#43'], ['?p=7wf', '#7wf'], ['?fe', '#fe'], ['?fwt', '#fwt'],
+      ['?fey', '#fey'], ['?fu', '#fu'], ['?fvi', '#fvi'], ['?fp', '#fp'],
+    ]) {
       const env = createSandbox({ search });
       try {
         await flush();
@@ -5371,10 +6164,15 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         return box;
       };
 
-      // Initial empty state renders 3 starter template files and zero configurator warnings.
+      // Initial empty state renders 5 starter template files in tidy order and zero configurator warnings.
       assert.ok(getCfgOut().querySelector('.ae-cfg__dl'), 'Initial empty #fe must render .ae-cfg__dl starter downloads');
+      assert.ok(findButtonByText(getCfgOut(), /Скачать все файлы \(5\)/i), 'Initial empty #fe must show "Скачать все файлы (5)"');
       assert.ok(getCfgOut().querySelector('.ae-cfg__tabs'), 'Initial empty #fe must render .ae-cfg__tabs preview tabs');
-      assert.equal(getCfgOut().querySelectorAll('.ae-cfg__tabs [role="tab"]').length, 3, 'Initial empty #fe must have 3 starter file tabs');
+      assert.deepEqual(
+        getCfgOut().querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim()),
+        ['02_dns.json', '03_inbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
+        'Initial empty #fe must have the 5 starter file tabs in tidy order',
+      );
       assert.ok(env.$('cfg-tabpanel'), 'Initial empty #fe must render #cfg-tabpanel');
       assert.equal(getCfgOut().querySelectorAll('.gx-al--warning').length, 0, 'Initial empty #fe must have zero .gx-al--warning inside .ae-cfg__out');
 
@@ -5414,12 +6212,12 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
 
       assert.ok(getCfgOut().querySelector('.ae-cfg__dl'), 'Clearing #cfg-keys must restore .ae-cfg__dl');
-      assert.ok(findButtonByText(getCfgOut(), /Скачать все файлы \(3\)/i), 'Clearing #cfg-keys must restore "Скачать все файлы (3)"');
+      assert.ok(findButtonByText(getCfgOut(), /Скачать все файлы \(5\)/i), 'Clearing #cfg-keys must restore "Скачать все файлы (5)"');
       assert.ok(getCfgOut().querySelector('.ae-cfg__tabs'), 'Clearing #cfg-keys must restore .ae-cfg__tabs');
       assert.deepEqual(
         getCfgOut().querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim()),
-        ['05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
-        'Clearing #cfg-keys must restore the 3 starter template file tabs',
+        ['02_dns.json', '03_inbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
+        'Clearing #cfg-keys must restore the 5 starter template file tabs in tidy order',
       );
       assert.ok(env.$('cfg-tabpanel')?.querySelector('code')?.textContent.trim().length > 0, 'Clearing #cfg-keys must restore non-empty #cfg-tabpanel');
       assert.equal(getCfgOut().querySelectorAll('.gx-al--warning').length, 0, 'Clearing #cfg-keys must clear .gx-al--warning inside .ae-cfg__out');
@@ -5566,10 +6364,10 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assert.ok(!nodesText.includes(sec), `.ae-cfg__nodes leaked secret "${sec}": ${nodesText}`);
       }
 
-      // 2. Verify all 5 XKeen tabs and valid JSON in 04_outbounds.json & 05_routing.json
+      // 2. Verify all 7 XKeen tabs in tidy order and valid JSON in 04_outbounds.json & 05_routing.json
       assert.deepEqual(
         env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim()),
-        ['04_outbounds.json', '00_observatory.json', '05_routing.json', '02_dns.json', 'aegis-xkeen-update.sh'],
+        ['00_observatory.json', '02_dns.json', '03_inbounds.json', '04_outbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
       );
       const obPanelJson = JSON.parse(await clickTabByName(env, '04_outbounds.json'));
       assert.equal(obPanelJson.outbounds.filter((o) => o.tag.startsWith('proxy-')).length, 4);
@@ -5628,7 +6426,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       const tabsOff = env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim());
       assert.ok(!tabsOff.includes('02_dns.json'), 'DNS=off must remove 02_dns.json tab');
-      assert.equal(tabsOff.length, 4);
+      assert.deepEqual(
+        tabsOff,
+        ['00_observatory.json', '03_inbounds.json', '04_outbounds.json', '05_routing.json', 'xkeen.json', 'aegis-xkeen-update.sh'],
+      );
+      assert.equal(tabsOff.length, 6);
       assert.ok(env.$('cfg-tabpanel').querySelector('code').textContent.trim().length > 0, '#cfg-tabpanel must remain populated when DNS tab is removed');
       assert.ok(!env.$('flow').textContent.includes('1.1.1.1') && !env.$('flow').textContent.includes('8.8.8.8'));
 
@@ -6149,6 +6951,417 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       env.cleanup();
     }
   });
+
+  test('Wave-4: XKeen 3-mode inbound switching (#fe -> #fey -> #fer), TProxy port 443 warning, live 03_inbounds.json & jq xkeen -ug && xkeen -ugc', async () => {
+    const clickTab = async (env, fname) => {
+      const tab = env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').find((t) => t.textContent.trim() === fname);
+      assert.ok(tab, `Expected XKeen preview tab "${fname}"`);
+      tab.click();
+      await flush();
+      return env.$('cfg-tabpanel').querySelector('code').textContent;
+    };
+
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'xkeen');
+
+      // Hybrid default: 4 tunnel inbounds, Step 4 has non-destructive jq merge + xkeen -ug && xkeen -ugc
+      assert.equal(env.$('out').querySelector('[data-inb="hybrid"]').getAttribute('aria-pressed'), 'true');
+      const hybridInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
+      assert.equal(hybridInb.inbounds.length, 4);
+      assert.deepEqual(hybridInb.inbounds.map((i) => i.tag), ['redirect', 'tproxy', 'force-proxy-redirect', 'force-proxy-tproxy']);
+
+      const outText = env.$('out').textContent;
+      assert.ok(outText.includes('jq ') && outText.includes('xkeen -ug && xkeen -ugc'), 'XKeen Step 4 must show non-destructive jq + xkeen -ug && xkeen -ugc command');
+      assert.ok(outText.includes('aegis-xkeen-update.sh'), 'XKeen Step 4 must include collapsible Entware cron fallback');
+
+      // Switch to TProxy -> #fey, port 443 -> 8443 warning hint, live 03_inbounds.json & 05_routing.json update, .ae-perm updates
+      selectXkeenInbound(env, 'tproxy');
+      await flush();
+      assert.equal(env.window.location.hash, '#fey');
+      assert.equal(env.$('out').querySelector('[data-inb="tproxy"]').getAttribute('aria-pressed'), 'true');
+      const suboptHint = env.$('out').querySelector('.ae-cfg__subopt .gx-hint')?.textContent || '';
+      assert.ok(suboptHint.includes('443') && suboptHint.includes('8443'), `TProxy hint must warn about Keenetic HTTPS port 443 -> 8443: ${suboptHint}`);
+
+      const tpInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
+      assert.deepEqual(tpInb.inbounds.map((i) => i.tag), ['tproxy', 'force-proxy-tproxy']);
+      assert.equal(tpInb.inbounds[0].settings.allowedNetwork, 'tcp,udp');
+      const tpRt = JSON.parse(await clickTab(env, '05_routing.json'));
+      assert.deepEqual(tpRt.routing.rules[0].inboundTag, ['force-proxy-tproxy']);
+      assert.deepEqual(tpRt.routing.rules.at(-1).inboundTag, ['tproxy']);
+      assert.ok(env.$('out').querySelector('details.ae-perm').textContent.includes('presets/xkeen/03_inbounds-tproxy.json'));
+
+      // Switch to Redirect -> #fer, live 03_inbounds.json & 05_routing.json update
+      selectXkeenInbound(env, 'redirect');
+      await flush();
+      assert.equal(env.window.location.hash, '#fer');
+      assert.equal(env.$('out').querySelector('[data-inb="redirect"]').getAttribute('aria-pressed'), 'true');
+      const rdInb = JSON.parse(await clickTab(env, '03_inbounds.json'));
+      assert.deepEqual(rdInb.inbounds.map((i) => i.tag), ['redirect', 'force-proxy-redirect']);
+      assert.equal(rdInb.inbounds[0].settings.allowedNetwork, 'tcp');
+      const rdRt = JSON.parse(await clickTab(env, '05_routing.json'));
+      assert.deepEqual(rdRt.routing.rules[0].inboundTag, ['force-proxy-redirect']);
+      assert.deepEqual(rdRt.routing.rules.at(-1).inboundTag, ['redirect']);
+      assert.ok(env.$('out').querySelector('details.ae-perm').textContent.includes('presets/xkeen/03_inbounds-redirect.json'));
+
+      // Download xkeen.json and verify valid JSON with geodata URLs
+      const dlXk = findDownloadControl(env.$('out'), 'xkeen.json');
+      assert.ok(dlXk, 'XKeen must offer xkeen.json download');
+      dlXk.click();
+      await flush(4);
+      const { filename, text } = await getLastDownloadedText(env);
+      assert.equal(filename, 'xkeen.json');
+      const xkParsed = JSON.parse(text);
+      assert.equal(xkParsed.xray.geofile_update, true);
+      assert.equal(xkParsed.xray.geodata.length, 2);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-4: OpenWrt Xray (#fu) configurator (TProxy/Hybrid/SOCKS5+HTTP), HY2 -> OpenWrt Nikki 1-click switch & PassWall2 rules mode', async () => {
+    const SECRET_UUID = '44444444-5555-6666-7777-888888888888';
+    const SECRET_PBK = 'OpenWrtRealityPbkSecret123456';
+    const VLESS_KEY = `vless://${SECRET_UUID}@owrt.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=aa11&fp=chrome&sni=gateway.icloud.com#OWRT-Node`;
+    const HY2_SECRET = 'OwrtHy2SecretPass77';
+    const HY2_KEY = `hy2://${HY2_SECRET}@hy2owrt.example.com:8443?sni=hy2owrt.example.com#OWRT-HY2`;
+
+    const env = createSandbox({ hash: '#fu' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'openwrt-xray');
+      assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ'), '#flow must display ФИЛЬТР НА РОУТЕРЕ on #fu');
+      assert.ok(findDownloadControl(env.$('out'), 'aegis-openwrt-update.sh'), 'Empty #fu must still offer aegis-openwrt-update.sh download');
+
+      // Paste VLESS key -> config.json + aegis-openwrt-update.sh, toggle TProxy / Hybrid / SOCKS5+HTTP
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl);
+      keysEl.value = VLESS_KEY;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      const tabs = env.$('out').querySelectorAll('.ae-cfg__tabs [role="tab"]').map((t) => t.textContent.trim());
+      assert.deepEqual(tabs, ['config.json', 'aegis-openwrt-update.sh']);
+      let cfgJson = JSON.parse(env.$('cfg-tabpanel').querySelector('code').textContent);
+      assert.equal(cfgJson.inbounds[0].tag, 'tproxy');
+      assert.equal(cfgJson.inbounds[0].port, 1181);
+
+      env.$('out').querySelector('[data-owrt-inb="hybrid"]').click();
+      await flush();
+      cfgJson = JSON.parse(env.$('cfg-tabpanel').querySelector('code').textContent);
+      assert.deepEqual(cfgJson.inbounds.map((i) => i.tag), ['redirect', 'tproxy']);
+
+      env.$('out').querySelector('[data-owrt-inb="socks"]').click();
+      await flush();
+      cfgJson = JSON.parse(env.$('cfg-tabpanel').querySelector('code').textContent);
+      assert.equal(cfgJson.inbounds[0].listen, '0.0.0.0');
+      assert.equal(cfgJson.inbounds[0].port, 10808);
+      assert.equal(cfgJson.inbounds[1].listen, '0.0.0.0');
+      assert.equal(cfgJson.inbounds[1].port, 10809);
+
+      // Rules mode (PassWall2 / Xray)
+      const rulesModeBtn = findButtonByText(env.$('out'), /Правила \(PassWall2/i);
+      assert.ok(rulesModeBtn, '#fu must offer PassWall2 rules mode button');
+      rulesModeBtn.click();
+      await flush();
+      assert.ok(env.$('out').textContent.includes('/usr/share/xray/') && env.$('out').textContent.includes('/etc/crontabs/root'));
+
+      // Back to full mode, paste HY2 key -> 1-click switch to OpenWrt Nikki (mihomo) #fcf preserving key
+      findButtonByText(env.$('out'), /Готовый config\.json/i).click();
+      await flush();
+      const k2 = env.$('cfg-keys');
+      k2.value = HY2_KEY;
+      k2.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      const switchBtn = findButtonByText(env.$('out'), /Переключить на OpenWrt · Nikki/i);
+      assert.ok(switchBtn, 'Pasting hy2:// on #fu must offer 1-click switch to OpenWrt Nikki (mihomo)');
+      switchBtn.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'openwrt');
+      assert.equal(env.window.location.hash, '#fcf');
+      assert.ok(env.$('cfg-keys').value.includes(HY2_KEY), 'Switching #fu -> #fcf must preserve pasted key');
+
+      env.$('qr-btn').click();
+      await flush();
+      assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, HY2_SECRET, 'vless://', 'hy2://'], 'OpenWrt Xray #fu');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-4: v2rayA (#fvi / #fv / #fvl) URL 24h mode, lazy preview + retry recovery, .dat mode (OpenWrt & Linux) & Step-3 labels', async () => {
+    let previewFails = 1;
+    const env = createSandbox({
+      hash: '#fvi',
+      routes: {
+        'presets/v2raya/runet-direct.txt': (_rel, _url, _init, makeRes) => {
+          if (previewFails > 0) {
+            previewFails--;
+            return makeRes(500, 'Upstream error');
+          }
+          return makeRes(200, '# Aegis RoutingA\ndefault: proxy\nip("fc00::/7", "::1/128") -> direct\ndomain(domain: yandex.ru) -> direct\n');
+        },
+      },
+    });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'v2raya');
+      assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ'), '#fvi on router must show ФИЛЬТР НА РОУТЕРЕ');
+
+      // Step 3 #extra labels are tailored for v2rayA
+      const extraText = env.$('extra').textContent;
+      assert.ok(extraText.includes('По ссылке URL (24 ч)') && extraText.includes('Файлы .dat (ext:)'), `v2rayA Step 3 labels mismatch: ${extraText}`);
+
+      // URL mode displays canonical presets/v2raya/runet-direct.txt, port 2017, Follow Rule Port
+      const outText = env.$('out').textContent;
+      assert.ok(outText.includes(RAW_PREFIX + 'presets/v2raya/runet-direct.txt'));
+      assert.ok(outText.includes('2017') && outText.includes('Follow Rule Port'));
+
+      // Lazy preview: does NOT fetch before opening <details>, fails once -> Retry recovers!
+      const v2FetchesBefore = env.fetchCalls.filter((c) => c.rel === 'presets/v2raya/runet-direct.txt').length;
+      assert.equal(v2FetchesBefore, 0, 'v2rayA preview must be lazy before opening <details>');
+      const prevSum = env.$('out').querySelectorAll('details.ae-full > summary').find((s) => /Предпросмотр файла RoutingA/i.test(s.textContent));
+      assert.ok(prevSum, 'v2rayA URL mode must render lazy preview <details>');
+      prevSum.click();
+      await flush(10);
+      const retry = findButtonByText(env.$('out'), /Повторить/i);
+      assert.ok(retry, 'v2rayA preview 500 error must render Retry button');
+      retry.click();
+      await flush(10);
+      assert.ok(env.$('out').querySelector('.ae-contents code').textContent.includes('default: proxy'), 'v2rayA Retry must recover and display RoutingA preview');
+
+      // Non-preset combo falls back to v2raya/<combo>-<act>.txt
+      setLists(env, ['yandex', 'whitelist']);
+      await flush();
+      assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/yandex_whitelist-direct.txt'));
+
+      // Switch to .dat (ext) mode -> #fv (with current lists -> #9v)
+      setLists(env, ALL_LIST_KEYS);
+      selectXrayMode(env, 'ext');
+      await flush();
+      assert.equal(env.window.location.hash, '#fv');
+      const datText = env.$('out').textContent;
+      assert.ok(datText.includes('ext:"aegis-site.dat:yandex"') && datText.includes('ext:"aegis-ip.dat:whitelist"'));
+      assert.ok(datText.includes('/usr/share/xray/') && datText.includes('/etc/crontabs/root'));
+      assert.ok(datText.includes('V2RAY_CONF_GEOLOADER="memconservative"'));
+      assert.ok(findDownloadControl(env.$('out'), 'aegis-v2raya-update.sh'));
+
+      // Switch to Linux v2rayA (#fvl) -> #flow shows ФИЛЬТР НА УСТРОЙСТВЕ & Linux paths/systemd
+      selectApp(env, 'v2raya', { plat: 'linux' });
+      await flush();
+      assert.equal(env.window.location.hash, '#fvl');
+      assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА УСТРОЙСТВЕ'), 'Linux v2rayA must display ФИЛЬТР НА УСТРОЙСТВЕ');
+      const linuxText = env.$('out').textContent;
+      assert.ok(linuxText.includes('/usr/local/share/xray/') && linuxText.includes('/usr/local/bin/aegis-v2raya-update.sh') && linuxText.includes('crontab -e'));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-4: Podkop / HomeProxy (#fp) & Hiddify/Karing combined .srs 2-URL optimization, sing-box 1.14 configurator & cross-core switches', async () => {
+    const SECRET_UUID = 'aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb';
+    const SECRET_PBK = 'PodkopRealityPubKeySecret999';
+    const VLESS_KEY = `vless://${SECRET_UUID}@sb.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision-udp443&pbk=${SECRET_PBK}&sid=beef&fp=chrome&sni=gateway.icloud.com#SB-Node`;
+    const XHTTP_KEY = `vless://${SECRET_UUID}@xh.example.com:443?type=xhttp&security=reality&pbk=${SECRET_PBK}&sni=example.com#XH-Node`;
+    const SUB_SECRET = 'https://sub.example.com/secret-token-xyz-999';
+
+    const env = createSandbox({ hash: '#fp' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'podkop');
+
+      // 1. Combined .srs 2-URL optimization for runet (4 lists) & ru-core (3 lists) vs 4 URLs for 2-list subset
+      const getSrsLines = () => env.$('out').querySelector('ol.ae-steps .gx-code code').textContent.trim().split('\n');
+      assert.deepEqual(getSrsLines(), [
+        RAW_PREFIX + 'sing-box/geosite-aegis-runet.srs',
+        RAW_PREFIX + 'sing-box/geoip-aegis-runet.srs',
+      ], 'Podkop 4-list runet must collapse to exactly 2 combined .srs URLs');
+      assert.ok(env.$('out').textContent.includes('Podkop') && env.$('out').textContent.includes('HomeProxy'));
+
+      setLists(env, ['yandex', 'ru-services', 'vk']);
+      await flush();
+      assert.deepEqual(getSrsLines(), [
+        RAW_PREFIX + 'sing-box/geosite-aegis-ru-core.srs',
+        RAW_PREFIX + 'sing-box/geoip-aegis-ru-core.srs',
+      ], 'Podkop 3-list ru-core must collapse to exactly 2 combined .srs URLs');
+
+      setLists(env, ['yandex', 'whitelist']);
+      await flush();
+      assert.equal(getSrsLines().length, 4, 'Podkop 2-list custom combo must emit 4 per-list .srs URLs');
+
+      // Verify Hiddify & Karing also use 2-URL combined .srs for runet
+      setLists(env, ALL_LIST_KEYS);
+      for (const sbApp of ['hiddify', 'karing']) {
+        selectApp(env, sbApp);
+        await flush();
+        const codeText = env.$('out').querySelector('ol.ae-steps .gx-code code').textContent.trim();
+        assert.deepEqual(
+          codeText.split('\n'),
+          [RAW_PREFIX + 'sing-box/geosite-aegis-runet.srs', RAW_PREFIX + 'sing-box/geoip-aegis-runet.srs'],
+          `${sbApp} 4-list runet must use 2 combined .srs URLs`,
+        );
+      }
+
+      // 2. Podkop sing-box 1.14 configurator (full mode): TUN/TProxy toggle + valid JSON + download
+      selectApp(env, 'podkop', { plat: 'router' });
+      await flush();
+      findButtonByText(env.$('out'), /Готовый config\.json \(sing-box\)/i).click();
+      await flush();
+      const keysEl = env.$('cfg-keys');
+      assert.ok(keysEl);
+      keysEl.value = VLESS_KEY;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      let sbJson = JSON.parse(env.$('out').querySelector('.ae-cfg__preview code').textContent);
+      assert.equal(sbJson.inbounds[0].type, 'tproxy');
+      assert.equal(sbJson.outbounds[0].flow, 'xtls-rprx-vision');
+      assert.equal(sbJson.route.default_domain_resolver, 'dns-direct');
+      assert.ok(!sbJson.outbounds.some((o) => o.type === 'block' || o.type === 'dns'));
+
+      // Toggle to TUN (tun0)
+      env.$('out').querySelector('[data-sb-inb="tun"]').click();
+      await flush();
+      sbJson = JSON.parse(env.$('out').querySelector('.ae-cfg__preview code').textContent);
+      assert.equal(sbJson.inbounds[0].type, 'tun');
+      assert.equal(sbJson.inbounds[0].interface_name, 'tun0');
+
+      const dlBtn = findDownloadControl(env.$('out'), 'aegis-singbox.json');
+      assert.ok(dlBtn);
+      dlBtn.click();
+      await flush(4);
+      const { filename, text } = await getLastDownloadedText(env);
+      assert.equal(filename, 'aegis-singbox.json');
+      assert.equal(JSON.parse(text).inbounds[0].type, 'tun');
+
+      // 3. Cross-core switches: XHTTP -> OpenWrt Xray (#fu); https:// sub -> OpenWrt Nikki (#fcf)
+      env.$('cfg-keys').value = XHTTP_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const toXrayBtn = findButtonByText(env.$('out'), /Переключить на OpenWrt · Xray/i);
+      assert.ok(toXrayBtn, 'XHTTP on #fp must offer 1-click switch to OpenWrt Xray');
+      toXrayBtn.click();
+      await flush();
+      assertSelectedApp(env, 'openwrt-xray');
+      assert.equal(env.window.location.hash, '#fu');
+      assert.ok(env.$('cfg-keys').value.includes(XHTTP_KEY));
+
+      selectApp(env, 'podkop', { plat: 'router' });
+      await flush();
+      env.$('cfg-keys').value = SUB_SECRET;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const toNikkiBtn = findButtonByText(env.$('out'), /Переключить на OpenWrt · Nikki/i);
+      assert.ok(toNikkiBtn, 'https:// sub on #fp must offer 1-click switch to OpenWrt Nikki');
+      toNikkiBtn.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'openwrt');
+      assert.equal(env.window.location.hash, '#fcf');
+      assert.ok(env.$('cfg-keys').value.includes(SUB_SECRET));
+
+      env.$('qr-btn').click();
+      await flush();
+      assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, 'secret-token-xyz-999', 'vless://'], 'Podkop sing-box #fp');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Wave-4: .ae-perm permanent URLs, #presets-hub 7-category drawer & Zero Secret Leaks across all Wave-2 surfaces', async () => {
+    const SECRET_UUID = '99998888-7777-6666-5555-444433332222';
+    const SECRET_PBK = 'ZeroLeakHubPermPbkSecret777';
+    const SECRET_KEY = `vless://${SECRET_UUID}@secret.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=1234&fp=chrome&sni=gateway.icloud.com#TopSecretNode`;
+
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+
+      // 1. #presets-hub mounted in #presets-hub-slot with exact 7 category tabs
+      const hub = env.$('presets-hub');
+      assert.ok(hub && env.$('presets-hub-slot').contains(hub), '#presets-hub must be mounted inside #presets-hub-slot');
+      assert.equal(hub.open, false, '#presets-hub must start collapsed');
+
+      const hubTabs = hub.querySelectorAll('.ae-hub__tabs [role="tab"]');
+      assert.deepEqual(
+        hubTabs.map((t) => t.textContent.trim()),
+        ['XKeen', 'OpenWrt / Sing-box', 'v2rayA', 'Mihomo', 'Happ / INCY', 'Xray', 'WireGuard'],
+        '#presets-hub must have exact 7 category tabs',
+      );
+      const panel = env.$('presets-hub-panel');
+      assert.ok(panel, '#presets-hub-panel must exist');
+
+      // Click each of the 7 tabs and verify non-empty RAW_PREFIX copyable URLs + ARIA linkage
+      for (let i = 0; i < hubTabs.length; i++) {
+        hubTabs[i].click();
+        await flush();
+        assert.equal(hubTabs[i].getAttribute('aria-selected'), 'true');
+        assert.equal(panel.getAttribute('aria-labelledby'), hubTabs[i].id);
+        const urls = panel.querySelectorAll('.gx-kv__text').map((el) => el.textContent.trim());
+        assert.ok(urls.length >= 4, `Tab ${hubTabs[i].textContent} must list >= 4 permanent URLs`);
+        for (const u of urls) {
+          assert.ok(u.startsWith(RAW_PREFIX), `Hub URL must start with RAW_PREFIX: ${u}`);
+        }
+        assert.equal(panel.querySelectorAll('.gx-kv__copy').length, urls.length);
+      }
+
+      // Keyboard navigation (Home / ArrowRight / End) on #presets-hub tabs
+      hubTabs[6].focus();
+      hubTabs[6].dispatchEvent(new MockEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      await flush();
+      assert.equal(hubTabs[0].getAttribute('aria-selected'), 'true');
+      hubTabs[0].dispatchEvent(new MockEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      await flush();
+      assert.equal(hubTabs[1].getAttribute('aria-selected'), 'true');
+      hubTabs[1].dispatchEvent(new MockEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      await flush();
+      assert.equal(hubTabs[6].getAttribute('aria-selected'), 'true');
+
+      // 2. Paste secret key on #fe and verify .ae-perm exists across every app except goinst, with ZERO secret leaks
+      env.$('cfg-keys').value = SECRET_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      const NON_GOINST_APPS = [
+        'xkeen', 'xkeen-mihomo', 'openwrt-xray', 'v2raya', 'podkop',
+        'xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', 'shadowrocket', 'amnezia', 'wg', '3xui', 'xray-s',
+      ];
+      for (const appKey of NON_GOINST_APPS) {
+        selectApp(env, appKey);
+        await flush();
+        const perm = env.$('out').querySelector('details.ae-perm');
+        assert.ok(perm, `App "${appKey}" must render .ae-perm permanent URLs details block`);
+        assert.equal(perm.open, false, `App "${appKey}" .ae-perm must start collapsed`);
+        const permUrls = perm.querySelectorAll('.gx-kv__text').map((el) => el.textContent.trim());
+        assert.ok(permUrls.length >= 1, `App "${appKey}" .ae-perm must contain >= 1 URL`);
+        for (const u of permUrls) {
+          assert.ok(u.startsWith(RAW_PREFIX), `App "${appKey}" .ae-perm URL must start with RAW_PREFIX: ${u}`);
+        }
+        assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, 'TopSecretNode', 'secret.example.com', 'vless://'], `.ae-perm/${appKey}`);
+      }
+
+      // goinst must NOT render .ae-perm
+      selectApp(env, 'goinst');
+      await flush();
+      assert.equal(env.$('out').querySelector('details.ae-perm'), null, 'goinst must omit .ae-perm');
+
+      // Share QR + clipboard zero-leak verification
+      selectApp(env, 'xkeen');
+      await flush();
+      env.$('qr-btn').click();
+      await flush();
+      env.$('share-btn').click();
+      await flush();
+      assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, 'TopSecretNode', 'secret.example.com', 'vless://'], 'Zero-Leak Final');
+    } finally {
+      env.cleanup();
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -6184,6 +7397,14 @@ describe('5. Optional Local Upstream Contract Check', () => {
     const expectedFiles = [
       'xray/aegis-ip.dat',
       'xray/aegis-site.dat',
+      'sing-box/geosite-aegis-runet.json',
+      'sing-box/geoip-aegis-runet.json',
+      'sing-box/geosite-aegis-ru-core.json',
+      'sing-box/geoip-aegis-ru-core.json',
+      'mihomo/runet-domain.txt',
+      'mihomo/runet-ip.txt',
+      'mihomo/ru-core-domain.txt',
+      'mihomo/ru-core-ip.txt',
     ];
     for (const listKey of ALL_LIST_KEYS) {
       expectedFiles.push(
@@ -6202,6 +7423,8 @@ describe('5. Optional Local Upstream Contract Check', () => {
       expectedFiles.push(
         `wireguard/${comboKey}-allowedips-compact.txt`,
         `wireguard/${comboKey}-allowedips-full.txt`,
+        `v2raya/${comboKey}-direct.txt`,
+        `v2raya/${comboKey}-block.txt`,
       );
       for (const act of ['direct', 'block']) {
         for (const suf of HAPP_DNS_SUFFIXES) {
@@ -6215,5 +7438,133 @@ describe('5. Optional Local Upstream Contract Check', () => {
 
     const missing = expectedFiles.filter((f) => !Object.prototype.hasOwnProperty.call(upstream.files, f));
     assert.deepEqual(missing, [], `Upstream stats.json is missing expected files: ${missing.join(', ')}`);
+  });
+
+  test('Wave-4 upstream artifacts: 30 v2raya/*.txt (<512 KiB, UTF-8, quoted IPv6), 4 combined .srs (SRS v2), 4 combined mihomo/*.txt & 41 presets/** files on disk', (t) => {
+    if (!fs.existsSync(UPSTREAM_STATS_PATH)) {
+      t.skip(`Local upstream repo not found at ${UPSTREAM_ROOT}`);
+      return;
+    }
+
+    const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+    const SRS_V2_MAGIC = Buffer.from([0x53, 0x52, 0x53, 0x02]);
+
+    // 1. All 30 v2raya/*.txt files (15 combos x 2 actions): < 512 KiB, valid UTF-8, quoted IPv6 CIDRs
+    const v2rayaFiles = [];
+    for (const comboKey of ALL_LIST_COMBOS) {
+      for (const act of ['direct', 'block']) {
+        v2rayaFiles.push(`v2raya/${comboKey}-${act}.txt`);
+      }
+    }
+    assert.equal(v2rayaFiles.length, 30, 'Expected 30 v2raya/*.txt files');
+    for (const rel of v2rayaFiles) {
+      const fullPath = path.join(UPSTREAM_ROOT, rel);
+      assert.ok(fs.existsSync(fullPath), `Missing upstream file: ${rel}`);
+      const buf = fs.readFileSync(fullPath);
+      assert.ok(buf.length > 0 && buf.length < 512 * 1024, `${rel} must be 1..524287 bytes (got ${buf.length})`);
+      const text = utf8Strict.decode(buf);
+      assert.ok(!text.includes('\uFFFD'), `${rel} must be clean UTF-8 without replacement characters`);
+      assert.ok(text.includes('default: proxy'), `${rel} must include "default: proxy"`);
+      assert.ok(text.includes('ip("fc00::/7", "fe80::/10", "::1/128") -> direct'), `${rel} must quote IPv6 LAN CIDRs`);
+      for (const line of text.split('\n')) {
+        if (!line.startsWith('ip(')) continue;
+        const inner = line.slice(3, line.lastIndexOf(')'));
+        for (const item of inner.split(',').map((s) => s.trim()).filter(Boolean)) {
+          if (item.includes(':')) {
+            assert.ok(
+              item.startsWith('"') && item.endsWith('"'),
+              `${rel} has unquoted IPv6 CIDR in ip(...) rule: ${item}`,
+            );
+          }
+        }
+      }
+    }
+
+    // 2. All 4 combined sing-box/{geosite,geoip}-aegis-{runet,ru-core}.srs (SRS v2 magic 53525302)
+    const combinedSrs = [
+      'sing-box/geosite-aegis-runet.srs',
+      'sing-box/geoip-aegis-runet.srs',
+      'sing-box/geosite-aegis-ru-core.srs',
+      'sing-box/geoip-aegis-ru-core.srs',
+    ];
+    for (const rel of combinedSrs) {
+      const fullPath = path.join(UPSTREAM_ROOT, rel);
+      assert.ok(fs.existsSync(fullPath), `Missing combined sing-box .srs file: ${rel}`);
+      const buf = fs.readFileSync(fullPath);
+      assert.ok(buf.length > 4, `${rel} must be non-empty`);
+      assert.ok(
+        buf.subarray(0, 4).equals(SRS_V2_MAGIC),
+        `${rel} must start with SRS v2 magic 53525302 (got ${buf.subarray(0, 4).toString('hex')})`,
+      );
+    }
+
+    // 3. All 4 combined mihomo/{runet,ru-core}-{domain,ip}.txt
+    const combinedMihomo = [
+      'mihomo/runet-domain.txt',
+      'mihomo/runet-ip.txt',
+      'mihomo/ru-core-domain.txt',
+      'mihomo/ru-core-ip.txt',
+    ];
+    for (const rel of combinedMihomo) {
+      const fullPath = path.join(UPSTREAM_ROOT, rel);
+      assert.ok(fs.existsSync(fullPath), `Missing combined mihomo file: ${rel}`);
+      const lines = fs.readFileSync(fullPath, 'utf8').trim().split('\n').filter(Boolean);
+      assert.ok(lines.length > 50, `${rel} must contain > 50 entries (got ${lines.length})`);
+      if (rel.endsWith('-domain.txt')) {
+        assert.ok(lines.every((l) => l.startsWith('+.')), `${rel} domain entries must start with "+."`);
+      } else {
+        assert.ok(lines.every((l) => l.includes('/')), `${rel} IP entries must be CIDRs`);
+      }
+    }
+
+    // 4. All 41 presets/** files referenced by presets/index.json exist on disk
+    const indexPath = path.join(UPSTREAM_ROOT, 'presets', 'index.json');
+    assert.ok(fs.existsSync(indexPath), 'Missing upstream presets/index.json');
+    const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    assert.equal(idx.format, 1, 'presets/index.json format must be 1');
+    assert.ok(idx.shared && typeof idx.shared === 'object', 'presets/index.json must have shared map');
+    assert.ok(Array.isArray(idx.presets) && idx.presets.length === 6, 'presets/index.json must list 6 canonical presets');
+
+    const referencedAll = new Set(['presets/index.json']);
+    for (const rel of Object.values(idx.shared)) referencedAll.add(rel);
+    for (const preset of idx.presets) {
+      assert.ok(preset.files && typeof preset.files === 'object', `Preset "${preset.slug}" missing files map`);
+      for (const rel of Object.values(preset.files)) referencedAll.add(rel);
+    }
+
+    for (const rel of referencedAll) {
+      const fullPath = path.join(UPSTREAM_ROOT, rel);
+      assert.ok(fs.existsSync(fullPath), `presets/index.json references missing file on disk: ${rel}`);
+      assert.ok(fs.statSync(fullPath).size > 0, `presets/index.json references empty file on disk: ${rel}`);
+    }
+
+    const referencedPresetsOnly = [...referencedAll].filter((rel) => rel.startsWith('presets/')).sort();
+    assert.equal(referencedPresetsOnly.length, 41, `Expected 41 presets/** files referenced by presets/index.json, got ${referencedPresetsOnly.length}`);
+
+    const walkFiles = (dir, base) => {
+      const out = [];
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, ent.name);
+        const rel = path.posix.join(base, ent.name);
+        if (ent.isDirectory()) out.push(...walkFiles(abs, rel));
+        else out.push(rel);
+      }
+      return out;
+    };
+    const diskPresets = walkFiles(path.join(UPSTREAM_ROOT, 'presets'), 'presets').sort();
+    assert.deepEqual(diskPresets, referencedPresetsOnly, 'All 41 files under presets/** on disk must match presets/index.json');
+
+    // Also verify every permanent URL in app.js PRESETS_HUB_CATS exists on disk in local upstream
+    const appJs = readText('app.js');
+    const hubStart = appJs.indexOf('const PRESETS_HUB_CATS = [');
+    const hubEnd = appJs.indexOf('let hubActiveCat =', hubStart);
+    assert.ok(hubStart > 0 && hubEnd > hubStart, 'Expected PRESETS_HUB_CATS in app.js');
+    const hubBlock = appJs.slice(hubStart, hubEnd);
+    const hubPaths = [...hubBlock.matchAll(/\[\s*'[^']+'\s*,\s*'([^']+)'\s*\]/g)].map((m) => m[1]);
+    assert.ok(hubPaths.length >= 45, `Expected >= 45 permanent hub links in app.js, got ${hubPaths.length}`);
+    for (const rel of hubPaths) {
+      const fullPath = path.join(UPSTREAM_ROOT, rel);
+      assert.ok(fs.existsSync(fullPath), `app.js PRESETS_HUB_CATS references missing upstream file: ${rel}`);
+    }
   });
 });
