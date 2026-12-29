@@ -4,6 +4,19 @@
 
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
+  // Pinned XKeen one-shot setup script coordinates (Wave 2 pins real commit SHA & SHA-256).
+  const AEGIS_XKEEN_SETUP_COMMIT = '0000000000000000000000000000000000000000';
+  const AEGIS_XKEEN_SETUP_SHA256 = '0000000000000000000000000000000000000000000000000000000000000000';
+  const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
+
+  function getXkeenSetupPin() {
+    return {
+      commit: AEGIS_XKEEN_SETUP_COMMIT,
+      sha256: AEGIS_XKEEN_SETUP_SHA256,
+      rawUrl: 'https://raw.githubusercontent.com/anten-ka/aegis/' + AEGIS_XKEEN_SETUP_COMMIT + '/scripts/aegis-xkeen-setup.sh',
+      pagesUrl: AEGIS_PAGES_SETUP_URL,
+    };
+  }
   const DEFAULT_DNS_PROVIDERS = {
     cf: { label: 'Cloudflare', v4: ['1.1.1.1', '1.0.0.1'], doh: 'https://cloudflare-dns.com/dns-query' },
     gg: { label: 'Google', v4: ['8.8.8.8', '8.8.4.4'], doh: 'https://dns.google/dns-query' },
@@ -121,6 +134,201 @@
     const res = decodeBase64Bytes(input);
     if (!res.ok) return { ok: false, text: '' };
     return { ok: true, text: bytesToUtf8(res.bytes) };
+  }
+
+  // ── Pure-JS UTF-8, Base64 encoder & synchronous FIPS 180-4 SHA-256 ───────
+
+  function toByteArray(input) {
+    if (input == null) return null;
+    if (input instanceof Uint8Array) return input;
+    const tag = Object.prototype.toString.call(input);
+    if (tag === '[object Uint8Array]') return input;
+    if (ArrayBuffer.isView(input)) {
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    if (input instanceof ArrayBuffer || tag === '[object ArrayBuffer]') {
+      return new Uint8Array(input);
+    }
+    if (Array.isArray(input)) {
+      return new Uint8Array(input);
+    }
+    return null;
+  }
+
+  function utf8ToBytes(str) {
+    const s = typeof str === 'string' ? str : String(str == null ? '' : str);
+    if (typeof TextEncoder === 'function') {
+      try {
+        return new TextEncoder().encode(s);
+      } catch (e) { /* fall back to manual UTF-8 encoder */ }
+    }
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let cp = s.charCodeAt(i);
+      if (cp >= 0xd800 && cp <= 0xdbff) {
+        if (i + 1 < s.length) {
+          const lo = s.charCodeAt(i + 1);
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            i++;
+          } else {
+            cp = 0xfffd;
+          }
+        } else {
+          cp = 0xfffd;
+        }
+      } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+        cp = 0xfffd;
+      }
+      if (cp < 0x80) {
+        out.push(cp);
+      } else if (cp < 0x800) {
+        out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+      } else if (cp < 0x10000) {
+        out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else {
+        out.push(
+          0xf0 | (cp >> 18),
+          0x80 | ((cp >> 12) & 0x3f),
+          0x80 | ((cp >> 6) & 0x3f),
+          0x80 | (cp & 0x3f),
+        );
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function encodeBase64Bytes(input) {
+    const bytes = toByteArray(input);
+    if (!bytes) return '';
+    const len = bytes.length;
+    if (len === 0) return '';
+    if (typeof btoa === 'function' && len <= 16384) {
+      try {
+        let bin = '';
+        for (let i = 0; i < len; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      } catch (e) { /* fall back to pure-JS RFC 4648 encoder */ }
+    }
+    const parts = [];
+    for (let i = 0; i < len; i += 3) {
+      const b0 = bytes[i];
+      const has1 = i + 1 < len;
+      const has2 = i + 2 < len;
+      const b1 = has1 ? bytes[i + 1] : 0;
+      const b2 = has2 ? bytes[i + 2] : 0;
+      const n = (b0 << 16) | (b1 << 8) | b2;
+      parts.push(
+        B64_ALPHA.charAt((n >> 18) & 63) +
+        B64_ALPHA.charAt((n >> 12) & 63) +
+        (has1 ? B64_ALPHA.charAt((n >> 6) & 63) : '=') +
+        (has2 ? B64_ALPHA.charAt(n & 63) : '='),
+      );
+    }
+    return parts.join('');
+  }
+
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+
+  function sha256Hex(input) {
+    let bytes;
+    if (typeof input === 'string') {
+      bytes = utf8ToBytes(input);
+    } else {
+      bytes = toByteArray(input);
+      if (!bytes) bytes = utf8ToBytes(String(input == null ? '' : input));
+    }
+    const len = bytes.length;
+    const paddedLen = (Math.floor((len + 8) / 64) + 1) * 64;
+    const buf = new Uint8Array(paddedLen);
+    buf.set(bytes, 0);
+    buf[len] = 0x80;
+    const bitLenHi = Math.floor(len / 0x20000000) >>> 0;
+    const bitLenLo = (len << 3) >>> 0;
+    buf[paddedLen - 8] = (bitLenHi >>> 24) & 0xff;
+    buf[paddedLen - 7] = (bitLenHi >>> 16) & 0xff;
+    buf[paddedLen - 6] = (bitLenHi >>> 8) & 0xff;
+    buf[paddedLen - 5] = bitLenHi & 0xff;
+    buf[paddedLen - 4] = (bitLenLo >>> 24) & 0xff;
+    buf[paddedLen - 3] = (bitLenLo >>> 16) & 0xff;
+    buf[paddedLen - 2] = (bitLenLo >>> 8) & 0xff;
+    buf[paddedLen - 1] = bitLenLo & 0xff;
+
+    let h0 = 0x6a09e667;
+    let h1 = 0xbb67ae85;
+    let h2 = 0x3c6ef372;
+    let h3 = 0xa54ff53a;
+    let h4 = 0x510e527f;
+    let h5 = 0x9b05688c;
+    let h6 = 0x1f83d9ab;
+    let h7 = 0x5be0cd19;
+
+    const w = new Uint32Array(64);
+    for (let off = 0; off < paddedLen; off += 64) {
+      for (let i = 0; i < 16; i++) {
+        const j = off + i * 4;
+        w[i] = ((buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]) >>> 0;
+      }
+      for (let i = 16; i < 64; i++) {
+        const w15 = w[i - 15];
+        const w2 = w[i - 2];
+        const s0 = (((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3)) >>> 0;
+        const s1 = (((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10)) >>> 0;
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+
+      let a = h0;
+      let b = h1;
+      let c = h2;
+      let d = h3;
+      let e = h4;
+      let f = h5;
+      let g = h6;
+      let h = h7;
+
+      for (let i = 0; i < 64; i++) {
+        const S1 = (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) >>> 0;
+        const ch = ((e & f) ^ ((~e) & g)) >>> 0;
+        const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = (((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) >>> 0;
+        const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        const temp2 = (S0 + maj) >>> 0;
+
+        h = g;
+        g = f;
+        f = e;
+        e = (d + temp1) >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) >>> 0;
+      }
+
+      h0 = (h0 + a) >>> 0;
+      h1 = (h1 + b) >>> 0;
+      h2 = (h2 + c) >>> 0;
+      h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0;
+      h5 = (h5 + f) >>> 0;
+      h6 = (h6 + g) >>> 0;
+      h7 = (h7 + h) >>> 0;
+    }
+
+    const words = [h0, h1, h2, h3, h4, h5, h6, h7];
+    let hex = '';
+    for (let i = 0; i < 8; i++) {
+      hex += (words[i] >>> 0).toString(16).padStart(8, '0');
+    }
+    return hex;
   }
 
   function safeDecodeUriComponent(str) {
@@ -2191,6 +2399,672 @@
     };
   }
 
+  // ── 6a. XKeen One-Shot Bundle, Sanitizers & Command Builders ─────────────
+
+  const ROUTER_HOSTNAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+  const ROUTER_HOST_FORBIDDEN_RE = /[\s'"`$;|&<>(){}\\\r\n]/;
+
+  function packXkeenBundle(payloadObj, gzBytesOptional) {
+    const gzBytes = gzBytesOptional != null ? toByteArray(gzBytesOptional) : null;
+    const useGz = Boolean(gzBytes && gzBytes.length > 0);
+    const rawBytes = useGz ? gzBytes : utf8ToBytes(JSON.stringify(payloadObj));
+    const format = useGz ? 'V1+GZ' : 'V1';
+    const b64 = encodeBase64Bytes(rawBytes);
+    const sha = sha256Hex(b64);
+
+    const outLines = ['#AEGIS1:---BEGIN AEGIS XKEEN ' + format + '---'];
+    for (let i = 0; i < b64.length; i += 64) {
+      outLines.push('#AEGIS1:' + b64.slice(i, i + 64));
+    }
+    outLines.push('#AEGIS1:---SHA256:' + sha + '---');
+    outLines.push('#AEGIS1:---END AEGIS---');
+
+    const text = outLines.join('\n') + '\n';
+    return {
+      text,
+      sha256: sha,
+      format,
+      lines: outLines.length,
+      bytes: text.length,
+    };
+  }
+
+  function unpackXkeenBundle(text, gunzipFnOptional) {
+    if (typeof text !== 'string' || !text.trim()) {
+      return { ok: false, error: 'Пустой пакет конфигурации AEGIS.' };
+    }
+    const rawLines = text.split(/\r?\n/);
+    let format = '';
+    let declaredSha = '';
+    let state = 0; // 0 = before BEGIN, 1 = reading body, 2 = after SHA256, 3 = after END
+    const bodyLines = [];
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i].trim().replace(/^#AEGIS1:/, '').trim();
+      if (!line) continue;
+
+      if (state === 0) {
+        const mBegin = /^---BEGIN AEGIS XKEEN (V1|V1\+GZ)---$/.exec(line);
+        if (mBegin) {
+          format = mBegin[1];
+          state = 1;
+        }
+        continue;
+      }
+
+      if (state === 1) {
+        const mSha = /^---SHA256:([0-9a-fA-F]{64})---$/.exec(line);
+        if (mSha) {
+          declaredSha = mSha[1].toLowerCase();
+          state = 2;
+          continue;
+        }
+        if (line === '---END AEGIS---') {
+          return { ok: false, error: 'В пакете AEGIS отсутствует контрольная сумма SHA-256.' };
+        }
+        if (!/^[A-Za-z0-9+/=]+$/.test(line)) {
+          return { ok: false, error: 'Недопустимые символы в теле пакета AEGIS.' };
+        }
+        bodyLines.push(line);
+        continue;
+      }
+
+      if (state === 2) {
+        if (line === '---END AEGIS---') {
+          state = 3;
+          break;
+        }
+        return { ok: false, error: 'Ожидался маркер завершения ---END AEGIS--- после SHA-256.' };
+      }
+    }
+
+    if (state !== 3 || !format || !declaredSha) {
+      return { ok: false, error: 'Пакет AEGIS неполный или повреждён (нет маркеров BEGIN/SHA256/END).' };
+    }
+    const joinedB64 = bodyLines.join('');
+    if (!joinedB64) {
+      return { ok: false, error: 'Пустое тело пакета AEGIS.' };
+    }
+
+    // Verify SHA-256 strictly BEFORE decoding Base64 or parsing JSON.
+    const actualSha = sha256Hex(joinedB64);
+    if (actualSha !== declaredSha) {
+      return { ok: false, error: 'Контрольная сумма SHA-256 пакета не совпала (пакет повреждён или изменён).' };
+    }
+
+    const decoded = decodeBase64Bytes(joinedB64);
+    if (!decoded.ok) {
+      return { ok: false, error: 'Ошибка декодирования Base64 в пакете AEGIS.' };
+    }
+
+    let jsonText;
+    if (format === 'V1+GZ') {
+      if (typeof gunzipFnOptional !== 'function') {
+        return { ok: false, error: 'Для пакета V1+GZ требуется функция распаковки gzip.' };
+      }
+      try {
+        const unzipped = gunzipFnOptional(decoded.bytes);
+        if (typeof unzipped === 'string') {
+          jsonText = unzipped;
+        } else {
+          const ub = toByteArray(unzipped);
+          if (!ub) return { ok: false, error: 'Функция распаковки gzip вернула некорректные данные.' };
+          jsonText = bytesToUtf8(ub);
+        }
+      } catch (e) {
+        return { ok: false, error: 'Ошибка распаковки gzip пакета AEGIS.' };
+      }
+    } else {
+      jsonText = bytesToUtf8(decoded.bytes);
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(jsonText);
+    } catch (e) {
+      return { ok: false, error: 'Повреждённый JSON внутри пакета AEGIS.' };
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'Некорректная структура JSON внутри пакета AEGIS.' };
+    }
+    return {
+      ok: true,
+      format,
+      sha256: actualSha,
+      payload,
+    };
+  }
+
+  function normalizeRouterHost(raw) {
+    if (raw == null) return { ok: true, host: '192.168.1.1' };
+    const str = String(raw);
+    if (/[\r\n]/.test(str)) {
+      return { ok: false, host: '192.168.1.1', error: 'Некорректный адрес роутера: запрещены переносы строк.' };
+    }
+    const s = str.trim();
+    if (!s) return { ok: true, host: '192.168.1.1' };
+    if (s.length > 64 || s.startsWith('-') || ROUTER_HOST_FORBIDDEN_RE.test(s)) {
+      return {
+        ok: false,
+        host: '192.168.1.1',
+        error: 'Некорректный адрес роутера: допустимы только IPv4, IPv6 или ASCII-имя хоста (до 64 символов).',
+      };
+    }
+    if (s.includes(':')) {
+      if (/^[0-9a-fA-F:]+$/.test(s) && isValidIPv6(s)) {
+        return { ok: true, host: s };
+      }
+      return {
+        ok: false,
+        host: '192.168.1.1',
+        error: 'Некорректный IPv6-адрес роутера (указывайте без квадратных скобок, например fd00::1).',
+      };
+    }
+    if (/^\d+(?:\.\d+)*$/.test(s)) {
+      if (isValidIPv4(s)) return { ok: true, host: s };
+      return {
+        ok: false,
+        host: '192.168.1.1',
+        error: 'Некорректный IPv4-адрес роутера (пример: 192.168.1.1).',
+      };
+    }
+    if (ROUTER_HOSTNAME_RE.test(s)) {
+      return { ok: true, host: s };
+    }
+    return {
+      ok: false,
+      host: '192.168.1.1',
+      error: 'Некорректный адрес роутера: допустимы только IPv4, IPv6 или ASCII-имя хоста.',
+    };
+  }
+
+  function normalizeRouterPort(raw) {
+    if (raw == null) return { ok: true, port: 222 };
+    if (typeof raw === 'number') {
+      if (Number.isInteger(raw) && raw >= 1 && raw <= 65535) {
+        return { ok: true, port: raw };
+      }
+      return {
+        ok: false,
+        port: 222,
+        error: 'Некорректный SSH-порт роутера (укажите целое число от 1 до 65535).',
+      };
+    }
+    const str = String(raw);
+    if (/[\r\n]/.test(str)) {
+      return {
+        ok: false,
+        port: 222,
+        error: 'Некорректный SSH-порт роутера (укажите целое число от 1 до 65535).',
+      };
+    }
+    const s = str.trim();
+    if (!s) return { ok: true, port: 222 };
+    if (!/^\d{1,5}$/.test(s)) {
+      return {
+        ok: false,
+        port: 222,
+        error: 'Некорректный SSH-порт роутера (укажите целое число от 1 до 65535).',
+      };
+    }
+    const num = Number(s);
+    if (!Number.isInteger(num) || num < 1 || num > 65535) {
+      return {
+        ok: false,
+        port: 222,
+        error: 'Некорректный SSH-порт роутера (укажите целое число от 1 до 65535).',
+      };
+    }
+    return { ok: true, port: num };
+  }
+
+  function normalizeLocalSetupUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const s = raw.trim();
+    if (!s || s.length > 256) return '';
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/[A-Za-z0-9._~/-]*)?$/.test(s)) {
+      return '';
+    }
+    return s;
+  }
+
+  function buildXkeenOneshot(opts = {}) {
+    const res = buildXkeenFiles(opts);
+    const hostRes = normalizeRouterHost(opts.routerHost);
+    const portRes = normalizeRouterPort(opts.routerPort);
+    const errors = res.errors.slice();
+    const warnings = res.warnings.slice();
+    if (!hostRes.ok) errors.push(hostRes.error);
+    if (!portRes.ok) errors.push(portRes.error);
+
+    const routerHost = hostRes.host;
+    const routerPort = portRes.port;
+    const scope = (opts.scope === 'all' || opts.scope === 'policy') ? opts.scope : 'device';
+    const act = opts.act === 'block' ? 'block' : 'direct';
+    const lists = Array.isArray(opts.lists) ? opts.lists : [];
+    const pubBase = normalizePubBase(opts.pubBase);
+    const cronRaw = typeof opts.cron === 'string' ? opts.cron.trim() : '';
+    const cron = /^[0-9*,\/-]+\s+[0-9*,\/-]+\s+\*\s+\*\s+\*$/.test(cronRaw)
+      ? cronRaw.replace(/\s+/g, ' ')
+      : '17 4 * * *';
+    const ok = Boolean(res.ok && hostRes.ok && portRes.ok);
+    const offlineScriptName = 'aegis-xkeen-oneshot.sh';
+
+    if (!ok) {
+      return {
+        ok: false,
+        errors,
+        warnings,
+        suggestCore: res.suggestCore,
+        validNodes: res.validNodes,
+        files: res.files,
+        byName: res.byName,
+        inboundMode: res.inboundMode,
+        scope,
+        routerHost,
+        routerPort,
+        bundle: null,
+        macosLinuxCmd: '',
+        windowsPsCmd: '',
+        routerSshCmd: '',
+        guidedBootstrapCmd: '',
+        guidedBundle: null,
+        offlineScriptName,
+        offlineMacCmd: '',
+        offlineWinCmd: '',
+        buildOfflineScript: () => '',
+      };
+    }
+
+    const filesMap = {};
+    for (let i = 0; i < res.files.length; i++) {
+      filesMap[res.files[i].filename] = res.files[i].content;
+    }
+
+    const payload = {
+      v: 1,
+      mode: 'lazy',
+      scope,
+      inbound: res.inboundMode,
+      autoUpdate: opts.autoUpdate !== false,
+      autoStart: opts.autoStart !== false,
+      pubBase,
+      needSiteDat: opts.dom !== false,
+      needIpDat: opts.ip !== false,
+      cron,
+      files: filesMap,
+    };
+    const guidedPayload = Object.assign({}, payload, { mode: 'guided' });
+
+    const bundle = packXkeenBundle(payload, opts.gzBytes || null);
+    const guidedBundle = packXkeenBundle(guidedPayload, opts.gzBytes || null);
+    const pin = getXkeenSetupPin();
+    const localUrl = normalizeLocalSetupUrl(opts.localSetupUrl);
+    const bundleBody = bundle.text.replace(/\n$/, '');
+
+    const needRuCheck = act === 'direct' && lists.some((item) => {
+      const tag = String(item || '').trim().toLowerCase();
+      return tag === 'yandex' || tag === 'whitelist';
+    });
+
+    // Helper lines to download setup script into a POSIX path variable (e.g. "$T/s.sh" or "$F").
+    function shFetchLines(targetVar) {
+      const lines = [];
+      if (localUrl) {
+        lines.push("U0='" + localUrl + "'");
+        lines.push('curl -fsSL --max-time 30 -o ' + targetVar + ' "$U0" \\');
+        lines.push('  || curl -fsSL --proto \'=https\' --tlsv1.2 --max-time 30 -o ' + targetVar + ' "$U1" \\');
+      } else {
+        lines.push('curl -fsSL --proto \'=https\' --tlsv1.2 --max-time 30 -o ' + targetVar + ' "$U1" \\');
+      }
+      lines.push('  || curl -fsSL --proto \'=https\' --tlsv1.2 --max-time 30 -o ' + targetVar + ' "$U2" \\');
+      lines.push('  || { echo "Ошибка: не удалось скачать aegis-xkeen-setup.sh" >&2; exit 1; }');
+      return lines;
+    }
+
+    // (a) macOS / Linux 1-paste Lazy Mode command (ControlMaster 1 password, client-side check).
+    const macLines = [
+      '(',
+      'set -eu',
+      'umask 077',
+      "H='" + routerHost + "'",
+      "P='" + routerPort + "'",
+      "C='" + pin.commit + "'",
+      "S_SHA='" + pin.sha256 + "'",
+      'U1="https://raw.githubusercontent.com/anten-ka/aegis/$C/scripts/aegis-xkeen-setup.sh"',
+      "U2='" + pin.pagesUrl + "'",
+      'T=$(mktemp -d "${TMPDIR:-/tmp}/aegis-xk.XXXXXX")',
+      'R="/tmp/.aegis-remote.$$"',
+      'rssh() {',
+      '  ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '    -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '}',
+      'cleanup() {',
+      '  if [ -S "$T/cm" ]; then',
+      '    ssh -p "$P" -o ControlMaster=no -o BatchMode=yes -o "ControlPath=$T/cm" "root@$H" \\',
+      '      "if [ -f \'$R/b.aegis\' ]; then : > \'$R/b.aegis\'; fi; rm -rf \'$R\'" >/dev/null 2>&1 || true',
+      '    ssh -O exit -p "$P" -o "ControlPath=$T/cm" "root@$H" >/dev/null 2>&1 || true',
+      '  fi',
+      '  for f in "$T/b.aegis" "$T/s.sh"; do',
+      '    if [ -f "$f" ]; then : > "$f"; fi',
+      '  done',
+      '  rm -rf "$T"',
+      '}',
+      'trap cleanup EXIT',
+      "trap 'exit 129' HUP",
+      "trap 'exit 130' INT",
+      "trap 'exit 143' TERM",
+      'ISP_V4=$(curl -4 -fsS --max-time 5 https://icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
+      "cat <<'AEGIS_BUNDLE_EOF' > \"$T/b.aegis\"",
+      bundleBody,
+      'AEGIS_BUNDLE_EOF',
+      'chmod 600 "$T/b.aegis"',
+    ].concat(shFetchLines('"$T/s.sh"'), [
+      'if command -v sha256sum >/dev/null 2>&1; then',
+      '  S_GOT=$(sha256sum "$T/s.sh" | awk \'{print $1}\')',
+      'else',
+      '  S_GOT=$(shasum -a 256 "$T/s.sh" | awk \'{print $1}\')',
+      'fi',
+      '[ "$S_GOT" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+      'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
+      'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
+      'RC=0',
+      'rssh "sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\'" || RC=$?',
+      'if [ "$RC" -eq 20 ]; then',
+      '  echo "Создайте политику xkeen в веб-интерфейсе роутера, добавьте устройство и повторите."',
+      '  exit 0',
+      'fi',
+      'if [ "$RC" -ne 0 ]; then',
+      '  echo "Этап 1 завершился с ошибкой (код $RC). Изменения не применены или откатаны." >&2',
+      '  exit "$RC"',
+      'fi',
+      'sleep 2',
+      'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
+      'CF_IP=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
+      'OK=1',
+      'if [ -z "$CF" ] || [ -z "$CF_IP" ]; then OK=0; fi',
+    ]);
+    if (scope !== 'policy') {
+      macLines.push('if [ "$OK" -eq 1 ] && [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then OK=0; fi');
+    }
+    if (needRuCheck) {
+      macLines.push(
+        'if [ "$OK" -eq 1 ]; then',
+        '  RU=$(curl -4 -fsSI --max-time 8 -o /dev/null -w \'%{http_code}\' https://ya.ru 2>/dev/null || true)',
+        '  case "$RU" in 200|301|302) ;; *) OK=0 ;; esac',
+        'fi',
+      );
+    }
+    macLines.push(
+      'if [ "$OK" -eq 1 ]; then',
+      '  rssh "sh \'$R/s.sh\' --commit"',
+      '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_IP)."',
+      'else',
+      '  rssh "sh \'$R/s.sh\' --abort" || true',
+      '  echo "Проверка с этого ПК не прошла (было: ${ISP_V4:-?}, стало: ${CF_IP:-?}) — выполнен откат." >&2',
+      '  echo "Для диагностики по SSH выполните: aegis-xkeen-diag" >&2',
+      '  exit 1',
+      'fi',
+      ')',
+    );
+    const macosLinuxCmd = macLines.join('\n') + '\n';
+
+    // (b) Windows PowerShell 5.1 & 7 single-process SSH command (<3 KB without bundle).
+    const psLines = [
+      '& {',
+      "$ErrorActionPreference='Stop'",
+      "$H='" + routerHost + "';$P=" + routerPort,
+      "$S='" + pin.sha256 + "'",
+      "$U1='https://raw.githubusercontent.com/anten-ka/aegis/'+",
+      " '" + pin.commit + "/scripts/aegis-xkeen-setup.sh'",
+      "$U2='" + pin.pagesUrl + "'",
+      "$T=Join-Path $env:TEMP ('aegis-xk-'+[guid]::NewGuid().ToString('N'))",
+      'md $T -Force|Out-Null;$p=$null',
+      'try{',
+      ' $sp="$T\\s.sh";$c={try{(& curl.exe -4 @args 2>$null)-join "`n"}catch{\'\'}}',
+    ];
+    if (localUrl) {
+      psLines.push(
+        " $U0='" + localUrl + "'",
+        ' try{& curl.exe -fsSL --max-time 30 -o $sp $U0;if($LASTEXITCODE){del $sp -ea 0}}catch{}',
+      );
+    }
+    psLines.push(
+      ' foreach($u in $U1,$U2){if(Test-Path $sp){break};try{',
+      "  & curl.exe -fsSL --proto '=https' --tlsv1.2 --max-time 30 -o $sp $u",
+      '  if($LASTEXITCODE){del $sp -ea 0}}catch{}}',
+      " if(-not(Test-Path $sp)){throw 'Не скачать setup.sh'}",
+      " if((Get-FileHash -Algorithm SHA256 $sp).Hash.ToLower() -ne $S){throw 'SHA-256 не совпал'}",
+      ' $isp=(&$c -fsS --max-time 5 https://icanhazip.com).Trim()',
+      " $B=@'",
+      bundleBody,
+      "'@",
+      " $rc='umask 077;D=/tmp/.aegis-win.$$;mkdir -p $D;'+",
+      "  'trap '': >$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;'+",
+      "  'r(){ while IFS= read -r l;do [ \"$l\" = \"$1\" ]&&break;printf \"%s\\n\" \"$l\";done>\"$2\"; };'+",
+      "  'r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;'+",
+      "  '[ \"$(sha256sum $D/s.sh|awk ''{print $1}'')\" = \"'+$S+'\" ]||exit 1;'+",
+      "  'sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
+      ' $u8=[Text.UTF8Encoding]::new($false)',
+      ' $o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
+      ' $o.UseShellExecute=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=$true',
+      ' $o.RedirectStandardError=$false;$o.StandardOutputEncoding=$u8',
+      ' $p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
+      ' $w={param($x)$in.Write($x,0,$x.Length)};$sb=[IO.File]::ReadAllBytes($sp);&$w $sb',
+      " $nl=if($sb[-1] -eq 10){''}else{\"`n\"}",
+      ' &$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n")',
+      ' $in.Flush()',
+      ' while($null -ne ($ln=$p.StandardOutput.ReadLine())){',
+      "  if($ln -eq '__AEGIS_STAGE1_OK__'){",
+      '   sleep 2;$cf=&$c -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace',
+      "   $ip='';if($cf -match '(?m)^ip=(.+)'){$ip=$Matches[1].Trim()};$ok=[bool]$ip",
+    );
+    if (scope !== 'policy') {
+      psLines.push('   if($isp -and $ip -eq $isp){$ok=$false}');
+    }
+    if (needRuCheck) {
+      psLines.push(
+        "   if($ok){$ru=(&$c -fsSI --max-time 8 -o NUL -w '%{http_code}' https://ya.ru).Trim()",
+        "    if($ru -notin '200','301','302'){$ok=$false}}",
+      );
+    }
+    psLines.push(
+      '   &$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Flush();$in.Close()',
+      '   Write-Host $(if($ok){"Готово (IP: $ip)"}else{"Сбой ($isp->$ip), откат"})',
+      "  }elseif($ln -eq '__AEGIS_POLICY_MANUAL__'){",
+      "   Write-Host 'Создайте политику xkeen в веб-интерфейсе роутера';$in.Close()",
+      '  }else{Write-Host $ln}',
+      ' }',
+      ' try{$in.Close()}catch{};$p.WaitForExit()',
+      ' if($p.ExitCode -notin 0,20){throw "Код $($p.ExitCode). См: aegis-xkeen-diag"}',
+      '}finally{',
+      ' if($p){try{$p.Dispose()}catch{}}',
+      ' Remove-Item -Recurse -Force $T -ErrorAction SilentlyContinue',
+      '}',
+      '}',
+    );
+    const windowsPsCmd = psLines.join('\n') + '\n';
+
+    // (c) Direct router SSH / Phone Termius 1-paste command.
+    const routerSshLines = [
+      'HISTFILE=/dev/null; (',
+      'set -eu',
+      'umask 077',
+      "C='" + pin.commit + "'",
+      "S_SHA='" + pin.sha256 + "'",
+      'U1="https://raw.githubusercontent.com/anten-ka/aegis/$C/scripts/aegis-xkeen-setup.sh"',
+      "U2='" + pin.pagesUrl + "'",
+      'B="/tmp/.aegis-b.$$"',
+      'F="/tmp/.aegis-s.$$.sh"',
+      'cleanup() {',
+      '  if [ -f "$B" ]; then : > "$B"; fi',
+      '  if [ -f "$F" ]; then : > "$F"; fi',
+      '  rm -f "$B" "$F"',
+      '}',
+      'trap cleanup EXIT',
+      "trap 'exit 129' HUP",
+      "trap 'exit 130' INT",
+      "trap 'exit 143' TERM",
+      "cat <<'AEGIS_BUNDLE_EOF' > \"$B\"",
+      bundleBody,
+      'AEGIS_BUNDLE_EOF',
+      'chmod 600 "$B"',
+      'if ! command -v curl >/dev/null 2>&1 || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then',
+      '  opkg update && opkg install curl ca-bundle',
+      'fi',
+    ].concat(shFetchLines('"$F"'), [
+      'chmod 700 "$F"',
+      'G=$(sha256sum "$F" | awk \'{print $1}\')',
+      '[ "$G" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+      'sh "$F" --lazy --bundle "$B"',
+      ')',
+    ]);
+    const routerSshCmd = routerSshLines.join('\n') + '\n';
+
+    // (d) Guided 2-button public 0-secret SSH bootstrap command.
+    const guidedLines = [
+      '(',
+      'set -eu',
+      'umask 077',
+      "C='" + pin.commit + "'",
+      "S_SHA='" + pin.sha256 + "'",
+      'U1="https://raw.githubusercontent.com/anten-ka/aegis/$C/scripts/aegis-xkeen-setup.sh"',
+      "U2='" + pin.pagesUrl + "'",
+      'F="/tmp/.aegis-s.$$.sh"',
+      'cleanup() {',
+      '  if [ -f "$F" ]; then : > "$F"; fi',
+      '  rm -f "$F"',
+      '}',
+      'trap cleanup EXIT',
+      "trap 'exit 129' HUP",
+      "trap 'exit 130' INT",
+      "trap 'exit 143' TERM",
+      'if ! command -v curl >/dev/null 2>&1 || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then',
+      '  opkg update && opkg install curl ca-bundle',
+      'fi',
+    ].concat(shFetchLines('"$F"'), [
+      'chmod 700 "$F"',
+      'G=$(sha256sum "$F" | awk \'{print $1}\')',
+      '[ "$G" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+      'sh "$F" --guided',
+      ')',
+    ]);
+    const guidedBootstrapCmd = guidedLines.join('\n') + '\n';
+
+    // (e) Offline desktop upload commands (delete local file ONLY via && after upload succeeds).
+    const offlineMacCmd = [
+      '(',
+      'set -eu',
+      'F="$HOME/Downloads/' + offlineScriptName + '"',
+      'S="/tmp/aegis-cm-$$"',
+      'R="/tmp/.aegis-oneshot-$$.sh"',
+      "H='" + routerHost + "'",
+      "P='" + routerPort + "'",
+      'cleanup() {',
+      '  ssh -O exit -p "$P" -o "ControlPath=$S" "root@$H" >/dev/null 2>&1 || true',
+      '}',
+      'trap cleanup EXIT',
+      '[ -f "$F" ] || { echo "Файл не найден: $F" >&2; exit 1; }',
+      'ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '  -o "ControlPath=$S" "root@$H" \\',
+      '  "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F" \\',
+      '  && rm -f ~/Downloads/' + offlineScriptName,
+      'ssh -t -p "$P" -o "ControlPath=$S" "root@$H" \\',
+      '  "sh \'$R\'; if [ -f \'$R\' ]; then : > \'$R\'; fi; rm -f \'$R\'"',
+      ')',
+    ].join('\n') + '\n';
+
+    const offlineWinCmd = [
+      '& {',
+      "$H = '" + routerHost + "'",
+      '$P = ' + routerPort,
+      '$F = "$env:USERPROFILE\\Downloads\\' + offlineScriptName + '"',
+      'if (-not (Test-Path $F)) { throw "Файл не найден: $F" }',
+      '$R = "/tmp/.aegis-oneshot-$PID.sh"',
+      '$c = "ssh.exe -p $P root@$H `"umask 077; cat > $R && chmod 700 $R`"" +',
+      '  " < `"$F`" && del /f /q `"$F`""',
+      'cmd /c $c',
+      'if ($LASTEXITCODE -eq 0) {',
+      '  ssh.exe -t -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      '}',
+      '}',
+    ].join('\n') + '\n';
+
+    function buildOfflineScript(setupScriptContent) {
+      if (typeof setupScriptContent !== 'string' || !setupScriptContent.trim()) return '';
+      let normalizedSetup = setupScriptContent.replace(/\r\n/g, '\n');
+      if (!normalizedSetup.endsWith('\n')) normalizedSetup += '\n';
+      const embeddedSha = sha256Hex(normalizedSetup);
+      let setupDelim = 'AEGIS_SETUP_EOF';
+      while (normalizedSetup.includes(setupDelim)) setupDelim += '_X';
+      return [
+        '#!/bin/sh',
+        'set -eu',
+        'umask 077',
+        'unset HISTFILE || true',
+        'HISTSIZE=0',
+        'HISTFILESIZE=0',
+        'export HISTSIZE HISTFILESIZE',
+        'W="/tmp/.aegis-off.$$"',
+        'mkdir -p "$W"',
+        'chmod 700 "$W"',
+        'cleanup() {',
+        '  for f in "$W/b.aegis" "$W/s.sh"; do',
+        '    if [ -f "$f" ]; then : > "$f"; fi',
+        '  done',
+        '  rm -rf "$W"',
+        '}',
+        'trap cleanup EXIT',
+        "trap 'exit 129' HUP",
+        "trap 'exit 130' INT",
+        "trap 'exit 143' TERM",
+        "cat <<'" + setupDelim + '\' > "$W/s.sh"',
+        normalizedSetup.slice(0, -1),
+        setupDelim,
+        'chmod 700 "$W/s.sh"',
+        "EXPECTED_SHA='" + embeddedSha + "'",
+        'if command -v sha256sum >/dev/null 2>&1; then',
+        '  GOT_SHA=$(sha256sum "$W/s.sh" | awk \'{print $1}\')',
+        'elif command -v shasum >/dev/null 2>&1; then',
+        '  GOT_SHA=$(shasum -a 256 "$W/s.sh" | awk \'{print $1}\')',
+        'else',
+        '  echo "Ошибка: не найден sha256sum" >&2',
+        '  exit 1',
+        'fi',
+        '[ "$GOT_SHA" = "$EXPECTED_SHA" ] || { echo "Ошибка: SHA-256 встроенного скрипта не совпал" >&2; exit 1; }',
+        "cat <<'AEGIS_BUNDLE_EOF' > \"$W/b.aegis\"",
+        bundleBody,
+        'AEGIS_BUNDLE_EOF',
+        'chmod 600 "$W/b.aegis"',
+        'sh "$W/s.sh" --lazy --bundle "$W/b.aegis"',
+      ].join('\n') + '\n';
+    }
+
+    return {
+      ok: true,
+      errors,
+      warnings,
+      suggestCore: res.suggestCore,
+      validNodes: res.validNodes,
+      files: res.files,
+      byName: res.byName,
+      inboundMode: res.inboundMode,
+      scope,
+      routerHost,
+      routerPort,
+      bundle,
+      macosLinuxCmd,
+      windowsPsCmd,
+      routerSshCmd,
+      guidedBootstrapCmd,
+      guidedBundle,
+      offlineScriptName,
+      offlineMacCmd,
+      offlineWinCmd,
+      buildOfflineScript,
+    };
+  }
+
   // ── 6b. OpenWrt / v2rayA Updater & OpenWrt Xray Builder ──────────────────
 
   function buildOpenWrtUpdaterScript(pubBase, serviceKind = 'openwrt-xray') {
@@ -3960,6 +4834,15 @@
     buildXkeenInbounds,
     buildXkeenConfigJson,
     buildXkeenFiles,
+    utf8ToBytes,
+    sha256Hex,
+    encodeBase64Bytes,
+    packXkeenBundle,
+    unpackXkeenBundle,
+    normalizeRouterHost,
+    normalizeRouterPort,
+    getXkeenSetupPin,
+    buildXkeenOneshot,
     buildOpenWrtUpdaterScript,
     buildOpenWrtXrayFiles,
     buildV2rayARules,
