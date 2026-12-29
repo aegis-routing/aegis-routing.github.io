@@ -2846,7 +2846,7 @@
       "$T=\"$env:TEMP\\aegis-$([guid]::NewGuid().ToString('N'))\"",
       'md $T -Force|Out-Null;$p=$null',
       'try{',
-      ' $sp="$T\\s.sh";$c={try{(& curl.exe -4 @args 2>$null)-join "`n"}catch{\'\'}}',
+      ' $sp="$T\\s.sh";$c={try{(& curl.exe -4 -fsSL --max-time 8 @args 2>$null)-join "`n"}catch{\'\'}}',
     ];
     if (localUrl) {
       psLines.push(
@@ -2858,9 +2858,9 @@
       ' foreach($u in $U1,$U2){if(Test-Path $sp){break};try{',
       "  & curl.exe -fsSL --proto '=https' --tlsv1.2 --max-time 30 -o $sp $u",
       '  if($LASTEXITCODE){del $sp -ea 0}}catch{}}',
-      " if(-not(Test-Path $sp)){throw 'Не скачать setup.sh'}",
-      " if((Get-FileHash -Algorithm SHA256 $sp).Hash.ToLower() -ne $S){throw 'SHA-256 не совпал'}",
-      ' $isp=(&$c -fsS --max-time 5 https://icanhazip.com).Trim()',
+      " if(!(Test-Path $sp)){throw 'Не скачать setup.sh'}",
+      " if((Get-FileHash -a SHA256 $sp).Hash.ToLower() -ne $S){throw 'SHA-256 не совпал'}",
+      ' $isp=(&$c https://icanhazip.com).Trim()',
       " $B=@'",
       bundleBody,
       "'@",
@@ -2885,28 +2885,28 @@
       "  if($ln -match '^__AEGIS_WAN_IP__=(.+)$'){$wip=$Matches[1].Trim()}",
       "  elseif($ln -match '^__AEGIS_VPN_IP__=(.+)$'){$vip=$Matches[1].Trim()}",
       "  elseif($ln -eq '__AEGIS_STAGE1_OK__'){",
-      '   sleep 2;$cf=&$c -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace',
+      '   sleep 2;$cf=&$c https://cloudflare.com/cdn-cgi/trace',
       "   $ip='';if($cf -match '(?m)^ip=(.+)'){$ip=$Matches[1].Trim()};$ok=[bool]$ip",
     );
     if (scope !== 'policy') {
       psLines.push(
-        "   if($ok){$ok=if($vip -and (($vip -split ',') -contains $ip)){$true}elseif($wip){$ip -ne $wip}elseif($vip){$false}else{-not($isp -and $ip -eq $isp)}}",
+        "   if($ok){$ok=if($vip -and $ip -in ($vip -split ',')){$true}elseif($wip){$ip -ne $wip}elseif($vip){$false}else{!($isp -and $ip -eq $isp)}}",
       );
     }
     if (needRuCheck) {
       psLines.push(
-        '   if($ok){$rb=&$c -fsSL --max-time 8 https://yandex.ru/internet',
-        '    if(-not $rb){$ok=$false}',
+        '   if($ok){$rb=&$c https://yandex.ru/internet',
+        '    if(!$rb){$ok=$false}',
         "    elseif($rb -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){if($Matches[1] -eq $ip){$ok=$false}}",
-        "    else{if((&$c -fsSL --max-time 8 -o NUL -w '%{http_code}' https://ya.ru).Trim() -notmatch '^2'){$ok=$false}}}",
+        "    else{if((&$c -o NUL -w '%{http_code}' https://ya.ru).Trim() -notmatch '^2'){$ok=$false}}}",
       );
     }
     psLines.push(
       '   try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Flush();$in.Close()}catch [IO.IOException]{}',
-      '   Write-Host $(if($ok){"Готово (IP: $ip)"}else{"Сбой ($isp->$ip), откат"})',
+      '   echo $(if($ok){"Готово (IP: $ip)"}else{"Сбой ($isp->$ip), откат"})',
       "  }elseif($ln -eq '__AEGIS_POLICY_MANUAL__'){",
-      "   Write-Host 'Создайте политику xkeen в веб-интерфейсе роутера';$in.Close()",
-      '  }else{Write-Host $ln}',
+      "   echo 'Создайте политику xkeen в веб-интерфейсе роутера';$in.Close()",
+      '  }else{echo $ln}',
       ' }',
       ' try{$in.Close()}catch{};$p.WaitForExit()',
       ' if($p.ExitCode -notin 0,20){throw "Код $($p.ExitCode). См: aegis-xkeen-diag"}',
