@@ -2188,11 +2188,15 @@ function buildConfiguratorPanel(kind, my) {
               const setupText = await r.text();
               if (typeof oneshot.buildOfflineScript !== 'function') throw new Error('offline builder unavailable');
               const offlineScript = oneshot.buildOfflineScript(setupText);
+              if (!offlineScript) throw new Error('SHA-256 mismatch for aegis-xkeen-setup.sh');
               downloadTextFile(offName, offlineScript, 'text/x-shellscript;charset=utf-8');
             } catch (e) {
               if (my !== gen) return;
               const retry = retryBtn(() => runOfflineDownload());
-              offStatus.replaceChildren(alBtns('plain', 'info', '', [retry], 'Не удалось скачать шаблон ./scripts/aegis-xkeen-setup.sh. Проверьте сеть и повторите.'));
+              const errMsg = e && /SHA-256/i.test(String(e.message || ''))
+                ? 'Контрольная сумма SHA-256 шаблона ./scripts/aegis-xkeen-setup.sh не совпала (подмена или устаревший кэш). Обновите страницу и повторите.'
+                : 'Не удалось скачать шаблон ./scripts/aegis-xkeen-setup.sh. Проверьте сеть и повторите.';
+              offStatus.replaceChildren(alBtns('plain', 'info', '', [retry], errMsg));
             } finally {
               offBtn.removeAttribute('aria-busy');
               offBusy = false;
@@ -3529,7 +3533,11 @@ function renderOut() {
           ok(outcome),
         );
       }
-      more.push(ipNote(), note('Правило force-proxy-redirect / force-proxy-tproxy стоит первым в 05_routing.json, чтобы сохранить принудительный VPN (DSCP 61) в XKeen 2.3+.'));
+      more.push(
+        ipNote(),
+        note('Правило force-proxy-redirect / force-proxy-tproxy стоит первым в 05_routing.json, чтобы сохранить принудительный VPN (DSCP 61) в XKeen 2.3+.'),
+        note('DNS в XKeen (proxy_dns="off"): 02_dns.json используется только для внутренних проверок IP-правил Xray (IPIfNonMatch), а не для LAN-клиентов. Не включайте xkeen -dns on — для защиты DNS сети настройте DoH/DoT в веб-интерфейсе Keenetic («Интернет-фильтры → Настройка DNS»).'),
+      );
       src = { chip: 'по документации XKeen 2.3', t: 'Структура /opt/etc/xray/configs/, каталог /opt/etc/xray/dat/, автообновление xkeen.json и команды xkeen -xtest / -restart / -ug / -ugc — по официальной документации XKeen и Xray-core.' };
       break;
     }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
@@ -8071,11 +8072,25 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
 
     // 4. POSIX syntax verification on all POSIX commands & buildOfflineScript(setupScriptContent)
     const offlineScript = multiRes.buildOfflineScript(setupText);
+    assert.ok(offlineScript.length > 0, 'buildOfflineScript must accept exact pinned setup script');
+    assert.equal(
+      multiRes.buildOfflineScript('#!/bin/sh\necho tampered\n'),
+      '',
+      'buildOfflineScript must hard-reject tampered/unpinned setup script (#5)',
+    );
     assertPosixSyntaxOk(multiRes.macosLinuxCmd, 'macosLinuxCmd');
     assertPosixSyntaxOk(multiRes.routerSshCmd, 'routerSshCmd');
     assertPosixSyntaxOk(multiRes.guidedBootstrapCmd, 'guidedBootstrapCmd');
     assertPosixSyntaxOk(multiRes.offlineMacCmd, 'offlineMacCmd');
     assertPosixSyntaxOk(offlineScript, 'buildOfflineScript(setupScriptContent)');
+
+    // 4b. offlineWinCmd must be native PowerShell without cmd /c, space/special-char safe (#8)
+    assert.ok(!multiRes.offlineWinCmd.includes('cmd /c'), 'offlineWinCmd must NOT use cmd /c (#8)');
+    assert.ok(multiRes.offlineWinCmd.includes('Test-Path -LiteralPath $F'), 'offlineWinCmd must use -LiteralPath');
+    assert.ok(multiRes.offlineWinCmd.includes('[IO.File]::ReadAllBytes($F)'), 'offlineWinCmd must read bytes natively');
+    assert.ok(multiRes.offlineWinCmd.includes('StandardInput.BaseStream'), 'offlineWinCmd must write to ssh.exe BaseStream');
+    assert.ok(multiRes.offlineWinCmd.includes('catch [IO.IOException]'), 'offlineWinCmd must catch IOException');
+    assert.ok(multiRes.offlineWinCmd.includes('Remove-Item -LiteralPath $F -Force'), 'offlineWinCmd must delete $F via -LiteralPath only on exit 0');
 
     // 5. Security invariants on commands
     assert.ok(
@@ -8091,17 +8106,30 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
     assert.ok(multiRes.macosLinuxCmd.includes(pin.commit), 'macosLinuxCmd must embed exact pinned commit');
     assert.ok(multiRes.macosLinuxCmd.includes('--two-phase --stage1'), 'macosLinuxCmd must invoke --two-phase --stage1');
     assert.ok(multiRes.macosLinuxCmd.includes('--commit') && multiRes.macosLinuxCmd.includes('--abort'));
+    assert.ok(multiRes.macosLinuxCmd.includes('__AEGIS_VPN_IP__='), 'macosLinuxCmd must capture __AEGIS_VPN_IP__ (#2)');
+    assert.ok(multiRes.macosLinuxCmd.includes(": > '$R/b.aegis'"), 'macosLinuxCmd must scrub $R/b.aegis inside --stage1 remote command (#12)');
 
     assert.ok(multiRes.guidedBootstrapCmd.includes(pin.sha256), 'guidedBootstrapCmd must embed pinned SHA-256');
     assert.ok(!multiRes.guidedBootstrapCmd.includes('11111111-2222-4333-8444-555555555555'), 'guidedBootstrapCmd must have 0 secrets');
     assert.ok(!multiRes.guidedBootstrapCmd.includes('SecretTrojanPass99'), 'guidedBootstrapCmd must have 0 secrets');
 
     assert.ok(offlineScript.includes(pin.sha256), 'buildOfflineScript must embed exact setup script SHA-256');
+    assert.ok(offlineScript.includes('coreutils-sha256sum'), 'buildOfflineScript must bootstrap coreutils-sha256sum on fresh Entware (#3)');
 
     // 6. windowsPsCmd exact SHA-256, < 3500 chars excluding bundle, markers & live stdin framing check
-    assert.ok(multiRes.windowsPsCmd.includes(pin.sha256), 'windowsPsCmd must embed exact pinned SHA-256');
-    assert.ok(multiRes.windowsPsCmd.includes(pin.commit), 'windowsPsCmd must embed exact pinned commit');
-    const winWithoutBundle = multiRes.windowsPsCmd.replace(multiRes.bundle.text.replace(/\n$/, ''), '');
+    const directRes = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      inboundMode: 'hybrid',
+      scope: 'device',
+    });
+    assert.ok(directRes.windowsPsCmd.includes(pin.sha256), 'windowsPsCmd must embed exact pinned SHA-256');
+    assert.ok(directRes.windowsPsCmd.includes(pin.commit), 'windowsPsCmd must embed exact pinned commit');
+    const winWithoutBundle = directRes.windowsPsCmd.replace(directRes.bundle.text.replace(/\n$/, ''), '');
     assert.ok(
       winWithoutBundle.length < 3500,
       `windowsPsCmd excluding bundle must be < 3500 chars (got ${winWithoutBundle.length})`,
@@ -8110,37 +8138,307 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       '__AEGIS_END_SCRIPT__',
       '__AEGIS_END_BUNDLE__',
       '--wait-stdin-verdict',
+      '__AEGIS_VPN_IP__',
       '__AEGIS_STAGE1_OK__',
       '__AEGIS_POLICY_MANUAL__',
       'RedirectStandardError=$false',
+      '[Text.UTF8Encoding]::new($false)',
+      'catch [IO.IOException]',
+      'coreutils-sha256sum',
+      'https://yandex.ru/internet',
     ]) {
-      assert.ok(multiRes.windowsPsCmd.includes(marker), `windowsPsCmd missing required marker: ${marker}`);
+      assert.ok(directRes.windowsPsCmd.includes(marker), `windowsPsCmd missing required marker: ${marker}`);
     }
 
-    // Live /bin/sh verification of Windows stdin framing loop with real setup script + bundle + COMMIT
+    // Live /bin/sh + /bin/dash verification of Windows remote $rc: missing sha256sum bootstrap via mock opkg + UTF-8 no-BOM/LF + COMMIT preserved (#3, #8)
     const setupBuf = fs.readFileSync(setupScriptLocalPath);
     const nl = setupBuf[setupBuf.length - 1] === 10 ? '' : '\n';
     const framedInput = Buffer.concat([
       setupBuf,
       Buffer.from(
-        nl + '__AEGIS_END_SCRIPT__\n' + multiRes.bundle.text.replace(/\n$/, '').replace(/\r\n/g, '\n') + '\n__AEGIS_END_BUNDLE__\nCOMMIT\n',
+        nl + '__AEGIS_END_SCRIPT__\n' + directRes.bundle.text.replace(/\n$/, '').replace(/\r\n/g, '\n') + '\n__AEGIS_END_BUNDLE__\nCOMMIT\n',
         'utf8',
       ),
     ]);
-    const framingProbe = [
-      'umask 077; D=$(mktemp -d /tmp/aegis-frame.XXXXXX); trap \'rm -rf "$D"\' EXIT;',
-      'r(){ while IFS= read -r l;do [ "$l" = "$1" ]&&break;printf "%s\\n" "$l";done>"$2"; };',
-      'r __AEGIS_END_SCRIPT__ "$D/s.sh"; r __AEGIS_END_BUNDLE__ "$D/b.aegis";',
-      'if command -v sha256sum >/dev/null 2>&1; then S=$(sha256sum "$D/s.sh"|awk \'{print $1}\'); else S=$(shasum -a 256 "$D/s.sh"|awk \'{print $1}\'); fi;',
-      'IFS= read -r V || V="";',
-      'printf "%s\\n%s\\n%s\\n" "$S" "$(wc -c < "$D/b.aegis" | tr -d " ")" "$V"',
-    ].join('');
-    const frameRes = cp.spawnSync('/bin/sh', ['-c', framingProbe], { input: framedInput, encoding: 'utf8' });
-    assert.equal(frameRes.status, 0, `Windows stdin framing probe failed: ${frameRes.stderr}`);
-    const [gotSha, gotBundleBytes, gotVerdict] = frameRes.stdout.trim().split('\n');
-    assert.equal(gotSha, pin.sha256, 'Windows stdin framing must preserve exact SHA-256 of aegis-xkeen-setup.sh');
-    assert.equal(Number(gotBundleBytes), Buffer.byteLength(multiRes.bundle.text, 'utf8'));
-    assert.equal(gotVerdict, 'COMMIT');
+    // Extract exact $rc from windowsPsCmd
+    const rcChunks = directRes.windowsPsCmd
+      .split('\n')
+      .filter((l) => /^ \$rc=|^  '/.test(l))
+      .map((l) => l.replace(/^ \$rc=/, '').replace(/^  /, '').replace(/\+$/, '').trim())
+      .map((s) => s.replace(/^'|'$/g, '').replace(/''/g, "'"));
+    const extractedRc = rcChunks.join('').replace(/'\+\$S\+'/g, pin.sha256);
+    assert.ok(extractedRc.includes('coreutils-sha256sum'), 'Extracted $rc must include coreutils-sha256sum bootstrap');
+
+    const winTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-winrc-'));
+    try {
+      const fakeBin = path.join(winTmp, 'bin');
+      fs.mkdirSync(fakeBin);
+      const realShasum = cp.spawnSync('which', ['shasum'], { encoding: 'utf8' }).stdout.trim() || '/usr/bin/shasum';
+      // Symlink only minimal POSIX tools (DELIBERATELY omitting sha256sum & shasum!)
+      for (const tool of ['mkdir', 'rm', 'chmod', 'printf', 'cat', 'wc', 'tr']) {
+        const p = cp.spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+        if (p && fs.existsSync(p)) fs.symlinkSync(p, path.join(fakeBin, tool));
+      }
+      // Mock opkg: consumes stdin if NOT redirected (to catch missing </dev/null!) and installs sha256sum
+      const mockOpkg = path.join(fakeBin, 'opkg');
+      fs.writeFileSync(
+        mockOpkg,
+        `#!/bin/sh
+if [ "$1" = "install" ] && [ "$2" = "coreutils-sha256sum" ]; then
+  printf '#!/bin/sh\\nexec "${realShasum}" -a 256 "$@"\\n' > "${fakeBin}/sha256sum"
+  chmod 755 "${fakeBin}/sha256sum"
+fi
+# Read stdin if any were accidentally passed (must be /dev/null!)
+IFS= read -r _stolen || true
+[ -z "$_stolen" ] || { echo "BUG: opkg stole stdin: $_stolen" >&2; exit 99; }
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      // Replace final `sh $D/s.sh ...` with a probe printing the remaining stdin verdict & bundle size
+      const patchedRc = extractedRc.replace(
+        'sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis',
+        'IFS= read -r V || V=""; printf "OK|%s|%s\\n" "$(wc -c < "$D/b.aegis" | tr -d " ")" "$V"',
+      );
+      const shellBin = fs.existsSync('/bin/dash') ? '/bin/dash' : '/bin/sh';
+      const rcRes = cp.spawnSync(shellBin, ['-c', patchedRc], {
+        input: framedInput,
+        encoding: 'utf8',
+        env: { PATH: fakeBin },
+      });
+      assert.equal(rcRes.status, 0, `Windows $rc fresh-Entware sha256sum bootstrap failed: ${rcRes.stderr}`);
+      const [statusTag, bBytes, gotVerdict] = rcRes.stdout.trim().split('|');
+      assert.equal(statusTag, 'OK');
+      assert.equal(Number(bBytes), Buffer.byteLength(directRes.bundle.text, 'utf8'));
+      assert.equal(gotVerdict, 'COMMIT', 'opkg </dev/null must leave COMMIT intact on stdin');
+      assert.ok(fs.existsSync(path.join(fakeBin, 'sha256sum')), 'mock opkg must have installed sha256sum');
+
+      // Also test buildOfflineScript fresh-Entware sha256sum bootstrap (#3)
+      const offBin = path.join(winTmp, 'offbin');
+      fs.mkdirSync(offBin);
+      for (const tool of ['mkdir', 'rm', 'chmod', 'awk', 'cat']) {
+        const p = cp.spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+        if (p && fs.existsSync(p)) fs.symlinkSync(p, path.join(offBin, tool));
+      }
+      fs.writeFileSync(
+        path.join(offBin, 'opkg'),
+        `#!/bin/sh
+if [ "$1" = "install" ] && [ "$2" = "coreutils-sha256sum" ]; then
+  printf '#!/bin/sh\\nexec "${realShasum}" -a 256 "$@"\\n' > "${offBin}/sha256sum"
+  chmod 755 "${offBin}/sha256sum"
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      // Intercept final `sh "$W/s.sh" --lazy --bundle "$W/b.aegis"` in offlineScript
+      const patchedOff = offlineScript.replace(
+        'sh "$W/s.sh" --lazy --bundle "$W/b.aegis"',
+        'printf "OFFLINE_OK:%s\\n" "$GOT_SHA"',
+      );
+      const offRes = cp.spawnSync(shellBin, ['-c', patchedOff], {
+        encoding: 'utf8',
+        env: { PATH: offBin },
+      });
+      assert.equal(offRes.status, 0, `buildOfflineScript fresh-Entware sha256sum bootstrap failed: ${offRes.stderr}`);
+      assert.equal(offRes.stdout.trim(), `OFFLINE_OK:${pin.sha256}`);
+    } finally {
+      fs.rmSync(winTmp, { recursive: true, force: true });
+    }
+
+    // 7. Live Mock-SSH E2E execution of macosLinuxCmd (#2, #9, #12, IPv6 fd00::1)
+    function runMacMockSsh(opts) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-macssh-'));
+      try {
+        const binDir = path.join(tmp, 'bin');
+        const remoteRoot = path.join(tmp, 'remote');
+        const logFile = path.join(tmp, 'ssh.log');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(remoteRoot);
+        const osOne = AegisCfg.buildXkeenOneshot({
+          nodes: multiEx.nodes.slice(0, 1),
+          lists: ['yandex', 'vk'],
+          act: 'direct',
+          dom: true,
+          ip: true,
+          dns: 'cf',
+          scope: 'device',
+          routerHost: opts.routerHost || '192.168.1.1',
+          routerPort: 222,
+        });
+        assert.equal(osOne.ok, true);
+
+        // Mock curl: serves setupScriptLocalPath on U1, controlled responses for icanhazip / cloudflare / yandex / ya.ru
+        fs.writeFileSync(
+          path.join(binDir, 'curl'),
+          `#!/bin/sh
+_out=""
+_url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift ;;
+    -w|--max-time|--proto) shift ;;
+    http://*|https://*) _url="$1" ;;
+  esac
+  shift
+done
+case "$_url" in
+  *aegis-xkeen-setup.sh)
+    cp "${setupScriptLocalPath}" "$_out"
+    exit 0
+    ;;
+  https://icanhazip.com)
+    printf '%s\\n' "${opts.ispV4}"
+    exit 0
+    ;;
+  https://cloudflare.com/cdn-cgi/trace)
+    printf 'fl=mock\\nip=%s\\nwarp=off\\n' "${opts.cfIp}"
+    exit 0
+    ;;
+  https://yandex.ru/internet)
+    printf '%s\\n' '${opts.yandexBody}'
+    exit 0
+    ;;
+  https://ya.ru)
+    exit ${opts.yaRuRc ?? 0}
+    ;;
+esac
+exit 22
+`,
+          { mode: 0o755 },
+        );
+
+        // Mock sleep -> instant
+        fs.writeFileSync(path.join(binDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+        // Mock ssh -> records target & executes remote commands mapped into remoteRoot
+        fs.writeFileSync(
+          path.join(binDir, 'ssh'),
+          `#!/bin/sh
+_target=""
+_cmd=""
+_ctrl_exit=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) _ctrl_exit=1; shift ;;
+    -p|-o) shift ;;
+    root@*) _target="$1"; shift; _cmd="$*"; break ;;
+  esac
+  shift
+done
+[ "$_ctrl_exit" -eq 1 ] && exit 0
+printf 'TARGET=%s CMD=%s\\n' "$_target" "$_cmd" >> "${logFile}"
+# Map /tmp/.aegis-remote.* to remoteRoot
+_mapped="$(printf '%s' "$_cmd" | sed "s#/tmp/\\.aegis-remote#${remoteRoot}/aegis-remote#g")"
+case "$_mapped" in
+  *"--two-phase --stage1"*)
+    # Replace sh '<dir>/s.sh' ... with simulated stage1 output while STILL running the rest of the remote command (b.aegis scrub!)
+    _dir="$(printf '%s' "$_mapped" | sed -n "s#.*'\\([^']*/aegis-remote[^']*\\)/s\\.sh'.*#\\1#p")"
+    [ -f "$_dir/b.aegis" ] || { echo "BUG: missing b.aegis before stage1" >&2; exit 98; }
+    _sim_cmd="$(printf '%s' "$_mapped" | sed "s#sh '[^']*/s\\.sh' --lazy --two-phase --stage1 --bundle '[^']*'#(printf '__AEGIS_VPN_IP__=%s\\\\n__AEGIS_STAGE1_OK__\\\\n' '${opts.probeVpnIp}'; exit ${opts.stage1Rc ?? 0})#")"
+    sh -c "$_sim_cmd"
+    _rc=$?
+    if [ -e "$_dir/b.aegis" ]; then
+      echo "BUG: b.aegis NOT scrubbed immediately inside --stage1 remote command" >&2
+      exit 97
+    fi
+    if [ "${opts.dropAfterStage1 ? '1' : '0'}" = "1" ]; then
+      # Verify b.aegis is ALREADY gone before returning simulated SSH disconnect
+      [ ! -e "$_dir/b.aegis" ] && printf 'SCRUBBED_BEFORE_DROP\\n' >> "${logFile}"
+      exit 255
+    fi
+    exit $_rc
+    ;;
+  *"--commit"*)
+    printf 'ACTION=COMMIT\\n' >> "${logFile}"
+    exit 0
+    ;;
+  *"--abort"*)
+    printf 'ACTION=ABORT\\n' >> "${logFile}"
+    exit 0
+    ;;
+  *)
+    sh -c "$_mapped"
+    ;;
+esac
+`,
+          { mode: 0o755 },
+        );
+
+        const res = cp.spawnSync('/bin/sh', ['-c', osOne.macosLinuxCmd], {
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, TMPDIR: tmp },
+        });
+        const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, log };
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
+    // 7a: Happy path (HOME_IP != CF_IP == PROBE_VPN_IP, yandex SSR returns HOME_IP -> --commit)
+    const mHappy = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mHappy.status, 0, `Mock-SSH happy path failed: ${mHappy.stderr}`);
+    assert.ok(mHappy.log.includes('ACTION=COMMIT'), 'Happy path must run --commit');
+
+    // 7b: Re-run while XKeen already active (ISP_V4 == PROBE_VPN_IP == CF_IP, yandex returns HOME_IP -> --commit, NOT --abort!) (#2)
+    const mRerun = runMacMockSsh({
+      ispV4: '198.51.100.42',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mRerun.status, 0, `Mock-SSH re-run with active XKeen must commit: ${mRerun.stderr}`);
+    assert.ok(mRerun.log.includes('ACTION=COMMIT'), 'Re-run with ISP_V4 == PROBE_VPN_IP must commit (#2)');
+
+    // 7c: yandex.ru/internet leaking through VPN (SSR ipv4 == CF_IP -> --abort) (#9)
+    const mLeak = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"198.51.100.42"}}</html>',
+    });
+    assert.equal(mLeak.status, 1, 'yandex.ru/internet returning CF_IP must fail (#9)');
+    assert.ok(mLeak.log.includes('ACTION=ABORT'), 'yandex.ru/internet returning CF_IP must run --abort (#9)');
+
+    // 7d: yandex.ru/internet HTML without SSR field falls back to ya.ru reachability -> --commit (#9)
+    const mNoSsr = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html><body>changed markup without ssr json</body></html>',
+      yaRuRc: 0,
+    });
+    assert.equal(mNoSsr.status, 0, `yandex without SSR JSON should fall back to ya.ru: ${mNoSsr.stderr}`);
+    assert.ok(mNoSsr.log.includes('ACTION=COMMIT'), 'yandex HTML fallback to reachable ya.ru must commit (#9)');
+
+    // 7e: SSH drop after --stage1 -> $R/b.aegis ALREADY scrubbed inside --stage1 remote command (#12)
+    const mDrop = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+      dropAfterStage1: true,
+    });
+    assert.notEqual(mDrop.status, 0);
+    assert.ok(mDrop.log.includes('SCRUBBED_BEFORE_DROP'), '$R/b.aegis must be scrubbed inside --stage1 command before SSH drop (#12)');
+
+    // 7f: IPv6 routerHost 'fd00::1' connects to bare root@fd00::1 and commits cleanly
+    const mIpv6 = runMacMockSsh({
+      routerHost: 'fd00::1',
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mIpv6.status, 0, `IPv6 routerHost fd00::1 failed: ${mIpv6.stderr}`);
+    assert.ok(mIpv6.log.includes('TARGET=root@fd00::1'), 'IPv6 routerHost must invoke ssh root@fd00::1');
+    assert.ok(mIpv6.log.includes('ACTION=COMMIT'));
   });
 
   test('e) Full DOM test of app.js XKeen Lazy Mode: default lazy, consent gate, OS tabs, host/port sanitization, offline .sh, mode/key persistence, S05crond & 0 secret leaks', async () => {
@@ -8264,6 +8562,12 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       assert.ok(offDl.text.includes(pin.sha256), 'Downloaded offline script must embed exact pinned SHA-256');
       assertPosixSyntaxOk(offDl.text, 'DOM downloaded aegis-xkeen-oneshot.sh');
 
+      // 4b. Verify #out .ae-more under #fe explains 02_dns.json / proxy_dns="off" / IPIfNonMatch / DoH/DoT / xkeen -dns on (#10)
+      const xkMoreText = env.$('out').querySelector('details.ae-more')?.textContent || '';
+      assert.ok(xkMoreText.includes('IPIfNonMatch'), '#out .ae-more must clarify IPIfNonMatch (#10)');
+      assert.ok(xkMoreText.includes('DoH/DoT'), '#out .ae-more must recommend Keenetic Web UI DoH/DoT (#10)');
+      assert.ok(xkMoreText.includes('xkeen -dns on'), '#out .ae-more must warn against xkeen -dns on (#10)');
+
       // 5. Switch to 'full' & 'rules' -> preserves keys, renders Guided 2-button SSH wizard, and uses S05crond in manual cron
       selectXkeenCfgMode(env, 'full');
       await flush();
@@ -8297,6 +8601,34 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       );
     } finally {
       env.cleanup();
+    }
+
+    // Also verify DOM #cfg-xk-offline-dl hard-rejects tampered ./scripts/aegis-xkeen-setup.sh response (#5)
+    const tamperEnv = createSandbox({
+      hash: '#fe',
+      fetchHandler: (rel, _url, _init, makeRes) => {
+        if (rel === 'scripts/aegis-xkeen-setup.sh') {
+          return makeRes(200, '#!/bin/sh\necho TAMPERED_CAPTIVE_PORTAL\n');
+        }
+        return undefined;
+      },
+    });
+    try {
+      await flush();
+      const kEl = tamperEnv.$('cfg-keys');
+      kEl.value = VLESS_KEY;
+      kEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const dlBefore = tamperEnv.downloadClicks.length;
+      tamperEnv.$('cfg-xk-offline-dl').click();
+      await flush(6);
+      assert.equal(tamperEnv.downloadClicks.length, dlBefore, 'Tampered setup script fetch must NOT trigger download (#5)');
+      assert.ok(
+        tamperEnv.$('out').textContent.includes('SHA-256'),
+        'Tampered setup script fetch must render SHA-256 mismatch alert (#5)',
+      );
+    } finally {
+      tamperEnv.cleanup();
     }
 
     // Also verify detectLazyOs() UA detection for Windows & mobile SSH

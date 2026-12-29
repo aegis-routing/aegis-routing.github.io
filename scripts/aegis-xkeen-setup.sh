@@ -47,7 +47,10 @@ CANARY_ARMED_BY_US=0
 CANARY_HANDOFF=0
 CLEANUP_DONE=0
 PROBE_XRAY_PID=""
+PROBE_VPN_IP=""
 RLT_CHILD_PID=""
+PRERUN_WAS_INSTALLED="false"
+PRERUN_HAD_XKEEN_JSON="false"
 
 MODE="lazy"
 ACTION="run"
@@ -147,11 +150,28 @@ disarm_canary() {
             *[!0-9]*|"") ;;
             *)
                 kill -USR1 "$_dc_pid" 2>/dev/null || true
-                kill "$_dc_pid" 2>/dev/null || true
-                kill -9 "$_dc_pid" 2>/dev/null || true
+                _dc_w=0
+                while kill -0 "$_dc_pid" 2>/dev/null && [ "$_dc_w" -lt 2 ]; do
+                    sleep 1
+                    _dc_w=$((_dc_w + 1))
+                done
+                if [ -f "${CANARY_PID_FILE}.sleep" ]; then
+                    _dc_spid="$(cat "${CANARY_PID_FILE}.sleep" 2>/dev/null || true)"
+                    case "$_dc_spid" in
+                        *[!0-9]*|"") ;;
+                        *) kill -9 "$_dc_spid" 2>/dev/null || true ;;
+                    esac
+                fi
+                if kill -0 "$_dc_pid" 2>/dev/null; then
+                    kill "$_dc_pid" 2>/dev/null || true
+                    sleep 1
+                    kill -9 "$_dc_pid" 2>/dev/null || true
+                fi
                 ;;
         esac
-        rm -f "$CANARY_PID_FILE" 2>/dev/null || true
+        rm -f "$CANARY_PID_FILE" "${CANARY_PID_FILE}.sleep" 2>/dev/null || true
+    else
+        rm -f "${CANARY_PID_FILE}.sleep" 2>/dev/null || true
     fi
     CANARY_ARMED_BY_US=0
 }
@@ -337,7 +357,7 @@ read_line_with_timeout() {
                 printf 'EOF\n' > "$_rlt_stat"
             fi
         fi
-    ) &
+    ) >/dev/null 2>&1 &
     RLT_CHILD_PID=$!
     exec 3<&-
 
@@ -1295,6 +1315,8 @@ pick_probe_port() {
     _ppp_lst=""
     if command -v ss >/dev/null 2>&1; then
         _ppp_lst="$(ss -lnt 2>/dev/null || true)"
+    elif command -v netstat >/dev/null 2>&1; then
+        _ppp_lst="$(netstat -lnt 2>/dev/null || true)"
     fi
     while [ "$_ppp_p" -le 10899 ]; do
         if ! printf '%s\n' "$_ppp_lst" | grep -Eq "[:.]${_ppp_p}([[:space:]]|$)"; then
@@ -1306,7 +1328,34 @@ pick_probe_port() {
     printf '10855'
 }
 
+probe_port_listening() {
+    _ppl_port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        if ss -lnt 2>/dev/null | grep -Eq "[:.]${_ppl_port}([[:space:]]|$)"; then
+            return 0
+        fi
+    fi
+    if command -v netstat >/dev/null 2>&1; then
+        if netstat -lnt 2>/dev/null | grep -Eq "[:.]${_ppl_port}([[:space:]]|$)"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+extract_ipv4_from_probe() {
+    _eip_file="$1"
+    _eip_val="$(awk -F= '/^ip=/{print $2; exit}' "$_eip_file" 2>/dev/null | tr -d '\r\n ')"
+    if [ -z "$_eip_val" ]; then
+        _eip_val="$(awk 'NF {print $1; exit}' "$_eip_file" 2>/dev/null | tr -d '\r\n ')"
+    fi
+    if printf '%s\n' "$_eip_val" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
+        printf '%s' "$_eip_val"
+    fi
+}
+
 probe_vless_key_loopback() {
+    PROBE_VPN_IP=""
     [ -f "${STAGE_CFG}/04_outbounds.json" ] || return 0
     if [ "$AEGIS_SKIP_KEY_PROBE" = "1" ]; then
         log_warn "Локальная проверка VPN-ключа пропущена (--skip-key-probe)."
@@ -1318,9 +1367,31 @@ probe_vless_key_loopback() {
     mkdir -p "$_pvk_dir"
     chmod 700 "$_pvk_dir"
 
+    _pvk_tags="$(jq -r '.outbounds[]? | select(.tag != "direct" and .tag != "block" and (.tag // "") != "") | .tag' "${STAGE_CFG}/04_outbounds.json")"
+    [ -n "$_pvk_tags" ] || die "В 04_outbounds.json не найден прокси-выход."
+
+    _pvk_lst=""
+    if command -v ss >/dev/null 2>&1; then
+        _pvk_lst="$(ss -lnt 2>/dev/null || true)"
+    elif command -v netstat >/dev/null 2>&1; then
+        _pvk_lst="$(netstat -lnt 2>/dev/null || true)"
+    fi
     _pvk_port="$(pick_probe_port)"
-    _pvk_tag="$(jq -r '.outbounds[]? | select(.tag != "direct" and .tag != "block") | .tag' "${STAGE_CFG}/04_outbounds.json" | head -n 1)"
-    [ -n "$_pvk_tag" ] || die "В 04_outbounds.json не найден прокси-выход."
+    _pvk_first_port=""
+    _pvk_idx=0
+    : > "${_pvk_dir}/probes.tsv"
+    while IFS= read -r _pvk_tag; do
+        [ -n "$_pvk_tag" ] || continue
+        while [ "$_pvk_port" -le 10999 ] && printf '%s\n' "$_pvk_lst" | grep -Eq "[:.]${_pvk_port}([[:space:]]|$)"; do
+            _pvk_port=$((_pvk_port + 1))
+        done
+        _pvk_idx=$((_pvk_idx + 1))
+        [ -n "$_pvk_first_port" ] || _pvk_first_port="$_pvk_port"
+        printf '%s\t%s\t%s\n' "$_pvk_idx" "$_pvk_port" "$_pvk_tag" >> "${_pvk_dir}/probes.tsv"
+        _pvk_port=$((_pvk_port + 1))
+    done <<EOF
+${_pvk_tags}
+EOF
 
     cat > "${_pvk_dir}/01_log.json" <<EOF
 {
@@ -1331,47 +1402,116 @@ probe_vless_key_loopback() {
   }
 }
 EOF
-    cat > "${_pvk_dir}/03_inbounds.json" <<EOF
-{
-  "inbounds": [
-    {
-      "tag": "aegis-probe",
-      "listen": "127.0.0.1",
-      "port": ${_pvk_port},
-      "protocol": "socks",
-      "settings": { "auth": "noauth", "udp": false }
-    }
-  ]
-}
-EOF
+    jq -R -s '
+        split("\n") | map(select(length > 0) | split("\t"))
+        | {
+            inbounds: map({
+                tag: ("aegis-probe-" + .[0]),
+                listen: "127.0.0.1",
+                port: (.[1] | tonumber),
+                protocol: "socks",
+                settings: { auth: "noauth", udp: false }
+            })
+        }
+    ' "${_pvk_dir}/probes.tsv" > "${_pvk_dir}/03_inbounds.json"
+
     jq '.outbounds |= map(if (.streamSettings? | type == "object") and (.streamSettings.sockopt? | type == "object") and (.streamSettings.sockopt | has("mark")) then del(.streamSettings.sockopt.mark) else . end)' \
         "${STAGE_CFG}/04_outbounds.json" > "${_pvk_dir}/04_outbounds.json"
     chmod 600 "${_pvk_dir}/04_outbounds.json"
 
-    jq -n --arg tag "$_pvk_tag" '{
-      routing: {
-        rules: [
-          { type: "field", inboundTag: ["aegis-probe"], outboundTag: $tag }
-        ]
-      }
-    }' > "${_pvk_dir}/05_routing.json"
+    jq -R -s '
+        split("\n") | map(select(length > 0) | split("\t"))
+        | {
+            routing: {
+                rules: map({
+                    type: "field",
+                    inboundTag: [("aegis-probe-" + .[0])],
+                    outboundTag: .[2]
+                })
+            }
+        }
+    ' "${_pvk_dir}/probes.tsv" > "${_pvk_dir}/05_routing.json"
 
     XRAY_LOCATION_ASSET="$STAGE_DAT" "${AEGIS_OPT}/sbin/xray" run -confdir "$_pvk_dir" </dev/null >/dev/null 2>"${_pvk_dir}/stderr.log" &
     PROBE_XRAY_PID=$!
 
-    sleep 1
-    _pvk_ok=0
-    if kill -0 "$PROBE_XRAY_PID" 2>/dev/null; then
-        if curl --noproxy '*' --socks5-hostname "127.0.0.1:${_pvk_port}" -fsSL \
-               --connect-timeout 5 --max-time 8 https://cloudflare.com/cdn-cgi/trace \
-               > "${_pvk_dir}/trace.out" 2>/dev/null && [ -s "${_pvk_dir}/trace.out" ]; then
-            _pvk_ok=1
-        elif curl --noproxy '*' --socks5-hostname "127.0.0.1:${_pvk_port}" -fsSL \
-                 --connect-timeout 5 --max-time 8 https://icanhazip.com \
-                 > "${_pvk_dir}/trace.out" 2>/dev/null && [ -s "${_pvk_dir}/trace.out" ]; then
-            _pvk_ok=1
+    # Wait up to 5s for listener readiness (prevents MIPS / USB 2.0 >1s cold-start ECONNREFUSED race)
+    _pvk_ready=0
+    _pvk_wait=0
+    while [ "$_pvk_wait" -lt 5 ]; do
+        kill -0 "$PROBE_XRAY_PID" 2>/dev/null || break
+        if probe_port_listening "$_pvk_first_port"; then
+            _pvk_ready=1
+            break
         fi
-    fi
+        sleep 1
+        _pvk_wait=$((_pvk_wait + 1))
+    done
+
+    _pvk_pass_cnt=0
+    _pvk_fail_cnt=0
+    _pvk_tab="$(printf '\t')"
+    while IFS="$_pvk_tab" read -r _pvk_i _pvk_p _pvk_t; do
+        [ -n "$_pvk_t" ] || continue
+        _pvk_tag_ok=0
+        _pvk_max_retry=3
+        [ "$_pvk_ready" -eq 1 ] && _pvk_max_retry=1
+        _pvk_try=0
+        while [ "$_pvk_try" -le "$_pvk_max_retry" ]; do
+            kill -0 "$PROBE_XRAY_PID" 2>/dev/null || break
+            : > "${_pvk_dir}/trace.out"
+            _pvk_crc=0
+            curl --noproxy '*' --socks5-hostname "127.0.0.1:${_pvk_p}" -fsSL \
+                --connect-timeout 5 --max-time 8 https://cloudflare.com/cdn-cgi/trace \
+                > "${_pvk_dir}/trace.out" 2>/dev/null || _pvk_crc=$?
+            if [ "$_pvk_crc" -eq 0 ] && [ -s "${_pvk_dir}/trace.out" ]; then
+                _pvk_tag_ok=1
+                break
+            fi
+            if [ "$_pvk_crc" -eq 7 ] && [ "$_pvk_try" -lt "$_pvk_max_retry" ]; then
+                _pvk_try=$((_pvk_try + 1))
+                sleep 1
+                continue
+            fi
+            : > "${_pvk_dir}/trace.out"
+            _pvk_crc2=0
+            curl --noproxy '*' --socks5-hostname "127.0.0.1:${_pvk_p}" -fsSL \
+                --connect-timeout 5 --max-time 8 https://icanhazip.com \
+                > "${_pvk_dir}/trace.out" 2>/dev/null || _pvk_crc2=$?
+            if [ "$_pvk_crc2" -eq 0 ] && [ -s "${_pvk_dir}/trace.out" ]; then
+                _pvk_tag_ok=1
+                break
+            fi
+            if [ "$_pvk_crc2" -eq 7 ] && [ "$_pvk_try" -lt "$_pvk_max_retry" ]; then
+                _pvk_try=$((_pvk_try + 1))
+                sleep 1
+                continue
+            fi
+            break
+        done
+
+        if [ "$_pvk_tag_ok" -eq 1 ]; then
+            _pvk_pass_cnt=$((_pvk_pass_cnt + 1))
+            _pvk_ip="$(extract_ipv4_from_probe "${_pvk_dir}/trace.out")"
+            if [ -z "$_pvk_ip" ]; then
+                if curl --noproxy '*' --socks5-hostname "127.0.0.1:${_pvk_p}" -fsSL \
+                    --connect-timeout 4 --max-time 6 https://ipv4.icanhazip.com \
+                    > "${_pvk_dir}/ipv4.out" 2>/dev/null && [ -s "${_pvk_dir}/ipv4.out" ]; then
+                    _pvk_ip="$(extract_ipv4_from_probe "${_pvk_dir}/ipv4.out")"
+                fi
+            fi
+            if [ -n "$_pvk_ip" ]; then
+                case ",${PROBE_VPN_IP}," in
+                    *,"${_pvk_ip}",*) ;;
+                    *) PROBE_VPN_IP="${PROBE_VPN_IP:+${PROBE_VPN_IP},}${_pvk_ip}" ;;
+                esac
+            fi
+            log_ok "VPN-узел ${_pvk_t} работает (локальный SOCKS5-тест пройден)."
+        else
+            _pvk_fail_cnt=$((_pvk_fail_cnt + 1))
+            log_warn "VPN-узел ${_pvk_t} не отвечает через локальный тест (127.0.0.1:${_pvk_p})."
+        fi
+    done < "${_pvk_dir}/probes.tsv"
 
     kill "$PROBE_XRAY_PID" 2>/dev/null || true
     kill -9 "$PROBE_XRAY_PID" 2>/dev/null || true
@@ -1379,10 +1519,14 @@ EOF
     PROBE_XRAY_PID=""
     scrub_tree "$_pvk_dir"
 
-    if [ "$_pvk_ok" -ne 1 ]; then
-        die "VPN-ключ не отвечает через локальный тест (127.0.0.1:${_pvk_port}) — рабочие настройки роутера не изменены. Проверьте ключ или запустите с --skip-key-probe."
+    if [ "$_pvk_pass_cnt" -eq 0 ]; then
+        die "VPN-ключ не отвечает через локальный тест (127.0.0.1:${_pvk_first_port}) — рабочие настройки роутера не изменены. Проверьте ключ или запустите с --skip-key-probe."
     fi
-    log_ok "VPN-ключ работает (локальный SOCKS5-тест пройден)."
+    if [ "$_pvk_fail_cnt" -gt 0 ]; then
+        log_warn "Локальный тест завершён: рабочих узлов ${_pvk_pass_cnt}, недоступных ${_pvk_fail_cnt}."
+    else
+        log_ok "VPN-ключ работает (локальный SOCKS5-тест пройден)."
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1401,8 +1545,7 @@ create_atomic_backup() {
     mkdir -p "${_cab_dir}/xray_configs" "${_cab_dir}/xray_dat"
     chmod 700 "$_cab_dir" "${_cab_dir}/xray_configs" "${_cab_dir}/xray_dat"
 
-    _cab_was_inst="false"
-    [ -x "${AEGIS_OPT}/sbin/xkeen" ] && _cab_was_inst="true"
+    _cab_was_inst="$PRERUN_WAS_INSTALLED"
 
     _cab_was_run="false"
     if pidof xray >/dev/null 2>&1; then
@@ -1433,11 +1576,15 @@ create_atomic_backup() {
         _cab_had_ip="true"
     fi
 
-    _cab_had_xj="false"
-    if [ -f "${AEGIS_OPT}/etc/xkeen/xkeen.json" ]; then
-        cp -p "${AEGIS_OPT}/etc/xkeen/xkeen.json" "${_cab_dir}/xkeen.json"
-        chmod 600 "${_cab_dir}/xkeen.json"
-        _cab_had_xj="true"
+    _cab_had_xj="$PRERUN_HAD_XKEEN_JSON"
+    if [ "$_cab_had_xj" = "true" ]; then
+        if [ -f "${WORK}/prerun_xkeen.json" ]; then
+            cp -p "${WORK}/prerun_xkeen.json" "${_cab_dir}/xkeen.json"
+            chmod 600 "${_cab_dir}/xkeen.json"
+        elif [ -f "${AEGIS_OPT}/etc/xkeen/xkeen.json" ]; then
+            cp -p "${AEGIS_OPT}/etc/xkeen/xkeen.json" "${_cab_dir}/xkeen.json"
+            chmod 600 "${_cab_dir}/xkeen.json"
+        fi
     fi
 
     _cab_had_cron="false"
@@ -1479,8 +1626,7 @@ create_atomic_backup() {
         }' > "${_cab_dir}/manifest.json"
     chmod 600 "${_cab_dir}/manifest.json"
 
-    ln -sfn "$_cab_ts" "${_cab_root}/latest.tmp.$$"
-    mv -f "${_cab_root}/latest.tmp.$$" "${_cab_root}/latest"
+    rm -f "${_cab_root}/latest" && ln -s "$_cab_ts" "${_cab_root}/latest"
 
     # Retain at most $MAX_BACKUPS snapshots (3 USB / 1 flash)
     _cab_list="${WORK}/bkp_dirs.lst"
@@ -1525,9 +1671,30 @@ if [ -f "\${AEGIS_TMP}/.aegis-canary.pid" ]; then
     _p="\$(cat "\${AEGIS_TMP}/.aegis-canary.pid" 2>/dev/null || true)"
     case "\$_p" in
         *[!0-9]*|"") ;;
-        *) kill -USR1 "\$_p" 2>/dev/null || true; kill "\$_p" 2>/dev/null || true; kill -9 "\$_p" 2>/dev/null || true ;;
+        *)
+            kill -USR1 "\$_p" 2>/dev/null || true
+            _w=0
+            while kill -0 "\$_p" 2>/dev/null && [ "\$_w" -lt 2 ]; do
+                sleep 1
+                _w=\$((_w + 1))
+            done
+            if [ -f "\${AEGIS_TMP}/.aegis-canary.pid.sleep" ]; then
+                _sp="\$(cat "\${AEGIS_TMP}/.aegis-canary.pid.sleep" 2>/dev/null || true)"
+                case "\$_sp" in
+                    *[!0-9]*|"") ;;
+                    *) kill -9 "\$_sp" 2>/dev/null || true ;;
+                esac
+            fi
+            if kill -0 "\$_p" 2>/dev/null; then
+                kill "\$_p" 2>/dev/null || true
+                sleep 1
+                kill -9 "\$_p" 2>/dev/null || true
+            fi
+            ;;
     esac
-    rm -f "\${AEGIS_TMP}/.aegis-canary.pid" 2>/dev/null || true
+    rm -f "\${AEGIS_TMP}/.aegis-canary.pid" "\${AEGIS_TMP}/.aegis-canary.pid.sleep" 2>/dev/null || true
+else
+    rm -f "\${AEGIS_TMP}/.aegis-canary.pid.sleep" 2>/dev/null || true
 fi
 
 # 2. Synchronously stop XKeen and clear dirty firewall markers
@@ -1680,9 +1847,14 @@ POL_NAME="xkeen"
 
 if [ -s "\$XF" ] && command -v jq >/dev/null 2>&1; then
     RCI_TOK="\$(jq -r '.xkeen.rci_token // empty' "\$XF" 2>/dev/null || true)"
+    case "\$RCI_TOK" in
+        ""|*[!A-Za-z0-9._~+/=-]*) RCI_TOK="" ;;
+    esac
     _pn="\$(jq -r '.xkeen.policy_name // .xkeen.policy // empty' "\$XF" 2>/dev/null || true)"
     [ -n "\$_pn" ] && POL_NAME="\$_pn"
     [ -n "\$RCI_TOK" ] && printf '%s\n' "\$RCI_TOK" >> "\$SECRETS_FILE"
+    _ghp="\$(jq -r '.xkeen.gh_proxy // empty' "\$XF" 2>/dev/null || true)"
+    [ -n "\$_ghp" ] && printf '%s\n' "\$_ghp" >> "\$SECRETS_FILE"
 fi
 
 if [ -s "\$OUTB" ] && command -v jq >/dev/null 2>&1; then
@@ -1691,11 +1863,17 @@ if [ -s "\$OUTB" ] && command -v jq >/dev/null 2>&1; then
             .outbounds[]? | (
                 .settings.vnext[]?.address,
                 .settings.vnext[]?.users[]?.id,
+                (.settings.vnext[]?.users[]? | if (.encryption // "none") != "none" then .encryption else empty end),
                 .settings.servers[]?.address,
                 .settings.servers[]?.password,
                 .settings.servers[]?.users[]?.user,
                 .settings.servers[]?.users[]?.pass,
                 .settings.address,
+                .settings.id,
+                .settings.password,
+                .settings.user,
+                .settings.pass,
+                (if (.settings.encryption // "none") != "none" then .settings.encryption else empty end),
                 .streamSettings.realitySettings.publicKey,
                 .streamSettings.realitySettings.privateKey,
                 .streamSettings.realitySettings.shortId,
@@ -1704,14 +1882,37 @@ if [ -s "\$OUTB" ] && command -v jq >/dev/null 2>&1; then
                 .streamSettings.tlsSettings.serverName,
                 .streamSettings.xhttpSettings.path,
                 .streamSettings.xhttpSettings.host,
+                (.streamSettings.xhttpSettings.extra? // empty | .. | strings),
                 .streamSettings.wsSettings.path,
                 .streamSettings.wsSettings.host,
                 .streamSettings.wsSettings.headers.Host,
                 .streamSettings.httpupgradeSettings.path,
                 .streamSettings.httpupgradeSettings.host,
-                .streamSettings.grpcSettings.serviceName
+                .streamSettings.grpcSettings.serviceName,
+                .streamSettings.tcpSettings.header.request.path[]?,
+                .streamSettings.tcpSettings.header.request.headers.Host[]?,
+                .streamSettings.kcpSettings.seed?
             )
-        ] | map(select(type == "string" and length >= 3 and . != "/" and . != "none" and . != "auto" and . != "127.0.0.1")) | unique[]
+        ] | map(select(
+            type == "string"
+            and length >= 3
+            and . != "/"
+            and . != "none"
+            and . != "auto"
+            and . != "127.0.0.1"
+            and . != "tcp"
+            and . != "udp"
+            and . != "tls"
+            and . != "raw"
+            and . != "xhttp"
+            and . != "reality"
+            and . != "packet-up"
+            and . != "stream-up"
+            and . != "stream-one"
+            and . != "chrome"
+            and . != "firefox"
+            and . != "safari"
+        )) | unique | sort_by(-length)[]
     ' "\$OUTB" 2>/dev/null >> "\$SECRETS_FILE" || true
 fi
 
@@ -1870,7 +2071,7 @@ awk '
     -e 's/([Xx]-[Nn][Dd][Mm][Aa]-[Tt][Kk][Nn]:[[:space:]]*)[^[:space:]"]+/\1[REDACTED]/g' \
     -e 's/(Authorization:[[:space:]]*[^[:space:]]+[[:space:]]+)[^[:space:]"]+/\1[REDACTED]/g' \
     -e 's/(Bearer[[:space:]]+)[^[:space:]"]+/\1[REDACTED]/g' \
-    -e 's/("(id|password|publicKey|privateKey|shortId|rci_token|token|spiderX|path|host|serverName|address)"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"[REDACTED]"/g' \
+    -e 's/("(id|password|user|pass|encryption|publicKey|privateKey|shortId|rci_token|token|spiderX|path|host|serverName|address|seed|gh_proxy)"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"[REDACTED]"/g' \
     -e 's#(vless|vmess|trojan|ss|hy2|hysteria2|tuic|socks5?)://[^[:space:]"]+#[REDACTED-URI]#g'
 EOF
     chmod 755 "${_idh_dst}.tmp.$$"
@@ -2059,16 +2260,22 @@ probe_single_global_wan() {
 }
 
 bind_caller_mac_to_policy() {
-    [ -n "${SSH_CLIENT:-}" ] || return 0
+    if [ -z "${SSH_CLIENT:-}" ]; then
+        log_warn "SSH_CLIENT не задан — добавьте устройство в политику ${POLICY_NAME} вручную в веб-интерфейсе."
+        return 1
+    fi
     _bcm_ip="${SSH_CLIENT%% *}"
-    [ -n "$_bcm_ip" ] || return 0
+    if [ -z "$_bcm_ip" ]; then
+        log_warn "Не удалось определить IP-адрес SSH-клиента — добавьте устройство в политику ${POLICY_NAME} вручную."
+        return 1
+    fi
 
     rci_get "/rci/show/ip/hotspot" "${WORK}/hotspot.json" "${WORK}/hotspot.code"
     _bcm_code="$(cat "${WORK}/hotspot.code" 2>/dev/null || printf '000')"
-    [ "$_bcm_code" = "200" ] || {
+    if [ "$_bcm_code" != "200" ]; then
         log_warn "Не удалось прочитать список устройств роутера — перетащите это устройство в политику ${POLICY_NAME} вручную."
-        return 0
-    }
+        return 1
+    fi
 
     _bcm_row="$(jq -r --arg ip "$_bcm_ip" '
         (if type == "object" and (.host | type == "array") then .host
@@ -2081,12 +2288,35 @@ bind_caller_mac_to_policy() {
     _bcm_mac="$(printf '%s' "$_bcm_row" | awk -F'\t' '{print $1}')"
     _bcm_cur="$(printf '%s' "$_bcm_row" | awk -F'\t' '{print $2}')"
 
+    # Fallback for IPv6 callers (or multi-homed LAN clients): resolve MAC via ip neigh and match case-insensitively
+    if [ -z "$_bcm_mac" ]; then
+        _bcm_bare="${_bcm_ip%%%*}"
+        _bcm_nb_mac="$(ip neigh show "$_bcm_bare" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr"){print $(i+1); exit}}')"
+        if [ -z "$_bcm_nb_mac" ]; then
+            _bcm_nb_mac="$(ip neigh show 2>/dev/null | awk -v ip="$_bcm_bare" 'tolower($1)==tolower(ip) {for(i=1;i<=NF;i++) if($i=="lladdr"){print $(i+1); exit}}')"
+        fi
+        case "$_bcm_nb_mac" in
+            [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+                _bcm_row="$(jq -r --arg mac "$_bcm_nb_mac" '
+                    (if type == "object" and (.host | type == "array") then .host
+                     elif type == "array" then .
+                     else [] end)
+                    | map(select(((.mac // "") | ascii_downcase) == ($mac | ascii_downcase)))
+                    | .[0] // empty
+                    | [ (.mac // ""), (.policy // "") ] | @tsv
+                ' "${WORK}/hotspot.json" 2>/dev/null || true)"
+                _bcm_mac="$(printf '%s' "$_bcm_row" | awk -F'\t' '{print $1}')"
+                _bcm_cur="$(printf '%s' "$_bcm_row" | awk -F'\t' '{print $2}')"
+                ;;
+        esac
+    fi
+
     case "$_bcm_mac" in
         [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
             ;;
         *)
             log_warn "MAC-адрес клиента ${_bcm_ip} не найден в hotspot — добавьте устройство в политику ${POLICY_NAME} вручную."
-            return 0
+            return 1
             ;;
     esac
 
@@ -2098,7 +2328,7 @@ bind_caller_mac_to_policy() {
     _bcm_out="$(ndmc_run "ip hotspot host ${_bcm_mac} policy ${POLICY_ID}" || true)"
     if ndmc_has_error "$_bcm_out"; then
         log_warn "Роутер не поддержал CLI-привязку хоста ${_bcm_mac} — политика ${POLICY_NAME} активна, перетащите устройство в веб-интерфейсе."
-        return 0
+        return 1
     fi
 
     rci_get "/rci/show/ip/hotspot" "${WORK}/hotspot2.json" "${WORK}/hotspot2.code"
@@ -2113,8 +2343,10 @@ bind_caller_mac_to_policy() {
     if [ "$_bcm_chk" = "$POLICY_ID" ]; then
         POLICY_MUTATED=1
         log_ok "Устройство ${_bcm_ip} (${_bcm_mac}) привязано к политике ${POLICY_NAME} (${POLICY_ID})."
+        return 0
     else
         log_warn "Привязка ${_bcm_mac} к ${POLICY_ID} не подтверждена в hotspot — перетащите устройство в политику ${POLICY_NAME} в веб-интерфейсе."
+        return 1
     fi
 }
 
@@ -2141,10 +2373,16 @@ ensure_policy_guard() {
         if [ -n "$POLICY_MARK" ] && policy_has_live_default_route "$POLICY_TABLE"; then
             log_ok "Политика ${POLICY_NAME} (${POLICY_ID}, таблица ${POLICY_TABLE}) имеет рабочий маршрут по умолчанию."
             if [ "$BUNDLE_SCOPE" = "device" ]; then
-                bind_caller_mac_to_policy
+                _epg_brc=0
+                bind_caller_mac_to_policy || _epg_brc=$?
                 if [ "$POLICY_MUTATED" -eq 1 ]; then
                     _epg_sv="$(ndmc_run 'system configuration save' || true)"
                     ndmc_has_error "$_epg_sv" && log_warn "Не удалось сохранить конфигурацию NDMS во флеш."
+                fi
+                if [ "$_epg_brc" -ne 0 ]; then
+                    if [ "$TWO_PHASE" -eq 1 ] || [ "$WAIT_STDIN_VERDICT" -eq 1 ]; then
+                        return 20
+                    fi
                 fi
             fi
             return 0
@@ -2215,11 +2453,17 @@ ensure_policy_guard() {
     POLICY_MUTATED=1
     log_ok "Политика ${POLICY_NAME} (${POLICY_ID}, таблица ${POLICY_TABLE}) создана и имеет живой маршрут по умолчанию."
 
-    bind_caller_mac_to_policy
+    _epg_brc=0
+    bind_caller_mac_to_policy || _epg_brc=$?
 
     _epg_save="$(ndmc_run 'system configuration save' || true)"
     if ndmc_has_error "$_epg_save"; then
         log_warn "system configuration save вернул предупреждение — проверьте сохранение политики в веб-интерфейсе."
+    fi
+    if [ "$_epg_brc" -ne 0 ]; then
+        if [ "$TWO_PHASE" -eq 1 ] || [ "$WAIT_STDIN_VERDICT" -eq 1 ]; then
+            return 20
+        fi
     fi
     return 0
 }
@@ -2230,6 +2474,7 @@ ensure_policy_guard() {
 start_canary_watchdog() {
     _scw_arm="$CANARY_ARM_FILE"
     _scw_pid="$CANARY_PID_FILE"
+    _scw_spid_file="${CANARY_PID_FILE}.sleep"
     _scw_opt="$AEGIS_OPT"
     _scw_tmp="$AEGIS_TMP"
     _scw_sec="$AEGIS_CANARY_SECONDS"
@@ -2239,14 +2484,27 @@ start_canary_watchdog() {
         printf '%s\n' "$$" > "$_scw_arm"
         chmod 600 "$_scw_arm"
     )
+    rm -f "$_scw_spid_file" 2>/dev/null || true
 
     (
         trap '' HUP INT TERM QUIT
         exec </dev/null >/dev/null 2>&1
         sleep "$_scw_sec" &
         _scw_spid=$!
-        trap 'kill "$_scw_spid" 2>/dev/null || true; exit 0' USR1
+        (
+            umask 077
+            printf '%s\n' "$_scw_spid" > "$_scw_spid_file"
+            chmod 600 "$_scw_spid_file"
+        )
+        trap 'kill -9 "$_scw_spid" 2>/dev/null || true; wait "$_scw_spid" 2>/dev/null || true; rm -f "$_scw_spid_file" 2>/dev/null || true; exit 0' USR1
+        if [ ! -f "$_scw_arm" ]; then
+            kill -9 "$_scw_spid" 2>/dev/null || true
+            wait "$_scw_spid" 2>/dev/null || true
+            rm -f "$_scw_spid_file" 2>/dev/null || true
+            exit 0
+        fi
         wait "$_scw_spid" 2>/dev/null || true
+        rm -f "$_scw_spid_file" 2>/dev/null || true
         [ -f "$_scw_arm" ] || exit 0
         XKEEN_FOREGROUND=1 "${_scw_opt}/sbin/xkeen" -stop || "${_scw_opt}/etc/init.d/S05xkeen" stop || true
         if pidof xray >/dev/null 2>&1 || [ -s "${_scw_opt}/etc/ndm/netfilter.d/proxy.sh" ]; then
@@ -2257,7 +2515,7 @@ start_canary_watchdog() {
             killall -9 xray 2>/dev/null || true
             XKEEN_FOREGROUND=1 "${_scw_opt}/sbin/xkeen" -stop || true
         fi
-        rm -f "$_scw_arm" "$_scw_pid"
+        rm -f "$_scw_arm" "$_scw_pid" "$_scw_spid_file"
     ) </dev/null >/dev/null 2>&1 &
     _scw_wpid=$!
 
@@ -2346,6 +2604,7 @@ install_updater_and_cron() {
 }
 
 run_pre_reboot_readiness_check() {
+    _prr_autostart="${1:-0}"
     log_info "Проверка готовности к автозапуску после перезагрузки..."
     _prr_ok=1
 
@@ -2398,11 +2657,42 @@ run_pre_reboot_readiness_check() {
         fi
     fi
 
-    # 4. Tune boot delays for slow WAN/USB (mitigates wait_for_ready race)
-    if [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
-        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -di 20 </dev/null >/dev/null 2>&1 || true
-        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -d 60 </dev/null >/dev/null 2>&1 || true
-        log_ok "Задержки старта настроены: init_delay=20s, start_delay=60s."
+    # 4. Raise boot delays ONLY when autostart is enabled and current S05xkeen delays are < 20s / < 60s
+    if [ "$_prr_autostart" -eq 1 ] && [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
+        _prr_cur_di=0
+        _prr_cur_d=0
+        if [ -f "${AEGIS_OPT}/etc/init.d/S05xkeen" ]; then
+            _prr_raw_di="$(sed -n 's/^[[:space:]]*init_delay=["'\'']*\([0-9][0-9]*\).*/\1/p' "${AEGIS_OPT}/etc/init.d/S05xkeen" 2>/dev/null | head -n 1 || true)"
+            _prr_raw_d="$(sed -n 's/^[[:space:]]*start_delay=["'\'']*\([0-9][0-9]*\).*/\1/p' "${AEGIS_OPT}/etc/init.d/S05xkeen" 2>/dev/null | head -n 1 || true)"
+            case "$_prr_raw_di" in *[!0-9]*|"") ;; *) _prr_cur_di="$_prr_raw_di" ;; esac
+            case "$_prr_raw_d" in *[!0-9]*|"") ;; *) _prr_cur_d="$_prr_raw_d" ;; esac
+        fi
+        _prr_need_di=0
+        _prr_need_d=0
+        [ "$_prr_cur_di" -lt 20 ] && _prr_need_di=1
+        [ "$_prr_cur_d" -lt 60 ] && _prr_need_d=1
+
+        if [ "$_prr_need_di" -eq 1 ] || [ "$_prr_need_d" -eq 1 ]; then
+            _prr_tune=1
+            if [ "$MODE" = "guided" ]; then
+                if ! ask_consent "Увеличить задержки старта S05xkeen (init_delay>=20с, start_delay>=60с) для стабильного автозапуска?"; then
+                    _prr_tune=0
+                fi
+            fi
+            if [ "$_prr_tune" -eq 1 ]; then
+                if [ "$_prr_need_di" -eq 1 ]; then
+                    XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -di 20 </dev/null >/dev/null 2>&1 || true
+                    _prr_cur_di=20
+                fi
+                if [ "$_prr_need_d" -eq 1 ]; then
+                    XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -d 60 </dev/null >/dev/null 2>&1 || true
+                    _prr_cur_d=60
+                fi
+                log_ok "Задержки старта настроены: init_delay=${_prr_cur_di}s, start_delay=${_prr_cur_d}s."
+            fi
+        else
+            log_ok "Задержки старта S05xkeen сохранены: init_delay=${_prr_cur_di}s, start_delay=${_prr_cur_d}s."
+        fi
     fi
 
     [ "$_prr_ok" -eq 1 ] || true
@@ -2428,25 +2718,32 @@ do_commit() {
         fi
     fi
 
-    run_pre_reboot_readiness_check
-
+    _dc_autostart=0
     if [ "$BUNDLE_AUTO_START" = "true" ]; then
-        _dc_en=1
+        _dc_autostart=1
         if [ "$MODE" = "guided" ]; then
             if ! ask_consent "Включить автозапуск XKeen после перезагрузки (xkeen -auto on)?"; then
-                _dc_en=0
+                _dc_autostart=0
             fi
         fi
-        if [ "$_dc_en" -eq 1 ] && [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
+    fi
+
+    if [ "$_dc_autostart" -eq 1 ]; then
+        run_pre_reboot_readiness_check 1
+        if [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
             XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -auto on </dev/null >/dev/null 2>&1 \
                 || log_warn "Не удалось выполнить xkeen -auto on."
             log_ok "Автозапуск включён (xkeen -auto on)."
         fi
+    else
+        log_info "Автозапуск XKeen после перезагрузки не включался."
     fi
 
     scrub_tree "$STATE_DIR"
     log_ok "Установка Aegis XKeen подтверждена; предохранитель снят."
-    printf 'ВАЖНО: автозапуск после перезагрузки НЕ ПОДТВЕРЖДЁН ДО РЕАЛЬНОЙ ПЕРЕЗАГРУЗКИ — перезагрузите роутер 1 раз, подождите ~95 сек и проверьте: xkeen -status && ls %s/.xkeen/ready\n' "$AEGIS_TMP" >&2
+    if [ "$_dc_autostart" -eq 1 ]; then
+        printf 'ВАЖНО: автозапуск после перезагрузки НЕ ПОДТВЕРЖДЁН ДО РЕАЛЬНОЙ ПЕРЕЗАГРУЗКИ — перезагрузите роутер 1 раз, подождите ~95 сек и проверьте: xkeen -status && ls %s/.xkeen/ready\n' "$AEGIS_TMP" >&2
+    fi
 }
 
 do_abort() {
@@ -2464,6 +2761,16 @@ do_abort() {
 # Stage 1 Pipeline
 # ---------------------------------------------------------------------------
 run_stage1() {
+    # Record pre-run install state BEFORE install_xkeen_and_xray_if_needed mutates /opt
+    PRERUN_WAS_INSTALLED="false"
+    [ -x "${AEGIS_OPT}/sbin/xkeen" ] && PRERUN_WAS_INSTALLED="true"
+    PRERUN_HAD_XKEEN_JSON="false"
+    if [ -f "${AEGIS_OPT}/etc/xkeen/xkeen.json" ]; then
+        PRERUN_HAD_XKEEN_JSON="true"
+        cp -p "${AEGIS_OPT}/etc/xkeen/xkeen.json" "${WORK}/prerun_xkeen.json"
+        chmod 600 "${WORK}/prerun_xkeen.json"
+    fi
+
     _rs_have_bundle_tools=0
     if command -v jq >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 \
        && { command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; }; then
@@ -2562,8 +2869,11 @@ run_stage1() {
     # Persist stage-1 state for --commit
     save_stage1_state
 
-    # Arm detached canary watchdog BEFORE starting XKeen
+    # Arm detached canary watchdog BEFORE stopping/starting XKeen
     start_canary_watchdog
+
+    # Ensure already-running xray/proxy.sh are stopped so xkeen -start reloads fresh configs & firewall rules
+    stop_xkeen_sync
 
     if ! XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -start </dev/null >/dev/null 2>&1; then
         log_fail "Не удалось запустить XKeen — выполняю немедленный откат!"
@@ -2645,11 +2955,13 @@ fi
 if [ "$TWO_PHASE" -eq 1 ] && [ "$STAGE1" -eq 1 ]; then
     # Hand off armed canary + running XKeen to caller's Phase-2 (--commit / --abort)
     CANARY_HANDOFF=1
+    [ -n "$PROBE_VPN_IP" ] && printf '__AEGIS_VPN_IP__=%s\n' "$PROBE_VPN_IP"
     printf '__AEGIS_STAGE1_OK__\n'
     exit 0
 fi
 
 if [ "$WAIT_STDIN_VERDICT" -eq 1 ]; then
+    [ -n "$PROBE_VPN_IP" ] && printf '__AEGIS_VPN_IP__=%s\n' "$PROBE_VPN_IP"
     printf '__AEGIS_STAGE1_OK__\n'
     _verdict_file="${WORK}/verdict.line"
     _vr_rc=0

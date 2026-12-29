@@ -5,8 +5,8 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = '48d8d06e45ce8516c703cb41ae708feea49facec';
-  const AEGIS_XKEEN_SETUP_SHA256 = '4f871921a5a9935186a201f4935f2d7c830c805a73a2ba55c437ada7ab80cc1b';
+  const AEGIS_XKEEN_SETUP_COMMIT = '19ef9469f5e4a93a0da9f3f6f0557c48532bf8d1';
+  const AEGIS_XKEEN_SETUP_SHA256 = 'ae6d182b6fdefb9dabead2e72c20bfb5c680c3099a4394eea7c2d1b8b90267be';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
 
   function getXkeenSetupPin() {
@@ -2770,7 +2770,7 @@
       'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
       'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
       'RC=0',
-      'rssh "sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\'" || RC=$?',
+      'S1_OUT=$(rssh "rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; exit \\$rc") || RC=$?',
       'if [ "$RC" -eq 20 ]; then',
       '  echo "Создайте политику xkeen в веб-интерфейсе роутера, добавьте устройство и повторите."',
       '  exit 0',
@@ -2779,6 +2779,7 @@
       '  echo "Этап 1 завершился с ошибкой (код $RC). Изменения не применены или откатаны." >&2',
       '  exit "$RC"',
       'fi',
+      'VPN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_VPN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
       'sleep 2',
       'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
       'CF_IP=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
@@ -2786,13 +2787,30 @@
       'if [ -z "$CF" ] || [ -z "$CF_IP" ]; then OK=0; fi',
     ]);
     if (scope !== 'policy') {
-      macLines.push('if [ "$OK" -eq 1 ] && [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then OK=0; fi');
+      macLines.push(
+        'if [ "$OK" -eq 1 ]; then',
+        '  if [ -n "$VPN_IP" ]; then',
+        '    case ",$VPN_IP," in *,"$CF_IP",*) ;; *) OK=0 ;; esac',
+        '  elif [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then',
+        '    OK=0',
+        '  fi',
+        'fi',
+      );
     }
     if (needRuCheck) {
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
-        '  RU=$(curl -4 -fsSI --max-time 8 -o /dev/null -w \'%{http_code}\' https://ya.ru 2>/dev/null || true)',
-        '  case "$RU" in 200|301|302) ;; *) OK=0 ;; esac',
+        '  RU_BODY=$(curl -4 -fsSL --max-time 8 https://yandex.ru/internet 2>/dev/null || true)',
+        '  if [ -z "$RU_BODY" ]; then',
+        '    OK=0',
+        '  else',
+        '    RU_IP=$(printf \'%s\\n\' "$RU_BODY" | grep -oE \'"ipv4"[[:space:]]*:[[:space:]]*\\{[^}]*"value"[[:space:]]*:[[:space:]]*"[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"\' | head -n 1 | grep -oE \'[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\' | head -n 1 || true)',
+        '    if [ -n "$RU_IP" ]; then',
+        '      [ "$RU_IP" != "$CF_IP" ] || OK=0',
+        '    else',
+        '      curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0',
+        '    fi',
+        '  fi',
         'fi',
       );
     }
@@ -2819,7 +2837,7 @@
       "$U1='https://raw.githubusercontent.com/anten-ka/aegis/'+",
       " '" + pin.commit + "/scripts/aegis-xkeen-setup.sh'",
       "$U2='" + pin.pagesUrl + "'",
-      "$T=Join-Path $env:TEMP ('aegis-xk-'+[guid]::NewGuid().ToString('N'))",
+      "$T=\"$env:TEMP\\aegis-$([guid]::NewGuid().ToString('N'))\"",
       'md $T -Force|Out-Null;$p=$null',
       'try{',
       ' $sp="$T\\s.sh";$c={try{(& curl.exe -4 @args 2>$null)-join "`n"}catch{\'\'}}',
@@ -2840,37 +2858,44 @@
       " $B=@'",
       bundleBody,
       "'@",
-      " $rc='umask 077;D=/tmp/.aegis-win.$$;mkdir -p $D;'+",
+      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.aegis-win.$$;mkdir -p $D;'+",
       "  'trap '': >$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;'+",
       "  'r(){ while IFS= read -r l;do [ \"$l\" = \"$1\" ]&&break;printf \"%s\\n\" \"$l\";done>\"$2\"; };'+",
       "  'r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;'+",
-      "  '[ \"$(sha256sum $D/s.sh|awk ''{print $1}'')\" = \"'+$S+'\" ]||exit 1;'+",
+      "  'h(){ sha256sum \"$1\" 2>/dev/null||shasum -a 256 \"$1\" 2>/dev/null; };G=$(h $D/s.sh);'+",
+      "  '[ -n \"$G\" ]||{ O=/opt/bin/opkg;[ -x $O ]||O=opkg;$O update </dev/null >/dev/null&&$O install coreutils-sha256sum </dev/null >/dev/null&&G=$(h $D/s.sh); };'+",
+      "  '[ \"${G%% *}\" = \"'+$S+'\" ]||exit 1;'+",
       "  'sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
       ' $u8=[Text.UTF8Encoding]::new($false)',
       ' $o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
       ' $o.UseShellExecute=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=$true',
       ' $o.RedirectStandardError=$false;$o.StandardOutputEncoding=$u8',
       ' $p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
-      ' $w={param($x)$in.Write($x,0,$x.Length)};$sb=[IO.File]::ReadAllBytes($sp);&$w $sb',
+      ' $w={param($x)$in.Write($x,0,$x.Length)};$sb=[IO.File]::ReadAllBytes($sp)',
       " $nl=if($sb[-1] -eq 10){''}else{\"`n\"}",
-      ' &$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n")',
-      ' $in.Flush()',
+      ' try{&$w $sb;&$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n");$in.Flush()}catch [IO.IOException]{}',
+      " $vip=''",
       ' while($null -ne ($ln=$p.StandardOutput.ReadLine())){',
-      "  if($ln -eq '__AEGIS_STAGE1_OK__'){",
+      "  if($ln -match '^__AEGIS_VPN_IP__=(.+)$'){$vip=$Matches[1].Trim()}",
+      "  elseif($ln -eq '__AEGIS_STAGE1_OK__'){",
       '   sleep 2;$cf=&$c -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace',
       "   $ip='';if($cf -match '(?m)^ip=(.+)'){$ip=$Matches[1].Trim()};$ok=[bool]$ip",
     );
     if (scope !== 'policy') {
-      psLines.push('   if($isp -and $ip -eq $isp){$ok=$false}');
+      psLines.push(
+        "   if($ok){$ok=if($vip){($vip -split ',') -contains $ip}else{-not($isp -and $ip -eq $isp)}}",
+      );
     }
     if (needRuCheck) {
       psLines.push(
-        "   if($ok){$ru=(&$c -fsSI --max-time 8 -o NUL -w '%{http_code}' https://ya.ru).Trim()",
-        "    if($ru -notin '200','301','302'){$ok=$false}}",
+        '   if($ok){$rb=&$c -fsSL --max-time 8 https://yandex.ru/internet',
+        '    if(-not $rb){$ok=$false}',
+        "    elseif($rb -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){if($Matches[1] -eq $ip){$ok=$false}}",
+        "    else{if((&$c -fsSL --max-time 8 -o NUL -w '%{http_code}' https://ya.ru).Trim() -notmatch '^2'){$ok=$false}}}",
       );
     }
     psLines.push(
-      '   &$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Flush();$in.Close()',
+      '   try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Flush();$in.Close()}catch [IO.IOException]{}',
       '   Write-Host $(if($ok){"Готово (IP: $ip)"}else{"Сбой ($isp->$ip), откат"})',
       "  }elseif($ln -eq '__AEGIS_POLICY_MANUAL__'){",
       "   Write-Host 'Создайте политику xkeen в веб-интерфейсе роутера';$in.Close()",
@@ -2880,7 +2905,7 @@
       ' if($p.ExitCode -notin 0,20){throw "Код $($p.ExitCode). См: aegis-xkeen-diag"}',
       '}finally{',
       ' if($p){try{$p.Dispose()}catch{}}',
-      ' Remove-Item -Recurse -Force $T -ErrorAction SilentlyContinue',
+      ' Remove-Item -Recurse -Force $T -ea 0',
       '}',
       '}',
     );
@@ -2979,16 +3004,28 @@
 
     const offlineWinCmd = [
       '& {',
+      "$ErrorActionPreference = 'Stop'",
       "$H = '" + routerHost + "'",
       '$P = ' + routerPort,
-      '$F = "$env:USERPROFILE\\Downloads\\' + offlineScriptName + '"',
-      'if (-not (Test-Path $F)) { throw "Файл не найден: $F" }',
+      '$F = Join-Path $env:USERPROFILE "Downloads\\' + offlineScriptName + '"',
+      'if (-not (Test-Path -LiteralPath $F)) { throw "Файл не найден: $F" }',
       '$R = "/tmp/.aegis-oneshot-$PID.sh"',
-      '$c = "ssh.exe -p $P root@$H `"umask 077; cat > $R && chmod 700 $R`"" +',
-      '  " < `"$F`" && del /f /q `"$F`""',
-      'cmd /c $c',
-      'if ($LASTEXITCODE -eq 0) {',
-      '  ssh.exe -t -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      '$o = [Diagnostics.ProcessStartInfo]::new(\'ssh.exe\', "-T -p $P root@$H `"umask 077; cat > $R && chmod 700 $R`"")',
+      '$o.UseShellExecute = $false; $o.RedirectStandardInput = $true',
+      '$p = [Diagnostics.Process]::Start($o)',
+      'try {',
+      '  $b = [IO.File]::ReadAllBytes($F)',
+      '  try { $p.StandardInput.BaseStream.Write($b, 0, $b.Length); $p.StandardInput.BaseStream.Flush() } catch [IO.IOException] {}',
+      '  try { $p.StandardInput.BaseStream.Close() } catch {}',
+      '  $p.WaitForExit()',
+      '  if ($p.ExitCode -eq 0) {',
+      '    Remove-Item -LiteralPath $F -Force',
+      '    & ssh.exe -t -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      '  } else {',
+      '    throw "Ошибка загрузки файла по SSH (код $($p.ExitCode))"',
+      '  }',
+      '} finally {',
+      '  if ($p) { try { $p.Dispose() } catch {} }',
       '}',
       '}',
     ].join('\n') + '\n';
@@ -2998,6 +3035,7 @@
       let normalizedSetup = setupScriptContent.replace(/\r\n/g, '\n');
       if (!normalizedSetup.endsWith('\n')) normalizedSetup += '\n';
       const embeddedSha = sha256Hex(normalizedSetup);
+      if (embeddedSha !== pin.sha256) return '';
       let setupDelim = 'AEGIS_SETUP_EOF';
       while (normalizedSetup.includes(setupDelim)) setupDelim += '_X';
       return [
@@ -3008,6 +3046,8 @@
         'HISTSIZE=0',
         'HISTFILESIZE=0',
         'export HISTSIZE HISTFILESIZE',
+        'PATH="$PATH:/opt/bin:/opt/sbin"',
+        'export PATH',
         'W="/tmp/.aegis-off.$$"',
         'mkdir -p "$W"',
         'chmod 700 "$W"',
@@ -3026,6 +3066,13 @@
         setupDelim,
         'chmod 700 "$W/s.sh"',
         "EXPECTED_SHA='" + embeddedSha + "'",
+        'if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then',
+        '  OPKG=/opt/bin/opkg',
+        '  [ -x "$OPKG" ] || OPKG="$(command -v opkg 2>/dev/null || true)"',
+        '  if [ -n "$OPKG" ]; then',
+        '    "$OPKG" update </dev/null && "$OPKG" install coreutils-sha256sum </dev/null',
+        '  fi',
+        'fi',
         'if command -v sha256sum >/dev/null 2>&1; then',
         '  GOT_SHA=$(sha256sum "$W/s.sh" | awk \'{print $1}\')',
         'elif command -v shasum >/dev/null 2>&1; then',

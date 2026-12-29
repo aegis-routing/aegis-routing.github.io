@@ -12,7 +12,7 @@ FAIL_COUNT=0
 SANDBOX_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/aegis-xk-test.XXXXXX")"
 cleanup_all() {
     # Stop any leftover watchdog pids inside sandbox temp dirs
-    find "$SANDBOX_ROOT" -name '.aegis-canary.pid' 2>/dev/null | while IFS= read -r _pf; do
+    find "$SANDBOX_ROOT" \( -name '.aegis-canary.pid' -o -name '.aegis-canary.pid.sleep' \) 2>/dev/null | while IFS= read -r _pf; do
         _p="$(cat "$_pf" 2>/dev/null || true)"
         case "$_p" in
             *[!0-9]*|"") ;;
@@ -177,6 +177,7 @@ echo "mock aegis-xkeen-update"
 # Sets: CASE_DIR, S_OPT, S_TMP, S_BIN, S_STATE, S_LOG, S_PROC, S_SYS
 setup_sandbox() {
     _ss_name="$1"
+    unset TEST_SSH_CLIENT || true
     CASE_DIR="${SANDBOX_ROOT}/${_ss_name}"
     S_OPT="${CASE_DIR}/opt"
     S_TMP="${CASE_DIR}/tmp"
@@ -297,7 +298,19 @@ case "${1:-}" in
         exit 0
         ;;
     -start)
+        if [ "$(cat "${MOCK_STATE}/strict_already_running" 2>/dev/null || printf 0)" = "1" ] \
+           && [ "$(cat "${MOCK_STATE}/xray_running" 2>/dev/null || printf 0)" = "1" ]; then
+            echo "Прокси-клиент уже запущен"
+            exit 0
+        fi
         printf '1\n' > "${MOCK_STATE}/xray_running"
+        if [ -f "${AEGIS_OPT}/etc/xray/configs/05_routing.json" ]; then
+            if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum "${AEGIS_OPT}/etc/xray/configs/05_routing.json" | awk '{print tolower($1)}' > "${MOCK_STATE}/loaded_routing.sha"
+            else
+                shasum -a 256 "${AEGIS_OPT}/etc/xray/configs/05_routing.json" | awk '{print tolower($1)}' > "${MOCK_STATE}/loaded_routing.sha"
+            fi
+        fi
         mkdir -p "${AEGIS_TMP}/.xkeen"
         : > "${AEGIS_TMP}/.xkeen/ready"
         exit 0
@@ -329,7 +342,20 @@ case "${1:-}" in
         echo "BUG: -dgi MUST NEVER BE CALLED" >&2
         exit 99
         ;;
-    -di|-d)
+    -di)
+        if [ -n "${2:-}" ] && [ -f "${AEGIS_OPT}/etc/init.d/S05xkeen" ]; then
+            sed "s/^init_delay=.*/init_delay=\"${2}\"/" "${AEGIS_OPT}/etc/init.d/S05xkeen" > "${AEGIS_OPT}/etc/init.d/S05xkeen.tmp"
+            mv -f "${AEGIS_OPT}/etc/init.d/S05xkeen.tmp" "${AEGIS_OPT}/etc/init.d/S05xkeen"
+            chmod 755 "${AEGIS_OPT}/etc/init.d/S05xkeen"
+        fi
+        exit 0
+        ;;
+    -d)
+        if [ -n "${2:-}" ] && [ -f "${AEGIS_OPT}/etc/init.d/S05xkeen" ]; then
+            sed "s/^start_delay=.*/start_delay=\"${2}\"/" "${AEGIS_OPT}/etc/init.d/S05xkeen" > "${AEGIS_OPT}/etc/init.d/S05xkeen.tmp"
+            mv -f "${AEGIS_OPT}/etc/init.d/S05xkeen.tmp" "${AEGIS_OPT}/etc/init.d/S05xkeen"
+            chmod 755 "${AEGIS_OPT}/etc/init.d/S05xkeen"
+        fi
         exit 0
         ;;
     -auto)
@@ -384,7 +410,18 @@ case "${1:-}" in
             [ -n "${XRAY_LOCATION_ASSET:-}" ] && [ -f "${XRAY_LOCATION_ASSET}/aegis-site.dat" ] || exit 1
             exit 0
         fi
-        # Ephemeral loopback probe daemon: sleep until killed
+        # Ephemeral loopback probe daemon: optional cold-start delay, register ports in mock ss, then sleep until killed
+        _delay="$(cat "${MOCK_STATE}/xray_coldstart_delay" 2>/dev/null || printf 0)"
+        case "$_delay" in
+            *[!0-9]*|""|0) ;;
+            *) sleep "$_delay" ;;
+        esac
+        if [ -f "${_dir}/03_inbounds.json" ]; then
+            jq -r '.inbounds[]?.port // empty' "${_dir}/03_inbounds.json" 2>/dev/null | while IFS= read -r _pp; do
+                [ -n "$_pp" ] || continue
+                printf 'LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\n' "$_pp" >> "${MOCK_STATE}/ss"
+            done
+        fi
         exec sleep 30
         ;;
 esac
@@ -534,11 +571,24 @@ write_file() {
 
 # Handle SOCKS5 key probe URLs
 if [ -n "$_socks" ]; then
+    _sport="${_socks##*:}"
+    if [ "$(cat "${MOCK_STATE}/require_ss_listen" 2>/dev/null || printf 0)" = "1" ]; then
+        if ! grep -Eq "[:.]${_sport}([[:space:]]|$)" "${MOCK_STATE}/ss" 2>/dev/null; then
+            exit 7
+        fi
+    fi
     if [ "$(cat "${MOCK_STATE}/probe_fail" 2>/dev/null || printf 0)" = "1" ]; then
-        exit 7
+        exit 28
+    fi
+    if [ -f "${MOCK_STATE}/probe_fail_ports" ] && grep -Fx "$_sport" "${MOCK_STATE}/probe_fail_ports" >/dev/null 2>&1; then
+        exit 28
+    fi
+    _pip="198.51.100.42"
+    if [ -f "${MOCK_STATE}/probe_ip_${_sport}" ]; then
+        _pip="$(cat "${MOCK_STATE}/probe_ip_${_sport}" | tr -d '\r\n ')"
     fi
     write_body "fl=mock
-ip=198.51.100.42
+ip=${_pip}
 warp=off
 "
     exit 0
@@ -641,6 +691,15 @@ case "$*" in
         ;;
     "-6 rule show")
         echo "100: from all fwmark 0x111 lookup 111"
+        ;;
+    "neigh show"*)
+        if [ -f "${MOCK_STATE}/neigh" ]; then
+            if [ $# -ge 3 ]; then
+                awk -v ip="$3" 'tolower($1)==tolower(ip)' "${MOCK_STATE}/neigh"
+            else
+                cat "${MOCK_STATE}/neigh"
+            fi
+        fi
         ;;
 esac
 exit 0
@@ -1090,4 +1149,378 @@ assert_eq "$(sha256_of "${S_OPT}/var/spool/cron/crontabs/root")" "$ORIG_CRON_SHA
 assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 10: XKeen must remain stopped (was stopped before run1)"
 pass "Scenario 10: Idempotent re-run (0 dup cron, 0600 rci_token), diag redaction, and rollback restoration passed"
 
-printf '\nALL %d/10 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
+# ===========================================================================
+# Scenario 11 (#1): Atomic backup latest symlink on ubifs (MAX_BACKUPS=1)
+#                   survives 2 consecutive installs and aegis-xkeen-rollback
+# ===========================================================================
+setup_sandbox "s11_ubifs_latest_symlink"
+cat > "${S_PROC}/mounts" <<EOF
+/dev/root / squashfs ro 0 0
+ubi0:opt ${S_OPT} ubifs rw,noatime 0 0
+tmpfs ${S_TMP} tmpfs rw 0 0
+EOF
+printf '{"sentinel":"pre-run1-ubifs"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+
+make_payload_json "${CASE_DIR}/p1.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p1.json" "${CASE_DIR}/b1.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b1.aegis" >/dev/null 2>"${CASE_DIR}/r1.err" \
+    || fail "Scenario 11: run 1 stage1 failed: $(cat "${CASE_DIR}/r1.err")"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/r1c.err" \
+    || fail "Scenario 11: run 1 commit failed: $(cat "${CASE_DIR}/r1c.err")"
+SNAP1_U="$(readlink "${S_OPT}/backups/aegis-xkeen/latest")"
+[ -n "$SNAP1_U" ] && [ -d "${S_OPT}/backups/aegis-xkeen/latest" ] || fail "Scenario 11: run 1 latest symlink invalid"
+
+# Tag Run 1 installed 04_outbounds.json so we can verify rollback restores Run 1 (not wiped!)
+RUN1_OUTB_SHA="$(sha256_of "${S_OPT}/etc/xray/configs/04_outbounds.json")"
+
+sleep 1
+make_payload_json "${CASE_DIR}/p2.json" "device" "hybrid" 1
+make_bundle "${CASE_DIR}/p2.json" "${CASE_DIR}/b2.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b2.aegis" >/dev/null 2>"${CASE_DIR}/r2.err" \
+    || fail "Scenario 11: run 2 stage1 failed: $(cat "${CASE_DIR}/r2.err")"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/r2c.err" \
+    || fail "Scenario 11: run 2 commit failed: $(cat "${CASE_DIR}/r2c.err")"
+SNAP2_U="$(readlink "${S_OPT}/backups/aegis-xkeen/latest")"
+[ "$SNAP2_U" != "$SNAP1_U" ] || fail "Scenario 11: latest symlink stuck on SNAP1 ($SNAP1_U)"
+[ -d "${S_OPT}/backups/aegis-xkeen/latest" ] || fail "Scenario 11: latest symlink is dangling after ubifs MAX_BACKUPS=1 rotation!"
+[ ! -e "${S_OPT}/backups/aegis-xkeen/${SNAP1_U}" ] || fail "Scenario 11: SNAP1 should be rotated out on ubifs MAX_BACKUPS=1"
+
+PATH="${S_BIN}:${PATH}" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-rollback" >"${CASE_DIR}/rb.out" 2>"${CASE_DIR}/rb.err" \
+    || fail "Scenario 11: aegis-xkeen-rollback failed on ubifs latest: $(cat "${CASE_DIR}/rb.err")"
+assert_eq "$(sha256_of "${S_OPT}/etc/xray/configs/04_outbounds.json")" "$RUN1_OUTB_SHA" \
+    "Scenario 11: rollback via latest must restore Run 1 config"
+pass "Scenario 11 (#1): ubifs MAX_BACKUPS=1 consecutive installs updated latest symlink cleanly and rollback succeeded"
+
+# ===========================================================================
+# Scenario 12 (#2): Re-run while xray is already running reloads cleanly
+#                   (stop_xkeen_sync before xkeen -start) & emits __AEGIS_VPN_IP__
+# ===========================================================================
+setup_sandbox "s12_rerun_active_xkeen"
+printf '1\n' > "${S_STATE}/strict_already_running"
+printf '1\n' > "${S_STATE}/xray_running"
+printf 'STALE_ROUTING_SHA\n' > "${S_STATE}/loaded_routing.sha"
+printf '{"Policy0":{"id":"Policy0","description":"xkeen","mark":"ffffd01","table":44}}\n' > "${S_STATE}/policies.json"
+printf '{"host":[{"ip":"192.168.1.50","mac":"aa:bb:cc:dd:ee:01","policy":"Policy0"}]}\n' > "${S_STATE}/hotspot.json"
+
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 12: stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_VPN_IP__=198.51.100.42" "Scenario 12: must emit __AEGIS_VPN_IP__=<ip>"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_STAGE1_OK__" "Scenario 12: must emit __AEGIS_STAGE1_OK__"
+_vpn_ln="$(grep -n '^__AEGIS_VPN_IP__=' "${CASE_DIR}/s1.out" | head -n 1 | cut -d: -f1)"
+_ok_ln="$(grep -n '^__AEGIS_STAGE1_OK__$' "${CASE_DIR}/s1.out" | head -n 1 | cut -d: -f1)"
+[ "$_vpn_ln" -lt "$_ok_ln" ] || fail "Scenario 12: __AEGIS_VPN_IP__ must be emitted before __AEGIS_STAGE1_OK__"
+assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -stop" "Scenario 12: stop_xkeen_sync must run before xkeen -start"
+_new_rout_sha="$(sha256_of "${S_OPT}/etc/xray/configs/05_routing.json")"
+assert_eq "$(cat "${S_STATE}/loaded_routing.sha")" "$_new_rout_sha" \
+    "Scenario 12: xkeen -start must reload new 05_routing.json (not no-op while xray was already running)"
+run_setup --commit >/dev/null 2>&1 || fail "Scenario 12: commit failed"
+pass "Scenario 12 (#2): Active-XKeen re-run stopped/reloaded xray cleanly and emitted __AEGIS_VPN_IP__ before __AEGIS_STAGE1_OK__"
+
+# ===========================================================================
+# Scenario 13 (#4): Flat Xray v25/v26 Trojan + SS-2022 + SOCKS5 + VLESS enc +
+#                   XHTTP extra + tcp/kcp + gh_proxy redaction & RCI_TOK filter
+# ===========================================================================
+setup_sandbox "s13_diag_v25_secrets"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 13: stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+run_setup --commit >/dev/null 2>&1 || fail "Scenario 13: commit failed"
+
+# Overwrite 04_outbounds.json with real flat Xray v25/v26 schema (Trojan, SS-2022, SOCKS5, VLESS enc + XHTTP extra + KCP seed)
+cat > "${S_OPT}/etc/xray/configs/04_outbounds.json" <<'EOF'
+{
+  "outbounds": [
+    {
+      "tag": "proxy-1",
+      "protocol": "vless",
+      "settings": {
+        "address": "vless-flat.secret.example",
+        "port": 443,
+        "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "encryption": "mlkem768x25519plus.native.0rtt.FLAT_VLESS_ENC_KEY_777"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "sni-flat.example",
+          "publicKey": "FLAT_REALITY_PUBKEY_999"
+        },
+        "xhttpSettings": {
+          "path": "/flat-xhttp-path",
+          "host": "xhttp-host.secret.example",
+          "extra": {
+            "downloadSettings": {
+              "address": "extra-cdn.secret.example",
+              "xhttpSettings": {
+                "host": "extra-cdn-host.secret.example",
+                "path": "/secret-extra-dl-path"
+              }
+            },
+            "headers": { "X-Secret-Hdr": "EXTRA_HEADER_TOKEN_555" }
+          }
+        }
+      }
+    },
+    {
+      "tag": "proxy-2",
+      "protocol": "trojan",
+      "settings": {
+        "address": "trojan-flat.secret.example",
+        "port": 443,
+        "password": "FLAT_TROJAN_PASSWORD_888"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "tcpSettings": {
+          "header": {
+            "type": "http",
+            "request": {
+              "path": ["/secret-tcp-http-path"],
+              "headers": { "Host": ["tcp-host.secret.example"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tag": "proxy-3",
+      "protocol": "shadowsocks",
+      "settings": {
+        "address": "ss-flat.secret.example",
+        "port": 8388,
+        "method": "2022-blake3-aes-128-gcm",
+        "password": "SS2022_BASE64_KEY_SECRET_444=="
+      }
+    },
+    {
+      "tag": "proxy-4",
+      "protocol": "socks",
+      "settings": {
+        "address": "socks-flat.secret.example",
+        "port": 1080,
+        "user": "FLAT_SOCKS_USER_333",
+        "pass": "FLAT_SOCKS_PASS_222"
+      },
+      "streamSettings": {
+        "network": "kcp",
+        "kcpSettings": { "seed": "FLAT_KCP_SEED_111" }
+      }
+    }
+  ]
+}
+EOF
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+
+cat > "${S_OPT}/etc/xkeen/xkeen.json" <<'EOF'
+{
+  "xkeen": {
+    "rci_token": "SUPER_SECRET_RCI_TOKEN_999",
+    "gh_proxy": "https://private-mirror.secret.example/tok123/"
+  }
+}
+EOF
+chmod 600 "${S_OPT}/etc/xkeen/xkeen.json"
+
+cat > "${S_OPT}/var/log/xray/error.log" <<'EOF'
+err1: FLAT_TROJAN_PASSWORD_888 SS2022_BASE64_KEY_SECRET_444== FLAT_SOCKS_USER_333 FLAT_SOCKS_PASS_222
+err2: mlkem768x25519plus.native.0rtt.FLAT_VLESS_ENC_KEY_777 extra-cdn.secret.example /secret-extra-dl-path EXTRA_HEADER_TOKEN_555
+err3: /secret-tcp-http-path tcp-host.secret.example FLAT_KCP_SEED_111 https://private-mirror.secret.example/tok123/
+err4: json {"user":"JSON_FALLBACK_USER","pass":"JSON_FALLBACK_PASS","encryption":"JSON_FALLBACK_ENC","seed":"JSON_FALLBACK_SEED","gh_proxy":"JSON_FALLBACK_GHP"}
+EOF
+
+PATH="${S_BIN}:${PATH}" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-diag" > "${CASE_DIR}/diag.out" 2>"${CASE_DIR}/diag.err" \
+    || fail "Scenario 13: aegis-xkeen-diag failed: $(cat "${CASE_DIR}/diag.err")"
+
+for _sec in \
+    "FLAT_TROJAN_PASSWORD_888" \
+    "SS2022_BASE64_KEY_SECRET_444==" \
+    "FLAT_SOCKS_USER_333" \
+    "FLAT_SOCKS_PASS_222" \
+    "FLAT_VLESS_ENC_KEY_777" \
+    "extra-cdn.secret.example" \
+    "/secret-extra-dl-path" \
+    "EXTRA_HEADER_TOKEN_555" \
+    "/secret-tcp-http-path" \
+    "tcp-host.secret.example" \
+    "FLAT_KCP_SEED_111" \
+    "private-mirror.secret.example" \
+    "JSON_FALLBACK_USER" \
+    "JSON_FALLBACK_PASS" \
+    "JSON_FALLBACK_ENC" \
+    "JSON_FALLBACK_SEED" \
+    "JSON_FALLBACK_GHP"
+do
+    assert_file_not_contains "${CASE_DIR}/diag.out" "$_sec" "Scenario 13: secret leaked in diag output: $_sec"
+done
+
+# Verify malformed RCI_TOK with quote/newline is rejected and NOT injected into curl -K
+jq -n '{xkeen:{rci_token:"bad\"\nurl = \"http://evil.invalid"}}' > "${S_OPT}/etc/xkeen/xkeen.json"
+chmod 600 "${S_OPT}/etc/xkeen/xkeen.json"
+PATH="${S_BIN}:${PATH}" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-diag" > "${CASE_DIR}/diag_badtok.out" 2>"${CASE_DIR}/diag_badtok.err" \
+    || fail "Scenario 13b: diag with invalid rci_token failed"
+assert_file_contains "${CASE_DIR}/diag_badtok.out" "rci_token: EMPTY" "Scenario 13b: invalid rci_token must be cleared before writing curl -K"
+pass "Scenario 13 (#4): Flat Xray v25/v26 secrets (Trojan, SS-2022, SOCKS5, VLESS enc, XHTTP extra, tcp/kcp, gh_proxy) redacted & invalid RCI_TOK neutralized"
+
+# ===========================================================================
+# Scenario 14 (#6): 2s cold-start xray probe + 2-key failover (proxy-1 dead, proxy-2 alive)
+# ===========================================================================
+# 14a: 2s cold-start xray
+setup_sandbox "s14a_coldstart_probe"
+printf '2\n' > "${S_STATE}/xray_coldstart_delay"
+printf '1\n' > "${S_STATE}/require_ss_listen"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 14a: 2s cold-start xray probe should succeed (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_STAGE1_OK__" "Scenario 14a: must pass after 2s cold-start"
+run_setup --commit >/dev/null 2>&1 || true
+
+# 14b: 2-key failover where proxy-1 (port 10855) fails and proxy-2 (port 10856) succeeds
+setup_sandbox "s14b_multikey_failover"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 1
+_multi_outb='{"outbounds":[{"tag":"proxy-1","protocol":"vless","settings":{"address":"203.0.113.11","port":443,"id":"11111111-2222-3333-4444-555555555551"}},{"tag":"proxy-2","protocol":"vless","settings":{"address":"203.0.113.22","port":443,"id":"11111111-2222-3333-4444-555555555552"}},{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}]}'
+jq --arg f04 "$_multi_outb" '.files["04_outbounds.json"] = $f04' "${CASE_DIR}/p.json" > "${CASE_DIR}/p2.json"
+make_bundle "${CASE_DIR}/p2.json" "${CASE_DIR}/b.aegis" "V1"
+printf '10855\n' > "${S_STATE}/probe_fail_ports"
+printf '198.51.100.88\n' > "${S_STATE}/probe_ip_10856"
+
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 14b: 2-key failover must succeed when proxy-2 is healthy (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${CASE_DIR}/s1.err" "[WARN] VPN-узел proxy-1 не отвечает" "Scenario 14b: must log [WARN] for dead proxy-1"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_VPN_IP__=198.51.100.88" "Scenario 14b: must emit healthy proxy-2 egress IP"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_STAGE1_OK__" "Scenario 14b: must emit __AEGIS_STAGE1_OK__"
+run_setup --commit >/dev/null 2>&1 || true
+
+# 14c: Both proxy-1 and proxy-2 dead -> must fail with 0 live changes
+setup_sandbox "s14c_multikey_all_dead"
+printf '{"sentinel":"keep-live-untouched"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 1
+jq --arg f04 "$_multi_outb" '.files["04_outbounds.json"] = $f04' "${CASE_DIR}/p.json" > "${CASE_DIR}/p2.json"
+make_bundle "${CASE_DIR}/p2.json" "${CASE_DIR}/b.aegis" "V1"
+printf '10855\n10856\n' > "${S_STATE}/probe_fail_ports"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 14c: must fail when ALL proxy outbounds fail"
+assert_file_contains "${S_OPT}/etc/xray/configs/04_outbounds.json" "keep-live-untouched" "Scenario 14c: live config must stay untouched"
+pass "Scenario 14 (#6): 2s cold-start probe succeeded, 2-key failover passed with [WARN] on dead proxy-1, all-dead aborted cleanly"
+
+# ===========================================================================
+# Scenario 15 (#7): IPv6 caller ip neigh MAC lookup + unconfirmed MAC exit 20
+# ===========================================================================
+# 15a: IPv6 caller with zone suffix resolved via ip neigh (case-insensitive MAC match)
+setup_sandbox "s15a_ipv6_neigh_mac"
+printf 'fd00::50 dev br0 lladdr AA:BB:CC:DD:EE:01 REACHABLE\n' > "${S_STATE}/neigh"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+TEST_SSH_CLIENT="fd00::50%br0 54321 222" run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 15a: IPv6 caller resolved via ip neigh must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip hotspot host aa:bb:cc:dd:ee:01 policy Policy0" "Scenario 15a: MAC resolved from ip neigh must be bound"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_STAGE1_OK__" "Scenario 15a: must emit __AEGIS_STAGE1_OK__"
+run_setup --commit >/dev/null 2>&1 || true
+
+# 15b: Unconfirmed MAC under TWO_PHASE=1 -> exit 20 (__AEGIS_POLICY_MANUAL__), no xkeen -start, configs intact
+setup_sandbox "s15b_unconfirmed_mac_exit20"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+TEST_SSH_CLIENT="fd00::99 54321 222" run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "20" "Scenario 15b: unconfirmed caller MAC under TWO_PHASE=1 must exit 20"
+assert_file_contains "${CASE_DIR}/s1.out" "__AEGIS_POLICY_MANUAL__" "Scenario 15b: must emit __AEGIS_POLICY_MANUAL__"
+assert_file_not_contains "${S_LOG}/xkeen.log" "-start" "Scenario 15b: must NOT start xkeen when caller MAC is unbound"
+assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 15b: xray must remain stopped"
+[ -f "${S_OPT}/etc/xray/configs/05_routing.json" ] || fail "Scenario 15b: validated configs must remain intact"
+pass "Scenario 15 (#7): IPv6 caller ip neigh MAC lookup bound Policy0; unconfirmed MAC returned exit 20 without starting XKeen"
+
+# ===========================================================================
+# Scenario 16 (#11): Clean-install manifest was_installed:false, preserve larger
+#                    start_delay=90, and gate delays/reboot banner on autostart
+# ===========================================================================
+# 16a: Clean install -> manifest.json records was_installed: false & had_xkeen_json: false
+setup_sandbox "s16a_clean_manifest"
+rm -f "${S_OPT}/sbin/xkeen" "${S_OPT}/sbin/xray" "${S_OPT}/etc/xkeen/xkeen.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 16a: stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+assert_eq "$(jq -r '.was_installed' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "false" \
+    "Scenario 16a: clean install manifest must have was_installed: false"
+assert_eq "$(jq -r '.had_xkeen_json' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "false" \
+    "Scenario 16a: clean install manifest must have had_xkeen_json: false"
+run_setup --commit >/dev/null 2>&1 || true
+
+# 16b: Pre-existing init_delay=30 & start_delay=90 preserved on --commit
+setup_sandbox "s16b_preserve_delays"
+sed 's/^init_delay=.*/init_delay="30"/; s/^start_delay=.*/start_delay="90"/' "${S_OPT}/etc/init.d/S05xkeen" > "${S_OPT}/etc/init.d/S05xkeen.tmp"
+mv -f "${S_OPT}/etc/init.d/S05xkeen.tmp" "${S_OPT}/etc/init.d/S05xkeen"
+chmod 755 "${S_OPT}/etc/init.d/S05xkeen"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 16b: stage1 failed"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/c.err" \
+    || fail "Scenario 16b: commit failed"
+assert_file_not_contains "${S_LOG}/xkeen.log" " -di 20" "Scenario 16b: must NOT clobber init_delay=30"
+assert_file_not_contains "${S_LOG}/xkeen.log" " -d 60" "Scenario 16b: must NOT clobber start_delay=90"
+assert_file_contains "${S_OPT}/etc/init.d/S05xkeen" 'start_delay="90"' "Scenario 16b: S05xkeen must retain start_delay=90"
+
+# 16c: autoStart=false skips -di/-d/-auto on and omits reboot banner
+setup_sandbox "s16c_no_autostart"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+jq '.autoStart = false' "${CASE_DIR}/p.json" > "${CASE_DIR}/p2.json"
+make_bundle "${CASE_DIR}/p2.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 16c: stage1 failed"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/c.err" \
+    || fail "Scenario 16c: commit failed"
+assert_file_not_contains "${S_LOG}/xkeen.log" " -di " "Scenario 16c: must NOT run -di when autoStart=false"
+assert_file_not_contains "${S_LOG}/xkeen.log" " -d " "Scenario 16c: must NOT run -d when autoStart=false"
+assert_file_not_contains "${S_LOG}/xkeen.log" " -auto on" "Scenario 16c: must NOT run -auto on when autoStart=false"
+assert_file_not_contains "${CASE_DIR}/c.err" "НЕ ПОДТВЕРЖДЁН ДО РЕАЛЬНОЙ ПЕРЕЗАГРУЗКИ" "Scenario 16c: must omit reboot banner when autoStart=false"
+pass "Scenario 16 (#11): clean manifest was_installed=false, preserved start_delay=90, gated delays & reboot banner on autostart"
+
+# ===========================================================================
+# Scenario 17 (#13): Zero orphan sleep after --commit & read_line_with_timeout FD close
+# ===========================================================================
+setup_sandbox "s17_clean_canary_reap"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+AEGIS_CANARY_SECONDS=180 run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 17: stage1 failed"
+sleep 1
+_wpid17="$(cat "${S_TMP}/.aegis-canary.pid" 2>/dev/null || true)"
+_spid17="$(cat "${S_TMP}/.aegis-canary.pid.sleep" 2>/dev/null || true)"
+[ -n "$_wpid17" ] && [ -n "$_spid17" ] || fail "Scenario 17: expected canary & sleep PID files"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/c.err" || fail "Scenario 17: commit failed"
+[ ! -f "${S_TMP}/.aegis-canary.pid" ] || fail "Scenario 17: canary pid file must be removed"
+[ ! -f "${S_TMP}/.aegis-canary.pid.sleep" ] || fail "Scenario 17: canary sleep pid file must be removed"
+if kill -0 "$_wpid17" 2>/dev/null; then
+    fail "Scenario 17: canary watchdog PID $_wpid17 survived --commit"
+fi
+if kill -0 "$_spid17" 2>/dev/null; then
+    fail "Scenario 17: orphan sleep 180 PID $_spid17 survived --commit"
+fi
+
+# Also verify --wait-stdin-verdict timeout closes stdout EOF cleanly without hanging
+_rc=0
+_t0="$(date +%s)"
+( sleep 4 ) | AEGIS_STDIN_TIMEOUT=1 run_setup --lazy --wait-stdin-verdict --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/t.out" 2>"${CASE_DIR}/t.err" || _rc=$?
+_t1="$(date +%s)"
+[ "$_rc" -ne 0 ] || fail "Scenario 17b: timeout verdict must exit non-zero"
+assert_file_contains "${CASE_DIR}/t.out" "__AEGIS_STAGE1_OK__" "Scenario 17b: must emit __AEGIS_STAGE1_OK__"
+pass "Scenario 17 (#13): Zero orphan sleep 180 after --commit and clean --wait-stdin-verdict timeout"
+
+printf '\nALL %d/17 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
