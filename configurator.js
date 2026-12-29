@@ -1889,6 +1889,104 @@
 
   // ── 6. XKeen v2.3 Modular Config Builder ─────────────────────────────────
 
+  function normalizeXkeenInboundMode(inboundMode) {
+    const m = String(inboundMode || '').trim().toLowerCase();
+    if (m === 'tproxy' || m === 'redirect') return m;
+    return 'hybrid';
+  }
+
+  function buildXkeenInbounds(inboundMode = 'hybrid') {
+    const mode = normalizeXkeenInboundMode(inboundMode);
+    if (mode === 'tproxy') {
+      return {
+        inbounds: [
+          {
+            tag: 'tproxy',
+            port: 1181,
+            protocol: 'tunnel',
+            settings: { allowedNetwork: 'tcp,udp', followRedirect: true },
+            streamSettings: { sockopt: { tproxy: 'tproxy' } },
+            sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls', 'quic'] },
+          },
+          {
+            tag: 'force-proxy-tproxy',
+            port: 1191,
+            protocol: 'tunnel',
+            settings: { allowedNetwork: 'tcp,udp', followRedirect: true },
+            streamSettings: { sockopt: { tproxy: 'tproxy' } },
+          },
+        ],
+      };
+    }
+    if (mode === 'redirect') {
+      return {
+        inbounds: [
+          {
+            tag: 'redirect',
+            port: 1181,
+            protocol: 'tunnel',
+            settings: { allowedNetwork: 'tcp', followRedirect: true },
+            sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls'] },
+          },
+          {
+            tag: 'force-proxy-redirect',
+            port: 1191,
+            protocol: 'tunnel',
+            settings: { allowedNetwork: 'tcp', followRedirect: true },
+          },
+        ],
+      };
+    }
+    return {
+      inbounds: [
+        {
+          tag: 'redirect',
+          port: 1181,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'tcp', followRedirect: true },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls'] },
+        },
+        {
+          tag: 'tproxy',
+          port: 1181,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'udp', followRedirect: true },
+          streamSettings: { sockopt: { tproxy: 'tproxy' } },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['quic'] },
+        },
+        {
+          tag: 'force-proxy-redirect',
+          port: 1191,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'tcp', followRedirect: true },
+        },
+        {
+          tag: 'force-proxy-tproxy',
+          port: 1191,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'udp', followRedirect: true },
+          streamSettings: { sockopt: { tproxy: 'tproxy' } },
+        },
+      ],
+    };
+  }
+
+  function buildXkeenConfigJson(opts = {}) {
+    const pubBase = normalizePubBase(typeof opts === 'string' ? opts : (opts && opts.pubBase));
+    const doc = {
+      retries_download: 3,
+      retry_delay_download: 5,
+      xray: {
+        geofile_update: true,
+        geodata: [
+          { file: 'aegis-ip.dat', url: pubBase + 'xray/aegis-ip.dat' },
+          { file: 'aegis-site.dat', url: pubBase + 'xray/aegis-site.dat' },
+        ],
+      },
+    };
+    return JSON.stringify(doc, null, 2) + '\n';
+  }
+
   function buildXkeenFiles(opts = {}) {
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const subs = Array.isArray(opts.subs) ? opts.subs : [];
@@ -1902,6 +2000,7 @@
     const inlineData = opts.inlineData || null;
     const outboundTagFallback = String(opts.outboundTagFallback || 'proxy').trim() || 'proxy';
     const entwareMark = Number.isInteger(opts.entwareMark) && opts.entwareMark > 0 ? opts.entwareMark : 0;
+    const inboundMode = normalizeXkeenInboundMode(opts.inboundMode);
     const pubBase = normalizePubBase(opts.pubBase);
 
     const warnings = [];
@@ -1934,6 +2033,7 @@
         ok: false,
         files: [],
         byName: Object.create(null),
+        inboundMode,
         validNodes: [],
         warnings,
         errors,
@@ -1949,6 +2049,46 @@
       files.push({ filename, path, content, mime, label });
       byName[filename] = content;
     }
+
+    if (multi) {
+      const obsDoc = {
+        observatory: {
+          subjectSelector: ['proxy-'],
+          probeUrl: 'https://www.gstatic.com/generate_204',
+          probeInterval: '30s',
+          enableConcurrency: true,
+        },
+      };
+      addFile(
+        '00_observatory.json',
+        '/opt/etc/xray/configs/00_observatory.json',
+        JSON.stringify(obsDoc, null, 2) + '\n',
+        'application/json;charset=utf-8',
+        'Проверка узлов',
+      );
+    }
+
+    if (dns !== 'off') {
+      const dnsObj = buildXrayDnsObject(dns, dnsProviders, ruDns, act, dom, lists, inlineData);
+      if (dnsObj) {
+        addFile(
+          '02_dns.json',
+          '/opt/etc/xray/configs/02_dns.json',
+          JSON.stringify({ dns: dnsObj }, null, 2) + '\n',
+          'application/json;charset=utf-8',
+          'Настройки DNS',
+        );
+      }
+    }
+
+    const inboundsDoc = buildXkeenInbounds(inboundMode);
+    addFile(
+      '03_inbounds.json',
+      '/opt/etc/xray/configs/03_inbounds.json',
+      JSON.stringify(inboundsDoc, null, 2) + '\n',
+      'application/json;charset=utf-8',
+      'Входы (XKeen)',
+    );
 
     if (validNodes.length > 0) {
       const proxyOutbounds = rawOutbounds.map((ob, idx) => Object.assign({}, ob, {
@@ -1972,24 +2112,6 @@
       );
     }
 
-    if (multi) {
-      const obsDoc = {
-        observatory: {
-          subjectSelector: ['proxy-'],
-          probeUrl: 'https://www.gstatic.com/generate_204',
-          probeInterval: '30s',
-          enableConcurrency: true,
-        },
-      };
-      addFile(
-        '00_observatory.json',
-        '/opt/etc/xray/configs/00_observatory.json',
-        JSON.stringify(obsDoc, null, 2) + '\n',
-        'application/json;charset=utf-8',
-        'Проверка узлов',
-      );
-    }
-
     const proxyTarget = validNodes.length === 1 ? 'proxy' : outboundTagFallback;
     const proxyRef = multi ? { balancerTag: 'proxy-pool' } : { outboundTag: proxyTarget };
     const { domainValues, ipValues } = resolveXrayRuleLists(lists, dom, ip, inlineData);
@@ -1998,8 +2120,15 @@
       resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
     );
 
+    const forceProxyTags = inboundMode === 'tproxy'
+      ? ['force-proxy-tproxy']
+      : (inboundMode === 'redirect' ? ['force-proxy-redirect'] : ['force-proxy-redirect', 'force-proxy-tproxy']);
+    const catchAllTags = inboundMode === 'tproxy'
+      ? ['tproxy']
+      : (inboundMode === 'redirect' ? ['redirect'] : ['redirect', 'tproxy']);
+
     const rules = [
-      Object.assign({ type: 'field', inboundTag: ['force-proxy-redirect', 'force-proxy-tproxy'] }, proxyRef),
+      Object.assign({ type: 'field', inboundTag: forceProxyTags }, proxyRef),
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
     if (needsDomesticDnsDirect) {
@@ -2011,7 +2140,7 @@
     if (ipValues.length) {
       rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
     }
-    rules.push(Object.assign({ type: 'field', inboundTag: ['redirect', 'tproxy'] }, proxyRef));
+    rules.push(Object.assign({ type: 'field', inboundTag: catchAllTags }, proxyRef));
 
     const routing = { domainStrategy: 'IPIfNonMatch' };
     if (multi) {
@@ -2031,20 +2160,14 @@
       'Маршрутизация',
     );
 
-    if (dns !== 'off') {
-      const dnsObj = buildXrayDnsObject(dns, dnsProviders, ruDns, act, dom, lists, inlineData);
-      if (dnsObj) {
-        addFile(
-          '02_dns.json',
-          '/opt/etc/xray/configs/02_dns.json',
-          JSON.stringify({ dns: dnsObj }, null, 2) + '\n',
-          'application/json;charset=utf-8',
-          'Настройки DNS',
-        );
-      }
-    }
-
     if (!inlineData) {
+      addFile(
+        'xkeen.json',
+        '/opt/etc/xkeen/xkeen.json',
+        buildXkeenConfigJson({ pubBase }),
+        'application/json;charset=utf-8',
+        'Автообновление XKeen',
+      );
       addFile(
         'aegis-xkeen-update.sh',
         '/opt/bin/aegis-xkeen-update.sh',
@@ -2058,10 +2181,519 @@
       ok: true,
       files,
       byName,
+      inboundMode,
       validNodes,
       warnings,
       errors,
       suggestCore,
+    };
+  }
+
+  // ── 6b. OpenWrt / v2rayA Updater & OpenWrt Xray Builder ──────────────────
+
+  function buildOpenWrtUpdaterScript(pubBase, serviceKind = 'openwrt-xray') {
+    const base = normalizePubBase(pubBase) + 'xray';
+    const kindRaw = String(serviceKind || 'openwrt-xray').trim().toLowerCase();
+    const isLinuxV2rayA = kindRaw === 'v2raya-linux';
+    const isV2rayA = isLinuxV2rayA || kindRaw === 'v2raya-openwrt' || kindRaw === 'v2raya';
+    const scriptName = isV2rayA ? 'aegis-v2raya-update.sh' : 'aegis-openwrt-update.sh';
+    const installPath = isLinuxV2rayA
+      ? '/usr/local/bin/aegis-v2raya-update.sh'
+      : (isV2rayA ? '/usr/bin/aegis-v2raya-update.sh' : '/usr/bin/aegis-openwrt-update.sh');
+    const progName = isV2rayA ? 'aegis-v2raya-update' : 'aegis-openwrt-update';
+
+    const dirInitLines = isLinuxV2rayA
+      ? [
+        'if [ -n "${1:-}" ]; then',
+        '    dir="$1"',
+        'elif [ -d /usr/local/share/xray ]; then',
+        '    dir="/usr/local/share/xray"',
+        'else',
+        '    dir="/usr/share/xray"',
+        'fi',
+      ]
+      : ['dir="${1:-/usr/share/xray}"'];
+
+    let reloadLines;
+    if (isLinuxV2rayA) {
+      reloadLines = [
+        'if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet v2raya 2>/dev/null; then',
+        '    systemctl restart v2raya || die "не удалось перезапустить v2raya — следующий запуск повторит"',
+        '    rm -f "$mark"',
+        'elif [ -x /etc/init.d/v2raya ]; then',
+        '    /etc/init.d/v2raya restart || die "не удалось перезапустить v2raya — следующий запуск повторит"',
+        '    rm -f "$mark"',
+        'elif command -v rc-service >/dev/null 2>&1 && rc-service v2raya status >/dev/null 2>&1; then',
+        '    rc-service v2raya restart || die "не удалось перезапустить v2raya — следующий запуск повторит"',
+        '    rm -f "$mark"',
+        'else',
+        '    echo "' + progName + ': активный сервис v2raya не найден — перезапустите вручную при необходимости" >&2',
+        '    rm -f "$mark"',
+        'fi',
+      ];
+    } else if (isV2rayA) {
+      reloadLines = [
+        'if [ -x /etc/init.d/v2raya ]; then',
+        '    if /etc/init.d/v2raya running >/dev/null 2>&1 || /etc/init.d/v2raya enabled >/dev/null 2>&1; then',
+        '        /etc/init.d/v2raya restart || die "не удалось перезапустить v2raya — следующий запуск повторит"',
+        '    fi',
+        '    rm -f "$mark"',
+        'elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet v2raya 2>/dev/null; then',
+        '    systemctl restart v2raya || die "не удалось перезапустить v2raya — следующий запуск повторит"',
+        '    rm -f "$mark"',
+        'else',
+        '    echo "' + progName + ': сервис v2raya не найден — перезапустите вручную при необходимости" >&2',
+        '    rm -f "$mark"',
+        'fi',
+      ];
+    } else {
+      reloadLines = [
+        'reloaded=0',
+        'for svc in xray passwall2 passwall; do',
+        '    if [ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" running >/dev/null 2>&1; then',
+        '        "/etc/init.d/$svc" restart || die "не удалось перезапустить $svc — следующий запуск повторит"',
+        '        reloaded=1',
+        '    fi',
+        'done',
+        'if [ "$reloaded" -eq 0 ] && [ -x /etc/init.d/xray ] && /etc/init.d/xray enabled >/dev/null 2>&1; then',
+        '    /etc/init.d/xray restart || die "не удалось перезапустить xray — следующий запуск повторит"',
+        '    reloaded=1',
+        'fi',
+        'if [ "$reloaded" -eq 0 ]; then',
+        '    echo "' + progName + ': активный сервис xray/passwall не найден — перезапустите вручную при необходимости" >&2',
+        'fi',
+        'rm -f "$mark"',
+      ];
+    }
+
+    return [
+      '#!/bin/sh',
+      '# ' + scriptName + ' — автообновление aegis-site.dat и aegis-ip.dat (' + (isLinuxV2rayA ? 'Linux / v2rayA' : (isV2rayA ? 'OpenWrt / v2rayA' : 'OpenWrt / Xray')) + ')',
+      '# Установка: chmod +x ' + installPath,
+      'set -u',
+      '',
+      'base="${AEGIS_BASE:-' + base + '}"',
+    ].concat(dirInitLines, [
+      'files="aegis-ip.dat aegis-site.dat"',
+      '',
+      'die() { echo "' + progName + ': $*" >&2; exit 1; }',
+      '',
+      'case "$base" in https://*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
+      '[ -d "$dir" ] || mkdir -p "$dir" || die "нет доступа к каталогу $dir"',
+      '',
+      'if command -v curl >/dev/null 2>&1; then',
+      '    get() { curl -fsS --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 5 -o "$2" "$1"; }',
+      'elif command -v uclient-fetch >/dev/null 2>&1; then',
+      '    get() { uclient-fetch -q -T 30 -O "$2" "$1"; }',
+      'elif command -v wget >/dev/null 2>&1; then',
+      '    get() { wget -q -T 30 -O "$2" "$1"; }',
+      'else',
+      '    die "не найден curl, uclient-fetch или wget"',
+      'fi',
+      '',
+      'if command -v sha256sum >/dev/null 2>&1; then',
+      '    sha() { sha256sum "$1" | cut -d" " -f1; }',
+      'elif command -v shasum >/dev/null 2>&1; then',
+      '    sha() { shasum -a 256 "$1" | cut -d" " -f1; }',
+      'elif command -v openssl >/dev/null 2>&1; then',
+      '    sha() { openssl dgst -sha256 "$1" | awk \'{print $NF}\'; }',
+      'else',
+      '    die "не найден sha256sum (установите: opkg install coreutils-sha256sum)"',
+      'fi',
+      '',
+      'mark="$dir/.aegis-restart-pending"',
+      'tmp=$(mktemp -d "$dir/.aegis-update.XXXXXX" 2>/dev/null) || {',
+      '    tmp="$dir/.aegis-update.$$"',
+      '    mkdir -p "$tmp" || die "не создать временный каталог в $dir"',
+      '}',
+      'trap \'rm -rf "$tmp"\' EXIT',
+      'trap \'exit 129\' HUP',
+      'trap \'exit 130\' INT',
+      'trap \'exit 143\' TERM',
+      '',
+      'todo=""',
+      'for f in $files; do',
+      '    get "$base/$f.sha256" "$tmp/$f.sha256" || die "$f.sha256 не скачался — файлы не тронуты"',
+      '    want=$(cut -d" " -f1 "$tmp/$f.sha256" | tr -d "\\r\\n ")',
+      '    case "$want" in',
+      '        *[!0-9a-f]*|"") die "$f.sha256: некорректный хеш — файлы не тронуты" ;;',
+      '    esac',
+      '    [ "${#want}" -eq 64 ] || die "$f.sha256: длина хеша не 64 символа — файлы не тронуты"',
+      '    if [ -f "$dir/$f" ] && [ "$(sha "$dir/$f")" = "$want" ]; then',
+      '        continue',
+      '    fi',
+      '    get "$base/$f" "$tmp/$f" || die "$f не скачался — файлы не тронуты"',
+      '    [ -s "$tmp/$f" ] || die "$f пустой — файлы не тронуты"',
+      '    [ "$(sha "$tmp/$f")" = "$want" ] || die "$f: SHA-256 не совпал — файлы не тронуты"',
+      '    chmod 644 "$tmp/$f"',
+      '    todo="$todo $f"',
+      'done',
+      '',
+      'if [ -z "$todo" ]; then',
+      '    if [ -f "$mark" ]; then',
+      '        echo "' + progName + ': файлы актуальны, повторяю перезапуск сервиса" >&2',
+      '    else',
+      '        echo "' + progName + ': списки уже актуальны" >&2',
+      '        exit 0',
+      '    fi',
+      'else',
+      '    mkdir -p "$tmp/bak" || die "не создать каталог резервной копии"',
+      '    for f in $todo; do',
+      '        [ -f "$dir/$f" ] && cp -p "$dir/$f" "$tmp/bak/$f"',
+      '    done',
+      '    : > "$mark" || die "не создать отметку $mark"',
+      '    for f in $todo; do',
+      '        mv -f "$tmp/$f" "$dir/$f" || die "не удалось обновить $f"',
+      '    done',
+      '    if command -v xray >/dev/null 2>&1 && [ -f /etc/xray/config.json ]; then',
+      '        if ! XRAY_LOCATION_ASSET="$dir" xray run -test -c /etc/xray/config.json >/dev/null 2>&1; then',
+      '            for f in $todo; do',
+      '                if [ -f "$tmp/bak/$f" ]; then',
+      '                    mv -f "$tmp/bak/$f" "$dir/$f"',
+      '                else',
+      '                    rm -f "$dir/$f"',
+      '                fi',
+      '            done',
+      '            rm -f "$mark"',
+      '            die "xray run -test вернул ошибку — прежние файлы восстановлены"',
+      '        fi',
+      '    fi',
+      '    echo "' + progName + ': обновлены$todo" >&2',
+      'fi',
+      '',
+    ], reloadLines, ['']).join('\n');
+  }
+
+  function normalizeOpenWrtXrayMode(inboundMode) {
+    const m = String(inboundMode || '').trim().toLowerCase();
+    if (m === 'hybrid' || m === 'socks') return m;
+    return 'tproxy';
+  }
+
+  function buildOpenWrtXrayFiles(opts = {}) {
+    const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
+    const subs = Array.isArray(opts.subs) ? opts.subs : [];
+    const lists = Array.isArray(opts.lists) ? opts.lists : [];
+    const act = opts.act === 'block' ? 'block' : 'direct';
+    const dom = opts.dom !== false;
+    const ip = opts.ip !== false;
+    const dns = opts.dns || 'cf';
+    const dnsProviders = opts.dnsProviders || DEFAULT_DNS_PROVIDERS;
+    const ruDns = normalizeRuDns(opts.ruDns);
+    const inlineData = opts.inlineData || null;
+    const inboundMode = normalizeOpenWrtXrayMode(opts.inboundMode);
+    const socksPort = Number.isInteger(opts.socksPort) && opts.socksPort > 0 ? opts.socksPort : 10808;
+    const httpPort = Number.isInteger(opts.httpPort) && opts.httpPort > 0 ? opts.httpPort : 10809;
+    const pubBase = normalizePubBase(opts.pubBase);
+
+    const explicitMark = opts.mark !== undefined ? opts.mark : (opts.routingMark !== undefined ? opts.routingMark : opts.entwareMark);
+    const defaultMark = inboundMode === 'socks' ? 0 : 255;
+    const mark = explicitMark !== undefined
+      ? (Number.isInteger(explicitMark) && explicitMark > 0 ? explicitMark : 0)
+      : defaultMark;
+
+    const warnings = [];
+    const errors = [];
+    let suggestCore = null;
+    const validNodes = [];
+    const rawOutbounds = [];
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      const probe = toXrayOutbound(node, 'proxy', { mark });
+      if (probe.ok) {
+        validNodes.push(node);
+        rawOutbounds.push(probe.outbound);
+        for (let w = 0; w < probe.warnings.length; w++) warnings.push(probe.warnings[w]);
+      } else {
+        errors.push(probe.error);
+        if (probe.suggestCore && !suggestCore) suggestCore = probe.suggestCore;
+      }
+    }
+
+    if (subs.length > 0) {
+      errors.push('Xray на OpenWrt не загружает ссылки подписок (https://) напрямую — вставьте отдельные ключи или переключитесь на mihomo.');
+      if (!suggestCore) suggestCore = 'mihomo';
+    }
+
+    if (validNodes.length === 0) {
+      if (!errors.length) {
+        errors.push('Вставьте хотя бы один совместимый ключ VPN (VLESS, VMess, Trojan, Shadowsocks, SOCKS5 или HTTP) для сборки /etc/xray/config.json.');
+      }
+      return {
+        ok: false,
+        files: [],
+        byName: Object.create(null),
+        config: null,
+        inboundMode,
+        validNodes: [],
+        warnings,
+        errors,
+        suggestCore,
+      };
+    }
+
+    const multi = validNodes.length > 1;
+    const proxyOutbounds = rawOutbounds.map((ob, idx) => Object.assign({}, ob, {
+      tag: multi ? 'proxy-' + (idx + 1) : 'proxy',
+    }));
+    const directOutbound = mark > 0
+      ? { tag: 'direct', protocol: 'freedom', streamSettings: { sockopt: { mark } } }
+      : { tag: 'direct', protocol: 'freedom' };
+    const proxyRef = multi ? { balancerTag: 'proxy-pool' } : { outboundTag: 'proxy' };
+    const { domainValues, ipValues } = resolveXrayRuleLists(lists, dom, ip, inlineData);
+    const listOutbound = act === 'direct' ? 'direct' : 'block';
+
+    const config = {
+      log: { loglevel: 'warning' },
+    };
+
+    if (dns !== 'off') {
+      const dnsObj = buildXrayDnsObject(dns, dnsProviders, ruDns, act, dom, lists, inlineData);
+      if (dnsObj) config.dns = dnsObj;
+    }
+
+    if (multi) {
+      config.observatory = {
+        subjectSelector: ['proxy-'],
+        probeUrl: 'https://www.gstatic.com/generate_204',
+        probeInterval: '30s',
+        enableConcurrency: true,
+      };
+    }
+
+    if (inboundMode === 'hybrid') {
+      config.inbounds = [
+        {
+          tag: 'redirect',
+          port: 1181,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'tcp', followRedirect: true },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls'] },
+        },
+        {
+          tag: 'tproxy',
+          port: 1181,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'udp', followRedirect: true },
+          streamSettings: { sockopt: { tproxy: 'tproxy' } },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['quic'] },
+        },
+      ];
+    } else if (inboundMode === 'socks') {
+      config.inbounds = [
+        {
+          tag: 'socks-in',
+          listen: '0.0.0.0',
+          port: socksPort,
+          protocol: 'socks',
+          settings: { auth: 'noauth', udp: true },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls', 'quic'] },
+        },
+        {
+          tag: 'http-in',
+          listen: '0.0.0.0',
+          port: httpPort,
+          protocol: 'http',
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls', 'quic'] },
+        },
+      ];
+    } else {
+      config.inbounds = [
+        {
+          tag: 'tproxy',
+          port: 1181,
+          protocol: 'tunnel',
+          settings: { allowedNetwork: 'tcp,udp', followRedirect: true },
+          streamSettings: { sockopt: { tproxy: 'tproxy' } },
+          sniffing: { enabled: true, routeOnly: true, destOverride: ['http', 'tls', 'quic'] },
+        },
+      ];
+    }
+
+    config.outbounds = proxyOutbounds.concat([
+      directOutbound,
+      { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'none' } } },
+    ]);
+
+    const needsDomesticDnsDirect = Boolean(
+      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+    );
+    const rules = [
+      { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
+    ];
+    if (needsDomesticDnsDirect) {
+      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+    }
+    if (domainValues.length) {
+      rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
+    }
+    if (ipValues.length) {
+      rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
+    }
+    if (inboundMode === 'tproxy') {
+      rules.push(Object.assign({ type: 'field', inboundTag: ['tproxy'] }, proxyRef));
+    } else if (inboundMode === 'hybrid') {
+      rules.push(Object.assign({ type: 'field', inboundTag: ['redirect', 'tproxy'] }, proxyRef));
+    } else {
+      rules.push(Object.assign({ type: 'field', network: 'tcp,udp' }, proxyRef));
+    }
+
+    config.routing = { domainStrategy: 'IPIfNonMatch' };
+    if (multi) {
+      config.routing.balancers = [{
+        tag: 'proxy-pool',
+        selector: ['proxy-'],
+        strategy: { type: 'leastPing' },
+      }];
+    }
+    config.routing.rules = rules;
+
+    const files = [];
+    const byName = Object.create(null);
+    function addFile(filename, path, content, mime, label) {
+      files.push({ filename, path, content, mime, label });
+      byName[filename] = content;
+    }
+
+    addFile(
+      'config.json',
+      '/etc/xray/config.json',
+      JSON.stringify(config, null, 2) + '\n',
+      'application/json;charset=utf-8',
+      'Конфиг Xray',
+    );
+    if (!inlineData) {
+      addFile(
+        'aegis-openwrt-update.sh',
+        '/usr/bin/aegis-openwrt-update.sh',
+        buildOpenWrtUpdaterScript(pubBase, 'openwrt-xray'),
+        'text/x-shellscript;charset=utf-8',
+        'Автообновление .dat',
+      );
+    }
+
+    return {
+      ok: true,
+      files,
+      byName,
+      config,
+      inboundMode,
+      validNodes,
+      warnings,
+      errors,
+      suggestCore,
+    };
+  }
+
+  // ── 6c. v2rayA RoutingA Rules Builder ────────────────────────────────────
+
+  function formatRoutingACidr(rawIp) {
+    const s = String(rawIp || '').trim();
+    if (!s) return '';
+    if (s.includes('/')) return s;
+    if (isValidIPv4(s)) return s + '/32';
+    if (isValidIPv6(s)) return s + '/128';
+    return s;
+  }
+
+  function formatRoutingADomain(rawDom) {
+    const s = String(rawDom || '').trim();
+    if (!s) return '';
+    if (/^full:/i.test(s)) return 'full: ' + s.slice(5).trim();
+    if (/^regexp:/i.test(s)) return 'regexp: ' + s.slice(7).trim();
+    if (/^keyword:/i.test(s)) return 'keyword: ' + s.slice(8).trim();
+    if (/^domain:/i.test(s)) return 'domain: ' + s.slice(7).trim().replace(/^\+\./, '');
+    return 'domain: ' + s.replace(/^\+\./, '');
+  }
+
+  function buildV2rayARules(opts = {}) {
+    const lists = Array.isArray(opts.lists) ? opts.lists.filter(Boolean) : [];
+    const act = opts.act === 'block' ? 'block' : 'direct';
+    const dom = opts.dom !== false;
+    const ip = opts.ip !== false;
+    const dns = opts.dns || 'cf';
+    const ruDns = normalizeRuDns(opts.ruDns);
+    const inlineData = opts.inlineData || null;
+    const mode = opts.mode === 'inline'
+      ? 'inline'
+      : (opts.mode === 'ext' ? 'ext' : (inlineData ? 'inline' : 'ext'));
+    const pubBase = normalizePubBase(opts.pubBase);
+    const serviceKind = opts.serviceKind
+      || (opts.platform === 'linux' ? 'v2raya-linux' : 'v2raya-openwrt');
+    const isLinux = String(serviceKind).toLowerCase() === 'v2raya-linux';
+
+    const warnings = [];
+    const lines = [
+      '# Aegis RoutingA (' + (lists.length ? lists.join(', ') : 'custom') + ' · ' + act + ') — https://github.com/anten-ka/aegis',
+      'default: proxy',
+      'ip(' + LAN_CIDRS_V4.map((c) => '"' + c + '"').join(', ') + ') -> direct',
+      'ip(' + LAN_CIDRS_V6.concat(['::1/128']).map((c) => '"' + c + '"').join(', ') + ') -> direct',
+    ];
+
+    if (act === 'direct' && dns !== 'off') {
+      const dnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
+      if (dnsCidrs.length) {
+        lines.push('ip(' + dnsCidrs.map((c) => '"' + c + '"').join(', ') + ') -> direct');
+      }
+    }
+
+    const CHUNK_SIZE = 16;
+    if (mode === 'inline') {
+      const rawDomains = dom && inlineData && Array.isArray(inlineData.domains) ? inlineData.domains : [];
+      const rawIps = ip && inlineData && Array.isArray(inlineData.ips) ? inlineData.ips : [];
+      const seenDom = new Set();
+      const normDomains = [];
+      for (let i = 0; i < rawDomains.length; i++) {
+        const entry = formatRoutingADomain(rawDomains[i]);
+        if (entry && !seenDom.has(entry)) {
+          seenDom.add(entry);
+          normDomains.push(entry);
+        }
+      }
+      for (let i = 0; i < normDomains.length; i += CHUNK_SIZE) {
+        lines.push('domain(' + normDomains.slice(i, i + CHUNK_SIZE).join(', ') + ') -> ' + act);
+      }
+
+      const seenIp = new Set();
+      const normIps = [];
+      for (let i = 0; i < rawIps.length; i++) {
+        const entry = formatRoutingACidr(rawIps[i]);
+        if (entry && !seenIp.has(entry)) {
+          seenIp.add(entry);
+          normIps.push(entry);
+        }
+      }
+      for (let i = 0; i < normIps.length; i += CHUNK_SIZE) {
+        lines.push('ip(' + normIps.slice(i, i + CHUNK_SIZE).map((c) => '"' + c + '"').join(', ') + ') -> ' + act);
+      }
+      if (!normDomains.length && !normIps.length) {
+        warnings.push('Для inline-режима RoutingA не переданы домены или IP-подсети.');
+      }
+    } else {
+      if (dom && lists.length) {
+        lines.push('domain(' + lists.map((t) => 'ext:"aegis-site.dat:' + t + '"').join(', ') + ') -> ' + act);
+      }
+      if (ip && lists.length) {
+        lines.push('ip(' + lists.map((t) => 'ext:"aegis-ip.dat:' + t + '"').join(', ') + ') -> ' + act);
+      }
+      if ((!dom && !ip) || !lists.length) {
+        warnings.push('Не выбраны списки или типы правил (домены/IP).');
+      }
+    }
+
+    lines.push('');
+
+    return {
+      ok: true,
+      filename: 'aegis-routinga.txt',
+      content: lines.join('\n'),
+      mime: 'text/plain;charset=utf-8',
+      mode,
+      updaterFilename: 'aegis-v2raya-update.sh',
+      updaterPath: isLinux ? '/usr/local/bin/aegis-v2raya-update.sh' : '/usr/bin/aegis-v2raya-update.sh',
+      updaterContent: buildOpenWrtUpdaterScript(pubBase, serviceKind),
+      warnings,
     };
   }
 
@@ -2507,6 +3139,553 @@
     };
   }
 
+  // ── 8b. sing-box 1.14 Outbound & Full Config Builder ─────────────────────
+
+  const SINGBOX_UTLS_FPS = new Set([
+    'chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android', 'random', 'randomized',
+  ]);
+
+  function normalizeSingBoxFingerprint(fp, warnings) {
+    const clean = String(fp || '').trim().toLowerCase();
+    if (!clean) return 'chrome';
+    if (SINGBOX_UTLS_FPS.has(clean)) return clean;
+    if (Array.isArray(warnings)) {
+      warnings.push('Отпечаток uTLS «' + clean + '» не поддерживается в sing-box — заменён на chrome.');
+    }
+    return 'chrome';
+  }
+
+  function buildSingBoxTls(node, warnings, requireTls) {
+    const isReality = node.security === 'reality';
+    const isTls = node.security === 'tls' || isReality || requireTls;
+    if (!isTls) return null;
+
+    const tls = {
+      enabled: true,
+      server_name: node.sni || (node.ws && node.ws.host) || node.host,
+    };
+    if (node.insecure && !isReality) tls.insecure = true;
+    if (!isReality && Array.isArray(node.alpn) && node.alpn.length) {
+      tls.alpn = node.alpn.slice();
+    }
+    if (isReality || (node.proto !== 'hy2' && node.proto !== 'tuic' && node.fp)) {
+      tls.utls = {
+        enabled: true,
+        fingerprint: normalizeSingBoxFingerprint(node.fp || 'chrome', warnings),
+      };
+    }
+    if (isReality) {
+      const reality = {
+        enabled: true,
+        public_key: node.reality && node.reality.pbk ? node.reality.pbk : '',
+      };
+      if (node.reality && node.reality.sid) reality.short_id = node.reality.sid;
+      tls.reality = reality;
+    }
+    return tls;
+  }
+
+  function buildSingBoxTransport(node) {
+    const net = node.net === 'raw' ? 'tcp' : (node.net || 'tcp');
+    if (net === 'ws') {
+      const tr = {
+        type: 'ws',
+        path: (node.ws && node.ws.path) || '/',
+      };
+      if (node.ws && node.ws.host) tr.headers = { Host: node.ws.host };
+      return tr;
+    }
+    if (net === 'grpc') {
+      return {
+        type: 'grpc',
+        service_name: (node.grpc && node.grpc.serviceName) || '',
+      };
+    }
+    if (net === 'httpupgrade') {
+      const tr = {
+        type: 'httpupgrade',
+        path: (node.httpupgrade && node.httpupgrade.path) || '/',
+      };
+      if (node.httpupgrade && node.httpupgrade.host) tr.host = node.httpupgrade.host;
+      return tr;
+    }
+    if (net === 'http' || net === 'h2') {
+      const tr = {
+        type: 'http',
+        path: (node.ws && node.ws.path) || '/',
+      };
+      if (node.ws && node.ws.host) tr.host = [node.ws.host];
+      return tr;
+    }
+    return null;
+  }
+
+  function parseSingBoxHy2Ports(portsRaw) {
+    const out = [];
+    const parts = String(portsRaw || '').split(',');
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i].trim();
+      if (!seg) continue;
+      const rangeMatch = seg.match(/^(\d{1,5})[-:](\d{1,5})$/);
+      if (rangeMatch) {
+        const a = parsePort(rangeMatch[1]);
+        const b = parsePort(rangeMatch[2]);
+        if (a !== null && b !== null && a <= b) out.push(a + ':' + b);
+        continue;
+      }
+      const single = parsePort(seg);
+      if (single !== null) out.push(single + ':' + single);
+    }
+    return out;
+  }
+
+  function toSingBoxOutbound(node, tag = 'proxy', opts = {}) {
+    if (!node || typeof node !== 'object') {
+      return { ok: false, error: 'Не передан узел прокси.', suggestCore: null };
+    }
+    if (node.proto === 'sub') {
+      return {
+        ok: false,
+        error: 'sing-box не загружает ссылки подписок (https://) напрямую — вставьте отдельные ключи или переключитесь на mihomo.',
+        suggestCore: 'mihomo',
+      };
+    }
+    if (XRAY_ONLY_NETS.has(node.net)) {
+      return {
+        ok: false,
+        error: 'Транспорт «' + node.net + '» поддерживается только в Xray — переключитесь на ядро Xray.',
+        suggestCore: 'xray',
+      };
+    }
+
+    const warnings = [];
+    const outTag = String(tag || 'proxy');
+    const mark = opts && Number.isInteger(opts.mark) && opts.mark > 0 ? opts.mark : 0;
+
+    if (node.proto === 'vless') {
+      const net = node.net === 'raw' ? 'tcp' : (node.net || 'tcp');
+      const hasTls = node.security === 'tls' || node.security === 'reality';
+      const ob = {
+        type: 'vless',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        uuid: node.uuid,
+      };
+      if (node.flow) {
+        if (net === 'tcp' && hasTls && node.flow === 'xtls-rprx-vision') {
+          ob.flow = 'xtls-rprx-vision';
+        } else if (net === 'tcp' && hasTls && node.flow === 'xtls-rprx-vision-udp443') {
+          ob.flow = 'xtls-rprx-vision';
+          warnings.push('Параметр flow «xtls-rprx-vision-udp443» заменён на «xtls-rprx-vision» для совместимости с sing-box.');
+        } else {
+          warnings.push('Параметр flow «' + node.flow + '» снят: в sing-box flow поддерживается только как xtls-rprx-vision поверх TCP + TLS/Reality.');
+        }
+      }
+      const tls = buildSingBoxTls(node, warnings, false);
+      if (tls) ob.tls = tls;
+      const tr = buildSingBoxTransport(node);
+      if (tr) ob.transport = tr;
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'vmess') {
+      const ob = {
+        type: 'vmess',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        uuid: node.uuid,
+        security: node.cipher || 'auto',
+        alter_id: Number.isInteger(node.alterId) ? node.alterId : 0,
+      };
+      const tls = buildSingBoxTls(node, warnings, false);
+      if (tls) ob.tls = tls;
+      const tr = buildSingBoxTransport(node);
+      if (tr) ob.transport = tr;
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'trojan') {
+      const ob = {
+        type: 'trojan',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        password: node.password,
+      };
+      const tls = buildSingBoxTls(node, warnings, false);
+      if (tls) ob.tls = tls;
+      const tr = buildSingBoxTransport(node);
+      if (tr) ob.transport = tr;
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'ss') {
+      const ob = {
+        type: 'shadowsocks',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        method: node.method,
+        password: node.password,
+      };
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'hy2') {
+      const ob = {
+        type: 'hysteria2',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        password: node.password,
+      };
+      if (node.hy2 && node.hy2.ports) {
+        const ports = parseSingBoxHy2Ports(node.hy2.ports);
+        if (ports.length) ob.server_ports = ports;
+      }
+      if (node.hy2 && node.hy2.obfs) {
+        if (String(node.hy2.obfs).toLowerCase() === 'salamander' && node.hy2.obfsPassword) {
+          ob.obfs = { type: 'salamander', password: node.hy2.obfsPassword };
+        } else {
+          warnings.push('Обфускация Hysteria2 «' + node.hy2.obfs + '» пропущена (в sing-box поддерживается salamander с паролем).');
+        }
+      }
+      ob.tls = buildSingBoxTls(node, warnings, true);
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'tuic') {
+      const ob = {
+        type: 'tuic',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        uuid: node.uuid,
+        password: node.password,
+        congestion_control: (node.tuic && node.tuic.cc) || 'bbr',
+        udp_relay_mode: (node.tuic && node.tuic.udpMode) || 'native',
+      };
+      const tls = buildSingBoxTls(node, warnings, true);
+      if (!tls.alpn || !tls.alpn.length) tls.alpn = ['h3'];
+      ob.tls = tls;
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'socks5') {
+      const ob = {
+        type: 'socks',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+        version: '5',
+      };
+      if (node.username) ob.username = node.username;
+      if (node.password) ob.password = node.password;
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    if (node.proto === 'http') {
+      const ob = {
+        type: 'http',
+        tag: outTag,
+        server: node.host,
+        server_port: node.port,
+      };
+      if (node.username) ob.username = node.username;
+      if (node.password) ob.password = node.password;
+      if (node.security === 'tls') ob.tls = buildSingBoxTls(node, warnings, true);
+      if (mark > 0) ob.routing_mark = mark;
+      return { ok: true, outbound: ob, warnings };
+    }
+
+    return { ok: false, error: 'Неподдерживаемый протокол для sing-box: ' + node.proto, suggestCore: null };
+  }
+
+  function resolveSingBoxRemoteDnsServer(prov) {
+    if (prov && Array.isArray(prov.v4) && prov.v4[0]) {
+      return {
+        tag: 'dns-remote',
+        type: 'https',
+        server: prov.v4[0],
+        server_port: 443,
+        path: '/dns-query',
+        detour: 'proxy',
+      };
+    }
+    if (prov && typeof prov.doh === 'string' && prov.doh.startsWith('https://')) {
+      try {
+        const u = new URL(prov.doh);
+        const srv = {
+          tag: 'dns-remote',
+          type: 'https',
+          server: u.hostname,
+          server_port: u.port ? Number(u.port) : 443,
+          path: u.pathname || '/dns-query',
+          detour: 'proxy',
+        };
+        if (!isValidIPv4(u.hostname) && !isValidIPv6(u.hostname)) {
+          srv.domain_resolver = 'dns-direct';
+        }
+        return srv;
+      } catch (e) { /* fall back to Cloudflare IP */ }
+    }
+    return {
+      tag: 'dns-remote',
+      type: 'https',
+      server: '1.1.1.1',
+      server_port: 443,
+      path: '/dns-query',
+      detour: 'proxy',
+    };
+  }
+
+  function buildSingBoxConfig(opts = {}) {
+    const flavor = opts.flavor === 'openwrt' ? 'openwrt' : 'client';
+    const rawMode = String(opts.inboundMode || '').trim().toLowerCase();
+    const inboundMode = rawMode === 'tun' || rawMode === 'tproxy' || rawMode === 'mixed'
+      ? rawMode
+      : (flavor === 'openwrt' ? (opts.openwrtTun === false ? 'tproxy' : 'tun') : 'mixed');
+    const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
+    const subs = Array.isArray(opts.subs) ? opts.subs : [];
+    const rawLists = Array.isArray(opts.lists) ? opts.lists : [];
+    const act = opts.act === 'block' ? 'block' : 'direct';
+    const dom = opts.dom !== false;
+    const ip = opts.ip !== false;
+    const dns = opts.dns || 'cf';
+    const dnsProviders = opts.dnsProviders || DEFAULT_DNS_PROVIDERS;
+    const ruDns = normalizeRuDns(opts.ruDns);
+    const routingMark = Number.isInteger(opts.routingMark) && opts.routingMark > 0 ? opts.routingMark : 0;
+    const pubBase = normalizePubBase(opts.pubBase);
+
+    const filename = 'aegis-singbox.json';
+    const destPath = flavor === 'openwrt' ? '/etc/sing-box/config.json' : filename;
+
+    const warnings = [];
+    const errors = [];
+    let suggestCore = null;
+    const validNodes = [];
+    const rawOutbounds = [];
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      const probe = toSingBoxOutbound(node, 'proxy');
+      if (probe.ok) {
+        validNodes.push(node);
+        rawOutbounds.push(probe.outbound);
+        for (let w = 0; w < probe.warnings.length; w++) warnings.push(probe.warnings[w]);
+      } else {
+        errors.push(probe.error);
+        if (probe.suggestCore && !suggestCore) suggestCore = probe.suggestCore;
+      }
+    }
+
+    if (subs.length > 0) {
+      errors.push('sing-box не загружает ссылки подписок (https://) напрямую — вставьте отдельные ключи или переключитесь на mihomo.');
+      if (!suggestCore) suggestCore = 'mihomo';
+    }
+
+    if (validNodes.length === 0) {
+      if (!errors.length) {
+        errors.push('Вставьте хотя бы один совместимый ключ VPN (VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, SOCKS5 или HTTP) для сборки aegis-singbox.json.');
+      }
+      return {
+        ok: false,
+        filename,
+        path: destPath,
+        mime: 'application/json;charset=utf-8',
+        content: '',
+        config: null,
+        flavor,
+        inboundMode,
+        validNodes: [],
+        warnings,
+        errors,
+        suggestCore,
+      };
+    }
+
+    const uniqueLists = [];
+    for (let i = 0; i < rawLists.length; i++) {
+      const t = String(rawLists[i] || '').trim();
+      if (t && !uniqueLists.includes(t)) uniqueLists.push(t);
+    }
+    const listSet = new Set(uniqueLists);
+    const isRunet = uniqueLists.length === 4
+      && listSet.has('yandex') && listSet.has('ru-services') && listSet.has('vk') && listSet.has('whitelist');
+    const isRuCore = uniqueLists.length === 3
+      && listSet.has('yandex') && listSet.has('ru-services') && listSet.has('vk');
+    const slugs = isRunet ? ['runet'] : (isRuCore ? ['ru-core'] : uniqueLists);
+
+    const ruleSets = [];
+    const domainRuleSetTags = [];
+    const allRuleSetTags = [];
+    for (let i = 0; i < slugs.length; i++) {
+      const slug = slugs[i];
+      if (dom) {
+        const tag = 'aegis-' + slug + '-domain';
+        domainRuleSetTags.push(tag);
+        allRuleSetTags.push(tag);
+        ruleSets.push({
+          tag,
+          type: 'remote',
+          format: 'binary',
+          url: pubBase + 'sing-box/geosite-aegis-' + slug + '.srs',
+          download_detour: 'direct',
+          update_interval: '24h',
+        });
+      }
+      if (ip) {
+        const tag = 'aegis-' + slug + '-ip';
+        allRuleSetTags.push(tag);
+        ruleSets.push({
+          tag,
+          type: 'remote',
+          format: 'binary',
+          url: pubBase + 'sing-box/geoip-aegis-' + slug + '.srs',
+          download_detour: 'direct',
+          update_interval: '24h',
+        });
+      }
+    }
+
+    const config = {
+      log: { level: 'warn', timestamp: true },
+    };
+
+    const dnsProv = resolveDnsProvider(dns, dnsProviders);
+    if (dnsProv) {
+      const dnsServers = [
+        resolveSingBoxRemoteDnsServer(dnsProv),
+        {
+          tag: 'dns-direct',
+          type: 'udp',
+          server: ruDns[0] || '77.88.8.8',
+          server_port: 53,
+        },
+      ];
+      const dnsObj = {
+        servers: dnsServers,
+        final: 'dns-remote',
+      };
+      if (domainRuleSetTags.length) {
+        if (act === 'direct') {
+          dnsObj.rules = [{ rule_set: domainRuleSetTags.slice(), server: 'dns-direct' }];
+        } else {
+          dnsObj.rules = [{ rule_set: domainRuleSetTags.slice(), action: 'reject' }];
+        }
+      }
+      config.dns = dnsObj;
+    }
+
+    if (inboundMode === 'tun') {
+      config.inbounds = [{
+        type: 'tun',
+        tag: 'tun-in',
+        interface_name: 'tun0',
+        address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+        auto_route: true,
+        strict_route: true,
+        stack: 'system',
+      }];
+    } else if (inboundMode === 'tproxy') {
+      config.inbounds = [{
+        type: 'tproxy',
+        tag: 'tproxy-in',
+        listen: '::',
+        listen_port: 1181,
+      }];
+    } else {
+      config.inbounds = [{
+        type: 'mixed',
+        tag: 'mixed-in',
+        listen: flavor === 'openwrt' ? '0.0.0.0' : '127.0.0.1',
+        listen_port: 7890,
+      }];
+    }
+
+    const multi = validNodes.length > 1;
+    const outbounds = [];
+    if (multi) {
+      const memberTags = [];
+      const memberOutbounds = rawOutbounds.map((ob, idx) => {
+        const tag = 'proxy-' + (idx + 1);
+        memberTags.push(tag);
+        return Object.assign({}, ob, { tag });
+      });
+      outbounds.push({
+        type: 'selector',
+        tag: 'proxy',
+        outbounds: ['auto'].concat(memberTags),
+        default: 'auto',
+      });
+      outbounds.push({
+        type: 'urltest',
+        tag: 'auto',
+        outbounds: memberTags.slice(),
+        url: 'https://www.gstatic.com/generate_204',
+        interval: '5m',
+        tolerance: 50,
+      });
+      for (let i = 0; i < memberOutbounds.length; i++) outbounds.push(memberOutbounds[i]);
+    } else {
+      outbounds.push(Object.assign({}, rawOutbounds[0], { tag: 'proxy' }));
+    }
+    outbounds.push({ type: 'direct', tag: 'direct' });
+    config.outbounds = outbounds;
+
+    const routeRules = [{ action: 'sniff' }];
+    if (dnsProv) {
+      routeRules.push({ protocol: 'dns', action: 'hijack-dns' });
+    }
+    routeRules.push({ ip_is_private: true, outbound: 'direct' });
+    if (dnsProv && act === 'direct' && domainRuleSetTags.length) {
+      const ruDnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
+      if (ruDnsCidrs.length) {
+        routeRules.push({ ip_cidr: ruDnsCidrs, outbound: 'direct' });
+      }
+    }
+    if (allRuleSetTags.length) {
+      if (act === 'direct') {
+        routeRules.push({ rule_set: allRuleSetTags.slice(), outbound: 'direct' });
+      } else {
+        routeRules.push({ rule_set: allRuleSetTags.slice(), action: 'reject' });
+      }
+    }
+
+    const route = {};
+    if (flavor === 'openwrt') route.auto_detect_interface = true;
+    if (routingMark > 0) route.default_mark = routingMark;
+    if (dnsProv) route.default_domain_resolver = 'dns-direct';
+    if (ruleSets.length) route.rule_set = ruleSets;
+    route.rules = routeRules;
+    route.final = 'proxy';
+    config.route = route;
+
+    return {
+      ok: true,
+      filename,
+      path: destPath,
+      mime: 'application/json;charset=utf-8',
+      content: JSON.stringify(config, null, 2) + '\n',
+      config,
+      flavor,
+      inboundMode,
+      validNodes,
+      warnings,
+      errors,
+      suggestCore,
+    };
+  }
+
   // ── 9. WireGuard / AmneziaWG Conf Merger & Skeleton + Server Routing ─────
 
   function normalizeAllowedIps(allowedIpsLine) {
@@ -2773,10 +3952,17 @@
     maskSecretSummary,
     toXrayOutbound,
     toMihomoProxy,
+    toSingBoxOutbound,
     toYaml,
+    buildXkeenInbounds,
+    buildXkeenConfigJson,
     buildXkeenFiles,
+    buildOpenWrtUpdaterScript,
+    buildOpenWrtXrayFiles,
+    buildV2rayARules,
     buildXrayClientConfig,
     buildMihomoConfig,
+    buildSingBoxConfig,
     mergeWireGuardConf,
     buildWireGuardSkeleton,
     buildServerRoutingFile,
