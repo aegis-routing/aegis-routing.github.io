@@ -1279,22 +1279,15 @@ function render(opts = {}) {
 
   const domip = DOMIP.includes(st.app);
   X.domip.hidden = !domip;
-  const hasXrayMode = st.app === 'xray' || st.app === 'xkeen' || st.app === 'openwrt-xray' || st.app === 'v2raya';
+  const hasXrayMode = st.app === 'xray' || st.app === 'xkeen' || st.app === 'openwrt-xray';
   X.xrayBox.hidden = !hasXrayMode;
   X.wgBox.hidden = st.app !== 'wg';
   X.dnsBox.hidden = st.app === 'goinst';
   $('extra').hidden = st.app === 'goinst';
   X.dom.checked = st.dom;
   X.ip.checked = st.ip;
-  const xrayLabels = st.app === 'v2raya'
-    ? { ext: ['Файлы .dat (ext:)', 'ext:"aegis-*.dat:*" + автообновление по cron'], inline: ['По ссылке URL (24 ч)', 'автообновление по URL раз в 24 ч без файлов .dat'] }
-    : { ext: ['Файлы geo', 'ext:aegis-*.dat — файлы в каталоге ресурсов Xray'], inline: ['Правило целиком', 'если приложение не берёт свои .dat'] };
-  for (const b of X.xray.btns) {
-    const v = b.dataset.v;
-    b.textContent = xrayLabels[v][0];
-    b.setAttribute('aria-pressed', String(v === st.xray));
-  }
-  X.xray.hint.textContent = xrayLabels[st.xray][1];
+  for (const b of X.xray.btns) b.setAttribute('aria-pressed', String(b.dataset.v === st.xray));
+  X.xray.hint.textContent = X.xray.opts.find((o) => o[0] === st.xray)[2];
   for (const b of X.wg.btns) b.setAttribute('aria-pressed', String(b.dataset.v === st.wg));
   X.wg.hint.textContent = X.wg.opts.find((o) => o[0] === st.wg)[2];
   for (const b of X.dns.btns) b.setAttribute('aria-pressed', String(b.dataset.v === st.dns));
@@ -1715,7 +1708,7 @@ function switchCorePreserveKeys(targetPlat, targetApp, targetFlavor, targetModeK
   cfgState.activeTab = 0;
   render();
 }
-function cfgSubopt(label, attrName, opts, currentVal, hintText, onSelect) {
+function cfgSubopt(label, attrName, opts, currentVal, hint, onSelect) {
   const lblId = 'subopt-' + attrName;
   const hintId = lblId + '-h';
   const btns = opts.map(([val, text]) => {
@@ -1730,10 +1723,17 @@ function cfgSubopt(label, attrName, opts, currentVal, hintText, onSelect) {
     });
     return b;
   });
+  let hintEl = null;
+  if (hint && hint.nodeType) {
+    hint.setAttribute('id', hintId);
+    hintEl = hint;
+  } else if (hint) {
+    hintEl = el('span', { class: 'gx-hint', id: hintId }, hint);
+  }
   return el('div', { class: 'ae-cfg__subopt' },
     el('span', { class: 'ae-seglabel', id: lblId }, label),
-    el('div', { class: 'gx-seg', role: 'group', 'aria-labelledby': lblId, 'aria-describedby': hintText ? hintId : null }, btns),
-    hintText ? el('span', { class: 'gx-hint', id: hintId }, hintText) : null);
+    el('div', { class: 'gx-seg', role: 'group', 'aria-labelledby': lblId, 'aria-describedby': hintEl ? hintId : null }, btns),
+    hintEl);
 }
 function buildConfiguratorPanel(kind, my) {
   const cfg = getCfg();
@@ -1756,14 +1756,16 @@ function buildConfiguratorPanel(kind, my) {
       modeSeg);
     const inbHints = {
       hybrid: 'Рекомендуется: TCP через Redirect, UDP/QUIC через TProxy (порты 1181 / 1191).',
-      tproxy: 'Освободите порт 443: в веб-панели Keenetic («Пользователи и доступ») смените HTTPS-порт, например на 8443.',
       redirect: 'Только TCP (без UDP/QUIC) — если прошивка роутера не поддерживает TProxy.',
     };
+    const inbHint = st.xkeenInbound === 'tproxy'
+      ? al('warning', 'warn', 'Освободите порт 443:', 'в веб-панели Keenetic («Пользователи и доступ») смените HTTPS-порт, например на 8443.')
+      : (inbHints[st.xkeenInbound] || inbHints.hybrid);
     const inbSubopt = cfgSubopt('Режим перехвата (03_inbounds.json)', 'inb', [
       ['hybrid', 'Hybrid (TCP+UDP)'],
       ['tproxy', 'TProxy (порт 443)'],
       ['redirect', 'Redirect (только TCP)'],
-    ], st.xkeenInbound, inbHints[st.xkeenInbound] || inbHints.hybrid, (v) => {
+    ], st.xkeenInbound, inbHint, (v) => {
       st.xkeenInbound = v;
       render();
     });
@@ -2041,7 +2043,7 @@ function buildConfiguratorPanel(kind, my) {
     const inbSubopt = cfgSubopt('Входящий трафик (OpenWrt Xray)', 'owrt-inb', [
       ['tproxy', 'TProxy :1181'],
       ['hybrid', 'Hybrid :1181'],
-      ['socks', 'SOCKS5+HTTP :10808'],
+      ['socks', 'SOCKS5 / HTTP :10808'],
     ], cfgState.openwrtXrayInbound, owrtHints[cfgState.openwrtXrayInbound] || owrtHints.tproxy, (v) => {
       cfgState.openwrtXrayInbound = v;
       cfgState.activeTab = 0;
@@ -2948,9 +2950,9 @@ function renderOut() {
       const xkJsonList = '03_inbounds.json, 04_outbounds.json, 05_routing.json'
         + (d ? ', 02_dns.json' : '') + ', при нескольких ключах — 00_observatory.json';
       const xkJqCmd = 'F=/opt/etc/xkeen/xkeen.json; [ -f "$F" ] || echo \'{}\' > "$F"\n'
-        + 'jq \'.xray.geofile_update = true | .xray.geodata = (((.xray.geodata // []) | map(select(.file != "aegis-ip.dat" and .file != "aegis-site.dat"))) + [{"file":"aegis-ip.dat","url":"'
+        + 'jq -s \'(.[0] // {}) | .xkeen.xray.geofile_update = true | .xkeen.xray.geodata = (((.xkeen.xray.geodata // []) | map(select(.file != "aegis-ip.dat" and .file != "aegis-site.dat"))) + [{"file":"aegis-ip.dat","url":"'
         + PUB + 'xray/aegis-ip.dat"},{"file":"aegis-site.dat","url":"'
-        + PUB + 'xray/aegis-site.dat"}])\' "$F" > "$F.tmp" && mv "$F.tmp" "$F"\n'
+        + PUB + 'xray/aegis-site.dat"}])\' "$F" > "$F.tmp" && chmod 600 "$F.tmp" && mv "$F.tmp" "$F"\n'
         + 'xkeen -ug && xkeen -ugc';
       const xkCronCmd = 'chmod +x /opt/bin/aegis-xkeen-update.sh\n'
         + 'echo "' + CRON.m + ' ' + CRON.h + ' * * * /opt/bin/aegis-xkeen-update.sh" >> /opt/var/spool/cron/crontabs/root\n'
@@ -2965,7 +2967,7 @@ function renderOut() {
           el('p', { class: 'ae-note' }, 'Скрипт проверяет SHA-256 и перед перезапуском прогоняет xkeen -xtest с автооткатом при ошибке.')),
       } : null;
       list = steps(
-        { t: 'Скопируйте скачанные .json (' + xkJsonList + ') в /opt/etc/xray/configs/' + (st.xray === 'ext' ? ', а aegis-site.dat и aegis-ip.dat — в /opt/etc/xray/dat/.' : '.') },
+        { t: 'Скопируйте файлы 0*.json (' + xkJsonList + ') в /opt/etc/xray/configs/ (кроме xkeen.json)' + (st.xray === 'ext' ? ', а aegis-site.dat и aegis-ip.dat — в /opt/etc/xray/dat/.' : '.') },
         { t: 'Проверьте конфигурацию на роутере по SSH:', code: 'xkeen -xtest' },
         { t: 'Перезапустите XKeen:', code: 'xkeen -restart' },
         autoUpdateStep,
@@ -3191,7 +3193,7 @@ function renderOut() {
         list = steps(
           { t: 'Постоянные ссылки на бинарные наборы .srs (пересобираются на GitHub раз в сутки):',
             kv: srsRows,
-            code: srsUrls.join('\n') },
+            btns: srsUrls.length > 1 ? [copyBtn(srsUrls.length === 2 ? 'Копировать обе ссылки' : 'Копировать все ссылки', () => srsUrls.join('\n'), 'ga-btn ga-btn--tertiary ga-btn--sm')] : null },
           { t: 'Podkop (LuCI): Службы → Podkop → Custom Rule-Sets → вставьте ссылки .srs и выберите действие «' + (direct ? 'Direct / мимо VPN' : 'Block / блокировать') + '».',
             node: el('details', { class: 'ae-full' },
               el('summary', {}, 'Дополнительно: ночной перезапуск Podkop по cron'),
