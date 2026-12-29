@@ -5,7 +5,7 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = '19ef9469f5e4a93a0da9f3f6f0557c48532bf8d1';
+  const AEGIS_XKEEN_SETUP_COMMIT = '8d03421727d1752fc29407d1645b52c89ceb45cb';
   const AEGIS_XKEEN_SETUP_SHA256 = 'ae6d182b6fdefb9dabead2e72c20bfb5c680c3099a4394eea7c2d1b8b90267be';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
 
