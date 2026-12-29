@@ -1802,7 +1802,7 @@
       'die() { echo "aegis-xkeen-update: $*" >&2; exit 1; }',
       '',
       '[ -d "$dir" ] || die "нет каталога $dir (проверьте установку XKeen)"',
-      'case "$base" in https://*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
+      'case "$base" in https://*|http://127.0.0.1:*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
       'command -v curl >/dev/null 2>&1 || die "не найден curl (установите: opkg install curl)"',
       '',
       'if command -v sha256sum >/dev/null 2>&1; then',
@@ -1974,14 +1974,16 @@
   function buildXkeenConfigJson(opts = {}) {
     const pubBase = normalizePubBase(typeof opts === 'string' ? opts : (opts && opts.pubBase));
     const doc = {
-      retries_download: 3,
-      retry_delay_download: 5,
-      xray: {
-        geofile_update: true,
-        geodata: [
-          { file: 'aegis-ip.dat', url: pubBase + 'xray/aegis-ip.dat' },
-          { file: 'aegis-site.dat', url: pubBase + 'xray/aegis-site.dat' },
-        ],
+      xkeen: {
+        retries_download: 3,
+        retry_delay_download: 5,
+        xray: {
+          geofile_update: true,
+          geodata: [
+            { file: 'aegis-ip.dat', url: pubBase + 'xray/aegis-ip.dat' },
+            { file: 'aegis-site.dat', url: pubBase + 'xray/aegis-site.dat' },
+          ],
+        },
       },
     };
     return JSON.stringify(doc, null, 2) + '\n';
@@ -2278,7 +2280,7 @@
       '',
       'die() { echo "' + progName + ': $*" >&2; exit 1; }',
       '',
-      'case "$base" in https://*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
+      'case "$base" in https://*|http://127.0.0.1:*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
       '[ -d "$dir" ] || mkdir -p "$dir" || die "нет доступа к каталогу $dir"',
       '',
       'if command -v curl >/dev/null 2>&1; then',
@@ -2602,7 +2604,8 @@
     if (!s) return '';
     if (/^full:/i.test(s)) return 'full: ' + s.slice(5).trim();
     if (/^regexp:/i.test(s)) return 'regexp: ' + s.slice(7).trim();
-    if (/^keyword:/i.test(s)) return 'keyword: ' + s.slice(8).trim();
+    if (/^keyword:/i.test(s)) return 'contains: ' + s.slice(8).trim();
+    if (/^contains:/i.test(s)) return 'contains: ' + s.slice(9).trim();
     if (/^domain:/i.test(s)) return 'domain: ' + s.slice(7).trim().replace(/^\+\./, '');
     return 'domain: ' + s.replace(/^\+\./, '');
   }
