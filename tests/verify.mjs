@@ -3,10 +3,12 @@
 // Run with: node tests/verify.mjs
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1237,7 +1239,7 @@ function createSandbox(opts = {}) {
   let clipboardWriteTextImpl = opts.clipboardWriteText || (async (text) => String(text));
 
   const navigatorObj = {
-    userAgent: 'Mozilla/5.0',
+    userAgent: opts.userAgent || 'Mozilla/5.0',
     clipboard: {
       write(items) {
         clipboardWriteCalls.push({ items });
@@ -1273,10 +1275,23 @@ function createSandbox(opts = {}) {
 
   async function mockFetch(url, init) {
     const urlStr = String(url);
+    const isSameOriginSetup = urlStr === './scripts/aegis-xkeen-setup.sh';
     assert.ok(
-      urlStr.startsWith(RAW_PREFIX),
+      urlStr.startsWith(RAW_PREFIX) || isSameOriginSetup,
       `Non-allowlisted fetch origin detected at runtime: ${urlStr}`,
     );
+    if (isSameOriginSetup) {
+      const rel = 'scripts/aegis-xkeen-setup.sh';
+      fetchCalls.push({ url: urlStr, rel, init });
+      if (init && init.signal && init.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (customFetch) {
+        const res = await customFetch(rel, urlStr, init, makeResponse);
+        if (res !== undefined) return res;
+      }
+      return makeResponse(200, readText('scripts', 'aegis-xkeen-setup.sh'));
+    }
     const rel = urlStr.slice(RAW_PREFIX.length);
     fetchCalls.push({ url: urlStr, rel, init });
 
@@ -1661,8 +1676,18 @@ function selectWgMode(env, mode) {
   if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
 }
 
+function selectXkeenCfgMode(env, mode) {
+  const btn = env.$('out').querySelector(`.ae-cfg__mode [data-cfg-v="${mode}"]`);
+  assert.ok(btn, `XKeen mode button not found: [data-cfg-v="${mode}"]`);
+  if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
+}
+
 function selectXkeenInbound(env, mode) {
-  const btn = env.$('out').querySelector(`[data-inb="${mode}"]`);
+  let btn = env.$('out').querySelector(`[data-inb="${mode}"]`);
+  if (!btn && env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="full"]')) {
+    selectXkeenCfgMode(env, 'full');
+    btn = env.$('out').querySelector(`[data-inb="${mode}"]`);
+  }
   assert.ok(btn, `XKeen inbound button not found: [data-inb="${mode}"]`);
   if (btn.getAttribute('aria-pressed') !== 'true') btn.click();
 }
@@ -1967,17 +1992,26 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       .filter((u) => u !== 'http://www.w3.org/2000/svg');
     assert.deepEqual(badHttpUrls, [], `app.js must not contain http:// URLs: ${badHttpUrls.join(', ')}`);
 
-    // Verify PUB/RAW constants and every fetch() call in app.js stay strictly within allowlisted origin or local _local_aegis/.
+    // Verify PUB/RAW constants and every fetch() call in app.js stay strictly within allowlisted origin,
+    // exact same-origin ./scripts/aegis-xkeen-setup.sh, or localhost-only _local_aegis/.
     assert.ok(
       appJs.includes(`'${RAW_PREFIX}'`) || appJs.includes(`"${RAW_PREFIX}"`),
       'app.js must define allowlisted raw.githubusercontent.com base URL',
+    );
+    const setupRelMatches = [...appJs.matchAll(/\bXKEEN_SETUP_REL\s*=\s*(['"`])([^'"`]+)\1/g)];
+    assert.equal(setupRelMatches.length, 1, 'app.js must define XKEEN_SETUP_REL exactly once');
+    assert.equal(
+      setupRelMatches[0][2],
+      './scripts/aegis-xkeen-setup.sh',
+      'XKEEN_SETUP_REL must strictly equal ./scripts/aegis-xkeen-setup.sh',
     );
     for (const m of appJs.matchAll(/\bfetch(?:WithTimeout)?\s*\(\s*(['"`])([^'"`]+)\1/g)) {
       const target = m[2];
       const isAllowedRaw = target.startsWith(RAW_PREFIX);
       const isLocalSelf = !/^(?:https?:)?\/\//i.test(target) && target.startsWith('_local_aegis/');
+      const isSameOriginSetup = target === './scripts/aegis-xkeen-setup.sh';
       assert.ok(
-        isAllowedRaw || isLocalSelf,
+        isAllowedRaw || isLocalSelf || isSameOriginSetup,
         `Disallowed fetch origin in app.js: ${target}`,
       );
     }
@@ -5632,6 +5666,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           assert.equal(env.$('extra').querySelector(`[aria-labelledby="seg-xray"] [data-v="${tc.xray}"]`).getAttribute('aria-pressed'), 'true', `${tc.hash}: xray mismatch`);
         }
         if (tc.xkeenInbound) {
+          selectXkeenCfgMode(env, 'full');
+          await flush();
           assert.equal(env.$('out').querySelector(`[data-inb="${tc.xkeenInbound}"]`).getAttribute('aria-pressed'), 'true', `${tc.hash}: xkeenInbound mismatch`);
         }
         env.$('share-btn').click();
@@ -5685,6 +5721,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
           assert.equal(env.$('extra').querySelector(`[aria-labelledby="seg-wg"] [data-v="${tc.wg}"]`).getAttribute('aria-pressed'), 'true', `#${tc.alias}: wg mismatch`);
         }
         if (tc.xkeenInbound) {
+          selectXkeenCfgMode(env, 'full');
+          await flush();
           assert.equal(env.$('out').querySelector(`[data-inb="${tc.xkeenInbound}"]`).getAttribute('aria-pressed'), 'true', `#${tc.alias}: xkeenInbound mismatch`);
         }
         env.$('share-btn').click();
@@ -5700,6 +5738,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       try {
         await flush();
         assertSelectedApp(env, 'xkeen');
+        selectXkeenCfgMode(env, 'full');
+        await flush();
         assert.equal(env.$('out').querySelector('[data-inb="tproxy"]').getAttribute('aria-pressed'), 'true');
       } finally {
         env.cleanup();
@@ -5721,6 +5761,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       try {
         await flush();
         assertSelectedApp(env, 'xkeen');
+        selectXkeenCfgMode(env, 'full');
+        await flush();
         assert.equal(env.$('out').querySelector('[data-inb="redirect"]').getAttribute('aria-pressed'), 'true');
       } finally {
         env.cleanup();
@@ -5805,6 +5847,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         await flush();
         assertSelectedPlat(env, 'router');
         assertSelectedApp(env, 'xkeen');
+        selectXkeenCfgMode(env, 'full');
+        await flush();
         assert.ok(env.$('flow').textContent.includes('ФИЛЬТР НА РОУТЕРЕ'), '#flow must display "ФИЛЬТР НА РОУТЕРЕ" on #fe');
 
         const keysEl = env.$('cfg-keys');
@@ -6084,6 +6128,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     try {
       await flush();
       assertSelectedApp(env, 'xkeen');
+      selectXkeenCfgMode(env, 'full');
+      await flush();
       const keysEl = env.$('cfg-keys');
       assert.ok(keysEl);
       keysEl.value = `${KEY_1}\n${KEY_2}`;
@@ -6177,6 +6223,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       assertSelectedPlat(env, 'router');
       assertSelectedApp(env, 'xkeen');
+      selectXkeenCfgMode(env, 'full');
+      await flush();
 
       const keysEl = env.$('cfg-keys');
       assert.ok(keysEl, '#cfg-keys must be mounted on #fe in full mode');
@@ -6367,6 +6415,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       assertSelectedPlat(env, 'router');
       assertSelectedApp(env, 'xkeen');
+      selectXkeenCfgMode(env, 'full');
+      await flush();
 
       const keysEl = env.$('cfg-keys');
       assert.ok(keysEl);
@@ -6989,6 +7039,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       await flush();
       assertSelectedPlat(env, 'router');
       assertSelectedApp(env, 'xkeen');
+      selectXkeenCfgMode(env, 'full');
+      await flush();
 
       // Hybrid default: 4 tunnel inbounds, .gx-hint (not warning), Step 1 mentions 0*.json + (кроме xkeen.json), Step 4 has jq -s under .xkeen.xray + chmod 600 + xkeen -ug && xkeen -ugc
       assert.equal(env.$('out').querySelector('[data-inb="hybrid"]').getAttribute('aria-pressed'), 'true');
@@ -7695,6 +7747,573 @@ describe('5. Optional Local Upstream Contract Check', () => {
     for (const rel of hubPaths) {
       const fullPath = path.join(UPSTREAM_ROOT, rel);
       assert.ok(fs.existsSync(fullPath), `app.js PRESETS_HUB_CATS references missing upstream file: ${rel}`);
+    }
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. XKeen Lazy One-Shot & Security Suite
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe('6. XKeen Lazy One-Shot & Security Suite', () => {
+  const { cfg: AegisCfg } = loadAegisCfg();
+  const setupScriptLocalPath = path.join(ROOT, 'scripts', 'aegis-xkeen-setup.sh');
+  const setupScriptUpstreamPath = path.join(UPSTREAM_ROOT, 'scripts', 'aegis-xkeen-setup.sh');
+
+  function assertPosixSyntaxOk(scriptText, label) {
+    for (const [shell, args] of [['/bin/sh', ['-n']], ['bash', ['--posix', '-n']]]) {
+      const r = cp.spawnSync(shell, args, { input: scriptText, encoding: 'utf8' });
+      assert.equal(
+        r.status,
+        0,
+        `${label} failed ${shell} ${args.join(' ')} (status=${r.status}): ${r.stderr}`,
+      );
+    }
+  }
+
+  test('a) setup script pinning: local & ../aegis byte-identical, executable 0755, matches getXkeenSetupPin() SHA-256 and git show <commit>', () => {
+    assert.ok(fs.existsSync(setupScriptLocalPath), 'scripts/aegis-xkeen-setup.sh must exist');
+    assert.ok(fs.existsSync(setupScriptUpstreamPath), '../aegis/scripts/aegis-xkeen-setup.sh must exist');
+
+    const localStat = fs.statSync(setupScriptLocalPath);
+    const upstreamStat = fs.statSync(setupScriptUpstreamPath);
+    assert.equal(localStat.mode & 0o777, 0o755, 'scripts/aegis-xkeen-setup.sh must have mode 0755');
+    assert.equal(upstreamStat.mode & 0o777, 0o755, '../aegis/scripts/aegis-xkeen-setup.sh must have mode 0755');
+
+    const localBytes = fs.readFileSync(setupScriptLocalPath);
+    const upstreamBytes = fs.readFileSync(setupScriptUpstreamPath);
+    assert.equal(Buffer.compare(localBytes, upstreamBytes), 0, 'Local and ../aegis setup scripts must be byte-identical');
+    const cmpRes = cp.spawnSync('cmp', ['-s', setupScriptLocalPath, setupScriptUpstreamPath]);
+    assert.equal(cmpRes.status, 0, 'cmp -s between local and ../aegis scripts/aegis-xkeen-setup.sh must exit 0');
+
+    const pin = AegisCfg.getXkeenSetupPin();
+    assert.match(pin.sha256, /^[0-9a-f]{64}$/, `pin.sha256 must be 64-hex: ${pin.sha256}`);
+    assert.ok(!/^0+$/.test(pin.sha256), 'pin.sha256 must not be placeholder zeros');
+    assert.match(pin.commit, /^[0-9a-f]{40}$/, `pin.commit must be 40-hex: ${pin.commit}`);
+    assert.ok(!/^0+$/.test(pin.commit), 'pin.commit must not be placeholder zeros');
+    assert.equal(
+      pin.rawUrl,
+      `https://raw.githubusercontent.com/anten-ka/aegis/${pin.commit}/scripts/aegis-xkeen-setup.sh`,
+    );
+    assert.equal(pin.pagesUrl, 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh');
+
+    const nodeSha = crypto.createHash('sha256').update(localBytes).digest('hex');
+    const cfgSha = AegisCfg.sha256Hex(localBytes);
+    assert.equal(cfgSha, nodeSha, 'AegisCfg.sha256Hex must match Node crypto SHA-256 on setup script');
+    assert.equal(pin.sha256, nodeSha, 'AegisCfg.getXkeenSetupPin().sha256 must match scripts/aegis-xkeen-setup.sh');
+
+    const gitShow = cp.spawnSync(
+      'git',
+      ['-C', UPSTREAM_ROOT, 'show', `${pin.commit}:scripts/aegis-xkeen-setup.sh`],
+      { maxBuffer: 5 * 1024 * 1024 },
+    );
+    assert.equal(gitShow.status, 0, `git show ${pin.commit}:scripts/aegis-xkeen-setup.sh failed: ${gitShow.stderr}`);
+    assert.equal(
+      Buffer.compare(gitShow.stdout, localBytes),
+      0,
+      'git show <pinned commit>:scripts/aegis-xkeen-setup.sh must be byte-identical to scripts/aegis-xkeen-setup.sh',
+    );
+  });
+
+  test('b) sha256Hex FIPS 180-4 vectors, packXkeenBundle/unpackXkeenBundle (V1 & V1+GZ, <=76 body lines, tamper pre-decode) & live /bin/sh raw-shell comment safety', () => {
+    // FIPS 180-4 canonical vectors + multi-block UTF-8
+    assert.equal(
+      AegisCfg.sha256Hex(''),
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    assert.equal(
+      AegisCfg.sha256Hex('abc'),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+    assert.equal(
+      AegisCfg.sha256Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'),
+      '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+    );
+    const multiBlockUtf8 = 'Привет, Aegis XKeen 🛡️ — кириллица и эмодзи! '.repeat(12) + '0123456789abcdef';
+    const expectedUtf8Sha = crypto.createHash('sha256').update(Buffer.from(multiBlockUtf8, 'utf8')).digest('hex');
+    assert.equal(AegisCfg.sha256Hex(multiBlockUtf8), expectedUtf8Sha);
+
+    const payload = {
+      v: 1,
+      mode: 'lazy',
+      scope: 'device',
+      inbound: 'hybrid',
+      note: 'Кириллица 🚀 $(echo PWNED) `uname` ; id',
+      files: {
+        '03_inbounds.json': '{"inbounds":[]}\n',
+        '04_outbounds.json': '{"outbounds":[{"tag":"proxy","settings":{"id":"$(echo LEAK)"}}]}\n',
+        '05_routing.json': '{"routing":{"rules":[]}}\n',
+      },
+    };
+
+    // V1 roundtrip
+    const v1 = AegisCfg.packXkeenBundle(payload);
+    assert.equal(v1.format, 'V1');
+    assert.match(v1.sha256, /^[0-9a-f]{64}$/);
+    const v1Lines = v1.text.trimEnd().split('\n');
+    assert.equal(v1Lines[0], '#AEGIS1:---BEGIN AEGIS XKEEN V1---');
+    assert.equal(v1Lines.at(-1), '#AEGIS1:---END AEGIS---');
+    for (const line of v1Lines) {
+      assert.ok(line.startsWith('#AEGIS1:'), `Every V1 bundle line must start with #AEGIS1:: ${line}`);
+      if (!line.startsWith('#AEGIS1:---SHA256:')) {
+        assert.ok(line.length <= 76, `V1 bundle line must be <= 76 chars (got ${line.length}): ${line}`);
+      }
+    }
+    const v1Unpacked = AegisCfg.unpackXkeenBundle(v1.text);
+    assert.equal(v1Unpacked.ok, true);
+    assert.equal(v1Unpacked.format, 'V1');
+    assert.equal(v1Unpacked.sha256, v1.sha256);
+    assert.deepEqual(JSON.parse(JSON.stringify(v1Unpacked.payload)), payload);
+
+    // V1+GZ roundtrip
+    const gzBytes = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+    const v1gz = AegisCfg.packXkeenBundle(payload, gzBytes);
+    assert.equal(v1gz.format, 'V1+GZ');
+    const v1gzLines = v1gz.text.trimEnd().split('\n');
+    assert.equal(v1gzLines[0], '#AEGIS1:---BEGIN AEGIS XKEEN V1+GZ---');
+    for (const line of v1gzLines) {
+      assert.ok(line.startsWith('#AEGIS1:'), `Every V1+GZ bundle line must start with #AEGIS1:: ${line}`);
+      if (!line.startsWith('#AEGIS1:---SHA256:')) {
+        assert.ok(line.length <= 76, `V1+GZ bundle line must be <= 76 chars (got ${line.length}): ${line}`);
+      }
+    }
+    const v1gzUnpacked = AegisCfg.unpackXkeenBundle(v1gz.text, (bytes) => zlib.gunzipSync(Buffer.from(bytes)));
+    assert.equal(v1gzUnpacked.ok, true);
+    assert.equal(v1gzUnpacked.format, 'V1+GZ');
+    assert.deepEqual(JSON.parse(JSON.stringify(v1gzUnpacked.payload)), payload);
+
+    // 1-byte tamper rejected strictly BEFORE decode/gunzip
+    const flipFirstBodyByte = (bundleText) => {
+      const lines = bundleText.split('\n');
+      const ch = lines[1][10];
+      lines[1] = lines[1].slice(0, 10) + (ch === 'A' ? 'B' : 'A') + lines[1].slice(11);
+      return lines.join('\n');
+    };
+    const badV1 = AegisCfg.unpackXkeenBundle(flipFirstBodyByte(v1.text));
+    assert.equal(badV1.ok, false, '1-byte tampered V1 bundle must be rejected');
+    assert.match(badV1.error, /SHA-256/i);
+
+    let gunzipCalls = 0;
+    const badV1Gz = AegisCfg.unpackXkeenBundle(flipFirstBodyByte(v1gz.text), (bytes) => {
+      gunzipCalls++;
+      return zlib.gunzipSync(Buffer.from(bytes));
+    });
+    assert.equal(badV1Gz.ok, false, '1-byte tampered V1+GZ bundle must be rejected');
+    assert.equal(gunzipCalls, 0, 'Tampered V1+GZ bundle must be rejected BEFORE calling gunzip');
+
+    // Live /bin/sh -c raw-shell comment safety (0 exit, empty stdout & stderr)
+    for (const [label, bText] of [['V1', v1.text], ['V1+GZ', v1gz.text]]) {
+      const shRes = cp.spawnSync('/bin/sh', ['-c', bText], { encoding: 'utf8' });
+      assert.equal(shRes.status, 0, `Raw /bin/sh -c on ${label} bundle must exit 0`);
+      assert.equal(shRes.stdout, '', `Raw /bin/sh -c on ${label} bundle must emit empty stdout`);
+      assert.equal(shRes.stderr, '', `Raw /bin/sh -c on ${label} bundle must emit empty stderr`);
+    }
+  });
+
+  test('c) normalizeRouterHost & normalizeRouterPort reject shell/PowerShell injections and invalid ranges', () => {
+    const plain = (v) => JSON.parse(JSON.stringify(v));
+    // Valid hosts
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost(undefined)), { ok: true, host: '192.168.1.1' });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost('')), { ok: true, host: '192.168.1.1' });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost('  192.168.50.1  ')), { ok: true, host: '192.168.50.1' });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost('keenetic.local')), { ok: true, host: 'keenetic.local' });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost('fd00::1')), { ok: true, host: 'fd00::1' });
+    const max64Host = 'a'.repeat(31) + '.' + 'b'.repeat(32);
+    assert.equal(max64Host.length, 64);
+    assert.deepEqual(plain(AegisCfg.normalizeRouterHost(max64Host)), { ok: true, host: max64Host });
+
+    const maliciousHosts = [
+      '192.168.1.1; rm -rf /',
+      '192.168.1.1 && whoami',
+      '192.168.1.1 | nc evil 4444',
+      '$(id).local',
+      '`uname`.local',
+      "192.168.1.1'evil",
+      '192.168.1.1"evil',
+      '192.168.1.1 evil',
+      '192.168.1.1\nrm -rf /',
+      '192.168.1.1\rwhoami',
+      '-oProxyCommand=id',
+      '-Jattacker@host',
+      'router>out',
+      'router<in',
+      'router{a,b}',
+      'router\\evil',
+      '[fd00::1]',
+      '999.168.1.1',
+      'a'.repeat(65),
+    ];
+    for (const bad of maliciousHosts) {
+      const res = AegisCfg.normalizeRouterHost(bad);
+      assert.equal(res.ok, false, `normalizeRouterHost must reject injection/invalid host: ${JSON.stringify(bad)}`);
+    }
+
+    // Valid ports
+    assert.deepEqual(plain(AegisCfg.normalizeRouterPort(undefined)), { ok: true, port: 222 });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterPort('')), { ok: true, port: 222 });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterPort(22)), { ok: true, port: 22 });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterPort('2222')), { ok: true, port: 2222 });
+    assert.deepEqual(plain(AegisCfg.normalizeRouterPort(65535)), { ok: true, port: 65535 });
+
+    const maliciousPorts = [
+      0, -1, 65536, 99999, 22.5, NaN, Infinity,
+      '0', '-22', '65536', '222;id', '222 & calc', '222|sh', '$(echo 22)', '`echo 22`',
+      '222\n22', '222 22', 'ssh', '0x16', '"222"', "'222'",
+    ];
+    for (const bad of maliciousPorts) {
+      const res = AegisCfg.normalizeRouterPort(bad);
+      assert.equal(res.ok, false, `normalizeRouterPort must reject invalid/injection port: ${JSON.stringify(bad)}`);
+    }
+  });
+
+  test('d) buildXkeenOneshot 6-protocol parity, multi-key observatory, sh -n / bash --posix -n, offline && rm -f, windowsPsCmd size & framing', () => {
+    const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+    const pin = AegisCfg.getXkeenSetupPin();
+    const setupText = fs.readFileSync(setupScriptLocalPath, 'utf8');
+
+    const PROTO_KEYS = [
+      ['vless', 'vless://11111111-2222-4333-8444-555555555555@vless.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=TestRealityPbk0123456789ABCDEF&sid=ab12&fp=chrome&sni=gateway.icloud.com#VLESS'],
+      ['vmess', 'vmess://' + b64(JSON.stringify({ v: '2', ps: 'VMess', add: 'vmess.example.com', port: '443', id: '22222222-3333-4444-8555-666666666666', aid: '0', net: 'ws', path: '/vm', host: 'vmess.example.com', tls: 'tls', sni: 'vmess.example.com' }))],
+      ['trojan', 'trojan://SecretTrojanPass99@trojan.example.com:443?security=tls&sni=trojan.example.com#Trojan'],
+      ['ss', `ss://${b64('chacha20-ietf-poly1305:SecretSSPass77')}@ss.example.com:8388#SS`],
+      ['socks5', 'socks5://suser:spass@socks.example.com:1080#SOCKS5'],
+      ['http', 'http://huser:hpass@http.example.com:8080#HTTP'],
+    ];
+
+    // 1. Parity across all 6 Xray protocols
+    for (const [proto, uri] of PROTO_KEYS) {
+      const ex = AegisCfg.extractInputs(uri);
+      assert.equal(ex.nodes.length, 1, `Expected 1 parsed node for ${proto}`);
+      assert.equal(ex.nodes[0].proto, proto);
+
+      const opts = {
+        nodes: ex.nodes,
+        lists: ['yandex', 'ru-services', 'vk', 'whitelist'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        inboundMode: 'hybrid',
+        scope: 'device',
+        routerHost: '192.168.1.1',
+        routerPort: 222,
+      };
+      const expectedFiles = AegisCfg.buildXkeenFiles(opts);
+      const oneshot = AegisCfg.buildXkeenOneshot(opts);
+      assert.equal(oneshot.ok, true, `buildXkeenOneshot must succeed for ${proto}`);
+      const unpacked = AegisCfg.unpackXkeenBundle(oneshot.bundle.text);
+      assert.equal(unpacked.ok, true, `Bundle for ${proto} must unpack cleanly`);
+      assert.deepEqual(
+        [...Object.keys(unpacked.payload.files)].sort(),
+        Array.from(expectedFiles.files, (f) => f.filename).sort(),
+        `Bundle file list mismatch for ${proto}`,
+      );
+      for (const f of expectedFiles.files) {
+        assert.equal(unpacked.payload.files[f.filename], f.content, `File content mismatch for ${proto}/${f.filename}`);
+      }
+    }
+
+    // 2. Multi-key (00_observatory.json) + custom DNS (gg, off) + custom lists + inlineData flags
+    const multiEx = AegisCfg.extractInputs(PROTO_KEYS[0][1] + '\n' + PROTO_KEYS[2][1]);
+    const multiOpts = {
+      nodes: multiEx.nodes,
+      lists: ['yandex', 'vk'],
+      act: 'block',
+      dom: true,
+      ip: false,
+      dns: 'gg',
+      inboundMode: 'hybrid',
+      scope: 'all',
+      routerHost: '192.168.88.1',
+      routerPort: 2222,
+      cron: '33 5 * * *',
+    };
+    const multiFiles = AegisCfg.buildXkeenFiles(multiOpts);
+    const multiRes = AegisCfg.buildXkeenOneshot(multiOpts);
+    assert.equal(multiRes.ok, true);
+    const multiUnpacked = AegisCfg.unpackXkeenBundle(multiRes.bundle.text);
+    assert.equal(multiUnpacked.ok, true);
+    assert.ok(multiUnpacked.payload.files['00_observatory.json'], 'Multi-key bundle must include 00_observatory.json');
+    assert.equal(multiUnpacked.payload.files['00_observatory.json'], multiFiles.byName['00_observatory.json']);
+    assert.equal(multiUnpacked.payload.files['02_dns.json'], multiFiles.byName['02_dns.json']);
+    assert.equal(multiUnpacked.payload.files['05_routing.json'], multiFiles.byName['05_routing.json']);
+    assert.equal(multiUnpacked.payload.needSiteDat, true);
+    assert.equal(multiUnpacked.payload.needIpDat, false);
+    assert.equal(multiUnpacked.payload.scope, 'all');
+    assert.equal(multiUnpacked.payload.cron, '33 5 * * *');
+
+    // Inline mode must disable .dat download and autoUpdate in bundle payload
+    const inlineRes = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'off',
+      inlineData: { domains: ['domain:yandex.ru'], ips: ['77.88.0.0/18'] },
+    });
+    assert.equal(inlineRes.ok, true);
+    const inlineUnpacked = AegisCfg.unpackXkeenBundle(inlineRes.bundle.text);
+    assert.equal(inlineUnpacked.payload.needSiteDat, false, 'inline bundle must set needSiteDat=false');
+    assert.equal(inlineUnpacked.payload.needIpDat, false, 'inline bundle must set needIpDat=false');
+    assert.equal(inlineUnpacked.payload.autoUpdate, false, 'inline bundle must set autoUpdate=false');
+    assert.equal(inlineUnpacked.payload.files['02_dns.json'], undefined);
+
+    // 3. Injection host/port blocks buildXkeenOneshot cleanly
+    const badHostRes = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex'],
+      routerHost: '192.168.1.1; rm -rf /',
+    });
+    assert.equal(badHostRes.ok, false);
+    assert.equal(badHostRes.macosLinuxCmd, '');
+    assert.equal(badHostRes.windowsPsCmd, '');
+
+    // 4. POSIX syntax verification on all POSIX commands & buildOfflineScript(setupScriptContent)
+    const offlineScript = multiRes.buildOfflineScript(setupText);
+    assertPosixSyntaxOk(multiRes.macosLinuxCmd, 'macosLinuxCmd');
+    assertPosixSyntaxOk(multiRes.routerSshCmd, 'routerSshCmd');
+    assertPosixSyntaxOk(multiRes.guidedBootstrapCmd, 'guidedBootstrapCmd');
+    assertPosixSyntaxOk(multiRes.offlineMacCmd, 'offlineMacCmd');
+    assertPosixSyntaxOk(offlineScript, 'buildOfflineScript(setupScriptContent)');
+
+    // 5. Security invariants on commands
+    assert.ok(
+      multiRes.offlineMacCmd.includes('&& rm -f ~/Downloads/aegis-xkeen-oneshot.sh'),
+      'offlineMacCmd must delete local Downloads file only via && rm -f after upload succeeds',
+    );
+    assert.ok(
+      !/;\s*rm\s+-f\s+[^\n]*Downloads/i.test(multiRes.offlineMacCmd),
+      'offlineMacCmd must NOT use unconditional ; rm -f on local Downloads file',
+    );
+
+    assert.ok(multiRes.macosLinuxCmd.includes(pin.sha256), 'macosLinuxCmd must embed exact pinned SHA-256');
+    assert.ok(multiRes.macosLinuxCmd.includes(pin.commit), 'macosLinuxCmd must embed exact pinned commit');
+    assert.ok(multiRes.macosLinuxCmd.includes('--two-phase --stage1'), 'macosLinuxCmd must invoke --two-phase --stage1');
+    assert.ok(multiRes.macosLinuxCmd.includes('--commit') && multiRes.macosLinuxCmd.includes('--abort'));
+
+    assert.ok(multiRes.guidedBootstrapCmd.includes(pin.sha256), 'guidedBootstrapCmd must embed pinned SHA-256');
+    assert.ok(!multiRes.guidedBootstrapCmd.includes('11111111-2222-4333-8444-555555555555'), 'guidedBootstrapCmd must have 0 secrets');
+    assert.ok(!multiRes.guidedBootstrapCmd.includes('SecretTrojanPass99'), 'guidedBootstrapCmd must have 0 secrets');
+
+    assert.ok(offlineScript.includes(pin.sha256), 'buildOfflineScript must embed exact setup script SHA-256');
+
+    // 6. windowsPsCmd exact SHA-256, < 3500 chars excluding bundle, markers & live stdin framing check
+    assert.ok(multiRes.windowsPsCmd.includes(pin.sha256), 'windowsPsCmd must embed exact pinned SHA-256');
+    assert.ok(multiRes.windowsPsCmd.includes(pin.commit), 'windowsPsCmd must embed exact pinned commit');
+    const winWithoutBundle = multiRes.windowsPsCmd.replace(multiRes.bundle.text.replace(/\n$/, ''), '');
+    assert.ok(
+      winWithoutBundle.length < 3500,
+      `windowsPsCmd excluding bundle must be < 3500 chars (got ${winWithoutBundle.length})`,
+    );
+    for (const marker of [
+      '__AEGIS_END_SCRIPT__',
+      '__AEGIS_END_BUNDLE__',
+      '--wait-stdin-verdict',
+      '__AEGIS_STAGE1_OK__',
+      '__AEGIS_POLICY_MANUAL__',
+      'RedirectStandardError=$false',
+    ]) {
+      assert.ok(multiRes.windowsPsCmd.includes(marker), `windowsPsCmd missing required marker: ${marker}`);
+    }
+
+    // Live /bin/sh verification of Windows stdin framing loop with real setup script + bundle + COMMIT
+    const setupBuf = fs.readFileSync(setupScriptLocalPath);
+    const nl = setupBuf[setupBuf.length - 1] === 10 ? '' : '\n';
+    const framedInput = Buffer.concat([
+      setupBuf,
+      Buffer.from(
+        nl + '__AEGIS_END_SCRIPT__\n' + multiRes.bundle.text.replace(/\n$/, '').replace(/\r\n/g, '\n') + '\n__AEGIS_END_BUNDLE__\nCOMMIT\n',
+        'utf8',
+      ),
+    ]);
+    const framingProbe = [
+      'umask 077; D=$(mktemp -d /tmp/aegis-frame.XXXXXX); trap \'rm -rf "$D"\' EXIT;',
+      'r(){ while IFS= read -r l;do [ "$l" = "$1" ]&&break;printf "%s\\n" "$l";done>"$2"; };',
+      'r __AEGIS_END_SCRIPT__ "$D/s.sh"; r __AEGIS_END_BUNDLE__ "$D/b.aegis";',
+      'if command -v sha256sum >/dev/null 2>&1; then S=$(sha256sum "$D/s.sh"|awk \'{print $1}\'); else S=$(shasum -a 256 "$D/s.sh"|awk \'{print $1}\'); fi;',
+      'IFS= read -r V || V="";',
+      'printf "%s\\n%s\\n%s\\n" "$S" "$(wc -c < "$D/b.aegis" | tr -d " ")" "$V"',
+    ].join('');
+    const frameRes = cp.spawnSync('/bin/sh', ['-c', framingProbe], { input: framedInput, encoding: 'utf8' });
+    assert.equal(frameRes.status, 0, `Windows stdin framing probe failed: ${frameRes.stderr}`);
+    const [gotSha, gotBundleBytes, gotVerdict] = frameRes.stdout.trim().split('\n');
+    assert.equal(gotSha, pin.sha256, 'Windows stdin framing must preserve exact SHA-256 of aegis-xkeen-setup.sh');
+    assert.equal(Number(gotBundleBytes), Buffer.byteLength(multiRes.bundle.text, 'utf8'));
+    assert.equal(gotVerdict, 'COMMIT');
+  });
+
+  test('e) Full DOM test of app.js XKeen Lazy Mode: default lazy, consent gate, OS tabs, host/port sanitization, offline .sh, mode/key persistence, S05crond & 0 secret leaks', async () => {
+    const SECRET_UUID = 'a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab';
+    const SECRET_PBK = 'LazyDomSecretRealityPbk999888';
+    const VLESS_KEY = `vless://${SECRET_UUID}@lazy-vps.example.net:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=cafe1234&fp=chrome&sni=gateway.icloud.com#LazyNode`;
+    const pin = AegisCfg.getXkeenSetupPin();
+
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'xkeen');
+
+      // 1. Default XKeen mode is 'lazy'
+      const lazyBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]');
+      assert.ok(lazyBtn, 'XKeen must render "lazy" mode button');
+      assert.equal(lazyBtn.getAttribute('aria-pressed'), 'true', 'XKeen default mode must be "lazy"');
+      assert.ok(env.$('out').querySelector('.ae-cfg__lazy-pill')?.textContent.includes('Hybrid'));
+      assert.equal(env.$('cfg-xk-host').value, '192.168.1.1');
+      assert.equal(env.$('cfg-xk-port').value, '222');
+      assert.equal(env.$('cfg-xk-consent').checked, false);
+
+      // 2. Paste VLESS key -> consent checkbox gates copy button
+      const keysEl = env.$('cfg-keys');
+      keysEl.value = VLESS_KEY;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      const copyBtn = env.$('cfg-xk-copy');
+      assert.ok(copyBtn, '#cfg-xk-copy must render after pasting valid key');
+      assert.equal(copyBtn.getAttribute('aria-disabled'), 'true', '#cfg-xk-copy must be aria-disabled before consent');
+
+      const clipBefore = env.clipboardWriteTextCalls.length;
+      copyBtn.click();
+      await flush();
+      assert.equal(env.clipboardWriteTextCalls.length, clipBefore, 'Clicking #cfg-xk-copy without consent must NOT copy');
+      assert.equal(env.$('cfg-xk-consent').getAttribute('aria-invalid'), 'true');
+
+      // Check consent -> copy enabled -> synchronously writes macOS/Linux command with pinned SHA-256
+      env.$('cfg-xk-consent').checked = true;
+      env.$('cfg-xk-consent').dispatchEvent(new MockEvent('change', { bubbles: true }));
+      await flush();
+      assert.equal(env.$('cfg-xk-copy').getAttribute('aria-disabled'), null, 'Checking consent must enable #cfg-xk-copy');
+
+      env.$('cfg-xk-copy').click();
+      await flush();
+      assert.equal(env.clipboardWriteTextCalls.length, clipBefore + 1);
+      const macCopied = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(macCopied.includes('--two-phase --stage1'), 'macOS/Linux tab must copy ControlMaster two-phase command');
+      assert.ok(macCopied.includes(pin.sha256) && macCopied.includes(pin.commit));
+
+      // Clear clipboard button writes single space
+      env.$('cfg-xk-clear-clip').click();
+      await flush();
+      assert.equal(env.clipboardWriteTextCalls.at(-1), ' ');
+
+      // 3. OS tabs switch commands (mac -> win -> ssh -> mac) & ssh hides host/port row
+      const clickOs = async (os) => {
+        const b = env.$('out').querySelector(`[data-xk-os="${os}"]`);
+        assert.ok(b, `Missing OS tab [data-xk-os="${os}"]`);
+        b.click();
+        await flush();
+      };
+
+      await clickOs('win');
+      assert.equal(env.$('out').querySelector('.ae-cfg__lazy-conn').hidden, false);
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const winCopied = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(winCopied.includes('--wait-stdin-verdict') && winCopied.includes('__AEGIS_END_SCRIPT__'));
+      assert.ok(winCopied.includes(pin.sha256));
+
+      await clickOs('ssh');
+      assert.equal(env.$('out').querySelector('.ae-cfg__lazy-conn').hidden, true, 'ssh OS tab must hide host/port inputs');
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const sshCopied = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(sshCopied.includes('HISTFILE=/dev/null') && sshCopied.includes('--lazy --bundle'));
+
+      await clickOs('mac');
+      assert.equal(env.$('out').querySelector('.ae-cfg__lazy-conn').hidden, false);
+
+      // 4. Router host/port inputs update command live & reject injection payloads
+      env.$('cfg-xk-host').value = '192.168.50.1';
+      env.$('cfg-xk-host').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      env.$('cfg-xk-port').value = '2222';
+      env.$('cfg-xk-port').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const customHostCmd = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(customHostCmd.includes("H='192.168.50.1'") && customHostCmd.includes("P='2222'"));
+
+      // Inject malicious host -> marks aria-invalid="true" & suppresses #cfg-xk-copy
+      env.$('cfg-xk-host').value = '192.168.1.1; rm -rf /';
+      env.$('cfg-xk-host').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      assert.equal(env.$('cfg-xk-host').getAttribute('aria-invalid'), 'true');
+      assert.equal(env.$('cfg-xk-copy'), null, 'Injection host must suppress #cfg-xk-copy');
+
+      // Restore valid host, inject malicious port -> marks aria-invalid="true" & suppresses #cfg-xk-copy
+      env.$('cfg-xk-host').value = '192.168.50.1';
+      env.$('cfg-xk-host').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      env.$('cfg-xk-port').value = '99999';
+      env.$('cfg-xk-port').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      assert.equal(env.$('cfg-xk-port').getAttribute('aria-invalid'), 'true');
+      assert.equal(env.$('cfg-xk-copy'), null, 'Out-of-range port must suppress #cfg-xk-copy');
+
+      // Restore valid port & test offline .sh download via same-origin ./scripts/aegis-xkeen-setup.sh
+      env.$('cfg-xk-port').value = '2222';
+      env.$('cfg-xk-port').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const prevDl = env.downloadClicks.length;
+      env.$('cfg-xk-offline-dl').click();
+      await flush(6);
+      assert.equal(env.downloadClicks.length, prevDl + 1, 'Offline download button must trigger script download');
+      const offDl = await getLastDownloadedText(env);
+      assert.equal(offDl.filename, 'aegis-xkeen-oneshot.sh');
+      assert.ok(offDl.text.includes(pin.sha256), 'Downloaded offline script must embed exact pinned SHA-256');
+      assertPosixSyntaxOk(offDl.text, 'DOM downloaded aegis-xkeen-oneshot.sh');
+
+      // 5. Switch to 'full' & 'rules' -> preserves keys, renders Guided 2-button SSH wizard, and uses S05crond in manual cron
+      selectXkeenCfgMode(env, 'full');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, VLESS_KEY, 'Switching lazy -> full must preserve keys');
+      const fullText = env.$('out').textContent;
+      assert.ok(
+        fullText.includes('[ -x /opt/etc/init.d/S05crond ] && /opt/etc/init.d/S05crond start || /opt/etc/init.d/S10cron start'),
+        'Manual XKeen cron command must use S05crond with S10cron fallback',
+      );
+      assert.ok(
+        fullText.includes('Пошаговый мастер по SSH'),
+        'Full + ext mode with valid key must render collapsed Guided 2-button SSH wizard',
+      );
+
+      selectXkeenCfgMode(env, 'rules');
+      await flush();
+      selectXkeenCfgMode(env, 'lazy');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, VLESS_KEY, 'Switching full -> rules -> lazy must preserve keys');
+
+      // 6. Zero secret leaks to location.hash, localStorage, sessionStorage, #share-url, or fetch URLs
+      env.$('qr-btn').click();
+      await flush();
+      env.$('share-btn').click();
+      await flush();
+      assert.equal(env.window.location.hash, '#fe', 'Lazy Mode state must NEVER mutate URL hash');
+      assertNoSecretLeak(
+        env,
+        [SECRET_UUID, SECRET_PBK, 'lazy-vps.example.net', 'vless://', '192.168.50.1', '2222'],
+        'XKeen Lazy Mode DOM',
+      );
+    } finally {
+      env.cleanup();
+    }
+
+    // Also verify detectLazyOs() UA detection for Windows & mobile SSH
+    for (const [ua, wantOs] of [
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'win'],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', 'ssh'],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7)', 'mac'],
+    ]) {
+      const uaEnv = createSandbox({ hash: '#fe', userAgent: ua });
+      try {
+        await flush();
+        const activeOsBtn = uaEnv.$('out').querySelector(`[data-xk-os="${wantOs}"]`);
+        assert.ok(activeOsBtn, `Expected [data-xk-os="${wantOs}"] for UA=${ua}`);
+        assert.equal(activeOsBtn.getAttribute('aria-pressed'), 'true', `UA "${ua}" must auto-select OS tab "${wantOs}"`);
+      } finally {
+        uaEnv.cleanup();
+      }
     }
   });
 });

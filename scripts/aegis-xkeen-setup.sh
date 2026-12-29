@@ -123,9 +123,9 @@ scrub_tree() {
 
 stop_xkeen_sync() {
     if [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
-        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -stop >/dev/null 2>&1 || true
+        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -stop </dev/null >/dev/null 2>&1 || true
     elif [ -x "${AEGIS_OPT}/etc/init.d/S05xkeen" ]; then
-        "${AEGIS_OPT}/etc/init.d/S05xkeen" stop >/dev/null 2>&1 || true
+        "${AEGIS_OPT}/etc/init.d/S05xkeen" stop </dev/null >/dev/null 2>&1 || true
     fi
     if pidof xray >/dev/null 2>&1 || [ -s "${AEGIS_OPT}/etc/ndm/netfilter.d/proxy.sh" ]; then
         rm -f "${AEGIS_TMP}/.xkeen/ready" "${AEGIS_OPT}/etc/ndm/schedule.d/00-xkeen-hotspot-sync.sh" 2>/dev/null || true
@@ -134,7 +134,7 @@ stop_xkeen_sync() {
         fi
         killall -9 xray >/dev/null 2>&1 || true
         if [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
-            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -stop >/dev/null 2>&1 || true
+            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -stop </dev/null >/dev/null 2>&1 || true
         fi
     fi
 }
@@ -182,7 +182,12 @@ cleanup_exit() {
 
     if [ "$CANARY_ARMED_BY_US" -eq 1 ] && [ "$CANARY_HANDOFF" -eq 0 ]; then
         disarm_canary
-        stop_xkeen_sync
+        scrub_tree "$STATE_DIR"
+        if [ -x "${AEGIS_OPT}/bin/aegis-xkeen-rollback" ]; then
+            "${AEGIS_OPT}/bin/aegis-xkeen-rollback" >/dev/null 2>&1 || stop_xkeen_sync
+        else
+            stop_xkeen_sync
+        fi
     fi
 
     if [ "$WORK_CREATED" -eq 1 ]; then
@@ -407,7 +412,7 @@ rci_get() {
 ndmc_run() {
     _nr_cmd="$1"
     [ -x "$AEGIS_NDMC" ] || return 127
-    LD_LIBRARY_PATH='' "$AEGIS_NDMC" -c "$_nr_cmd" 2>&1
+    LD_LIBRARY_PATH='' "$AEGIS_NDMC" -c "$_nr_cmd" </dev/null 2>&1
 }
 
 ndmc_has_error() {
@@ -1059,9 +1064,9 @@ preflight_checks_7_to_9() {
 install_missing_opkg_pkgs() {
     [ -n "$MISSING_OPKG_PKGS" ] || return 0
     log_info "Установка недостающих пакетов Entware: ${MISSING_OPKG_PKGS}..."
-    "${AEGIS_OPT}/bin/opkg" update || die "Не удалось выполнить opkg update."
+    "${AEGIS_OPT}/bin/opkg" update </dev/null || die "Не удалось выполнить opkg update."
     # shellcheck disable=SC2086
-    "${AEGIS_OPT}/bin/opkg" install $MISSING_OPKG_PKGS || die "Не удалось установить пакеты: ${MISSING_OPKG_PKGS}."
+    "${AEGIS_OPT}/bin/opkg" install $MISSING_OPKG_PKGS </dev/null || die "Не удалось установить пакеты: ${MISSING_OPKG_PKGS}."
     MISSING_OPKG_PKGS=""
     log_ok "Пакеты Entware установлены."
 }
@@ -1186,7 +1191,7 @@ install_xkeen_and_xray_if_needed() {
     ensure_xkeen_json_token
 
     XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -i auto \
-        cores=xray xray="$_ix_xtag" geo=off geoipset=off cron=off autostart=off \
+        cores=xray xray="$_ix_xtag" geo=off geoipset=off cron=off autostart=off </dev/null \
         || die "xkeen -i auto завершился с ошибкой."
 
     if [ ! -x "${AEGIS_OPT}/sbin/xray" ] || ! "${AEGIS_OPT}/sbin/xray" version >/dev/null 2>&1; then
@@ -1280,7 +1285,7 @@ EOF
     done
 
     # Dry-run Xray config validation before touching live configs
-    XRAY_LOCATION_ASSET="$STAGE_DAT" "${AEGIS_OPT}/sbin/xray" run -test -confdir "$STAGE_CFG" >/dev/null 2>&1 \
+    XRAY_LOCATION_ASSET="$STAGE_DAT" "${AEGIS_OPT}/sbin/xray" run -test -confdir "$STAGE_CFG" </dev/null >/dev/null 2>&1 \
         || die "Проверка конфигурации Xray (-test) не пройдена — рабочие конфиги не затронуты."
     log_ok "Конфигурация Xray прошла проверку (xray run -test)."
 }
@@ -1948,7 +1953,7 @@ swap_dat_and_configs_and_xtest() {
         fi
     done
 
-    if ! XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -xtest >/dev/null 2>&1; then
+    if ! XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -xtest </dev/null >/dev/null 2>&1; then
         log_fail "xkeen -xtest вернул ошибку — выполняю автоматический откат!"
         "${AEGIS_OPT}/bin/aegis-xkeen-rollback" || true
         exit 1
@@ -2395,8 +2400,8 @@ run_pre_reboot_readiness_check() {
 
     # 4. Tune boot delays for slow WAN/USB (mitigates wait_for_ready race)
     if [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
-        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -di 20 >/dev/null 2>&1 || true
-        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -d 60 >/dev/null 2>&1 || true
+        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -di 20 </dev/null >/dev/null 2>&1 || true
+        XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -d 60 </dev/null >/dev/null 2>&1 || true
         log_ok "Задержки старта настроены: init_delay=20s, start_delay=60s."
     fi
 
@@ -2433,7 +2438,7 @@ do_commit() {
             fi
         fi
         if [ "$_dc_en" -eq 1 ] && [ -x "${AEGIS_OPT}/sbin/xkeen" ]; then
-            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -auto on >/dev/null 2>&1 \
+            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -auto on </dev/null >/dev/null 2>&1 \
                 || log_warn "Не удалось выполнить xkeen -auto on."
             log_ok "Автозапуск включён (xkeen -auto on)."
         fi
@@ -2525,7 +2530,7 @@ run_stage1() {
             fi
         fi
         if [ "$_rs_dg" -eq 1 ]; then
-            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -dgips >/dev/null 2>&1 \
+            XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -dgips </dev/null >/dev/null 2>&1 \
                 || log_warn "xkeen -dgips завершился с предупреждением."
             log_ok "geoipset отключён (xkeen -dgips)."
         fi
@@ -2560,7 +2565,7 @@ run_stage1() {
     # Arm detached canary watchdog BEFORE starting XKeen
     start_canary_watchdog
 
-    if ! XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -start >/dev/null 2>&1; then
+    if ! XKEEN_FOREGROUND=1 "${AEGIS_OPT}/sbin/xkeen" -start </dev/null >/dev/null 2>&1; then
         log_fail "Не удалось запустить XKeen — выполняю немедленный откат!"
         do_abort
         exit 1

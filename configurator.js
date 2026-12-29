@@ -4,9 +4,9 @@
 
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
-  // Pinned XKeen one-shot setup script coordinates (Wave 2 pins real commit SHA & SHA-256).
-  const AEGIS_XKEEN_SETUP_COMMIT = '0000000000000000000000000000000000000000';
-  const AEGIS_XKEEN_SETUP_SHA256 = '0000000000000000000000000000000000000000000000000000000000000000';
+  // Pinned XKeen one-shot setup script coordinates (SHA-256 + upstream commit SHA).
+  const AEGIS_XKEEN_SETUP_COMMIT = '48d8d06e45ce8516c703cb41ae708feea49facec';
+  const AEGIS_XKEEN_SETUP_SHA256 = '4f871921a5a9935186a201f4935f2d7c830c805a73a2ba55c437ada7ab80cc1b';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
 
   function getXkeenSetupPin() {
@@ -2681,16 +2681,17 @@
       filesMap[res.files[i].filename] = res.files[i].content;
     }
 
+    const hasInline = Boolean(opts.inlineData);
     const payload = {
       v: 1,
       mode: 'lazy',
       scope,
       inbound: res.inboundMode,
-      autoUpdate: opts.autoUpdate !== false,
+      autoUpdate: hasInline ? false : (opts.autoUpdate !== false),
       autoStart: opts.autoStart !== false,
       pubBase,
-      needSiteDat: opts.dom !== false,
-      needIpDat: opts.ip !== false,
+      needSiteDat: hasInline ? false : (opts.dom !== false),
+      needIpDat: hasInline ? false : (opts.ip !== false),
       cron,
       files: filesMap,
     };
@@ -2912,6 +2913,7 @@
       'if ! command -v curl >/dev/null 2>&1 || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then',
       '  opkg update && opkg install curl ca-bundle',
       'fi',
+      'command -v sha256sum >/dev/null 2>&1 || { opkg update && opkg install coreutils-sha256sum; }',
     ].concat(shFetchLines('"$F"'), [
       'chmod 700 "$F"',
       'G=$(sha256sum "$F" | awk \'{print $1}\')',
@@ -2942,6 +2944,7 @@
       'if ! command -v curl >/dev/null 2>&1 || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then',
       '  opkg update && opkg install curl ca-bundle',
       'fi',
+      'command -v sha256sum >/dev/null 2>&1 || { opkg update && opkg install coreutils-sha256sum; }',
     ].concat(shFetchLines('"$F"'), [
       'chmod 700 "$F"',
       'G=$(sha256sum "$F" | awk \'{print $1}\')',
