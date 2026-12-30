@@ -2220,10 +2220,10 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
         const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Историю буфера ОС (Win+V, Maccy) очистите отдельно');
         const prereqLead = cfgState.xkeenOs === 'ssh'
           ? 'До запуска (1 раз в роутере): '
-          : 'До запуска в роутере: ';
+          : 'Запускается на этом ПК: ';
         const prereqBody = cfgState.xkeenOs === 'ssh'
           ? 'включены OPKG, SSH (порт 222) и модули Netfilter.'
-          : 'компоненты OPKG и Netfilter + диск ext4 (или встроенная память ≥ 90 МБ). Если Entware ещё не развёрнут — скрипт установит его сам.';
+          : 'нужен диск ext4 (или встроенная память ≥ 90 МБ). Если OPKG на роутере ещё нет — скрипт сам зайдёт в веб-панель роутера и развернёт всё с нуля.';
         const step1Text = cfgState.xkeenOs === 'win'
           ? '1. Вставьте команду в PowerShell: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).'
           : (cfgState.xkeenOs === 'ssh'

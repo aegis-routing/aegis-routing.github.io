@@ -1858,11 +1858,13 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       assert.ok(!/^(?:https?:)?\/\//i.test(srcVal), `External script src forbidden: ${srcVal}`);
       scriptSrcs.push(srcVal);
     }
-    const cfgIdx = scriptSrcs.indexOf('configurator.js');
-    const appIdx = scriptSrcs.indexOf('app.js');
+    const cfgIdx = scriptSrcs.findIndex((s) => s.split('?')[0] === 'configurator.js');
+    const appIdx = scriptSrcs.findIndex((s) => s.split('?')[0] === 'app.js');
     assert.ok(cfgIdx >= 0, 'index.html must load <script src="configurator.js"></script>');
     assert.ok(appIdx >= 0, 'index.html must load <script src="app.js"></script>');
     assert.ok(cfgIdx < appIdx, '<script src="configurator.js"> must be loaded BEFORE <script src="app.js">');
+    assert.match(scriptSrcs[cfgIdx], /\?v=[A-Za-z0-9._-]+$/, 'configurator.js tag must carry ?v= cache-buster');
+    assert.match(scriptSrcs[appIdx], /\?v=[A-Za-z0-9._-]+$/, 'app.js tag must carry ?v= cache-buster');
 
     const viewport = html.match(/<meta\b[^>]*name\s*=\s*["']viewport["'][^>]*>/i);
     assert.ok(viewport && /viewport-fit=cover/i.test(viewport[0]), 'viewport meta must include viewport-fit=cover');
