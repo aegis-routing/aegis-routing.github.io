@@ -5,10 +5,10 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup & OPKG bootstrap script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = '1f8ec450e0d73405198faa02de6d3ab8ad510604';
-  const AEGIS_XKEEN_SETUP_SHA256 = 'f47928fd99ca1c54c833993ddf09da6ebfa8c6c82bad4f3a8d8324ff87fa72b8';
+  const AEGIS_XKEEN_SETUP_COMMIT = '8c8a95141f3bb3852cd47ebbb330cef12c8f0c45';
+  const AEGIS_XKEEN_SETUP_SHA256 = '6bbe62fbfb3a564615d26fb2144b2f0c02cb2d994f1f04c41ec42e5edcfcd6ca';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
-  const AEGIS_OPKG_PS1_SHA256 = 'd367cfb15fd7adafbe5dbb2296d279444b95ba52469e02dea1f0e0c0238ccd9f';
+  const AEGIS_OPKG_PS1_SHA256 = '18a6eacaa532a0a5abe4ffcb4fab49adc7ad46e867192e2d64edc44c88e0515c';
   const AEGIS_OPKG_PS1_PAGES_URL = 'https://aegis-routing.github.io/scripts/aegis-opkg-bootstrap.ps1';
 
   function getXkeenSetupPin() {
@@ -2980,10 +2980,11 @@
       "S_SHA='" + pin.sha256 + "'",
       'U1="https://raw.githubusercontent.com/anten-ka/aegis/$C/scripts/aegis-xkeen-setup.sh"',
       "U2='" + pin.pagesUrl + "'",
-      'T=$(mktemp -d "${TMPDIR:-/tmp}/aegis-xk.XXXXXX")',
+      'T=$(mktemp -d /tmp/aegis-xk.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/ax.XXXXXX")',
       'R="/tmp/.aegis-remote.$$"',
       'rssh() {',
       '  ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '    -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
       '    -o "ControlPath=$T/cm" "root@$H" "$@"',
       '}',
       'cleanup() {',
@@ -3108,67 +3109,71 @@
       ? localUrl.slice(0, -setupFile.length)
       : '';
     const dlBody = sharedLocalBase
-      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){if(Test-Path $d){break}$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
+      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}"
       : hasLocal
-        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if($u -and !(Test-Path $d)){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
-        : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){if(Test-Path $d){break}curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}";
+        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if($u){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}"
+        : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}";
     const psLines = [
       '&{',
       "$ErrorActionPreference='Stop'",
       "$H='" + routerHost + "';$P=" + routerPort + ";$S='" + pin.sha256 + "';$PS='" + pin.ps1Sha256 + "'",
       "$G='" + rawBase + "';$A='" + pagesBase + "'" + (sharedLocalBase ? ";$lb='" + sharedLocalBase + "'" : ''),
-      '$T="$env:TEMP\\ae$(Get-Random)";$null=md $T;$pr=$null',
+      '$T="$env:TEMP\\ae$(Get-Random)";$null=md $T,"$HOME\\.ssh" -ea 0;$p=$null;$hk=\'-oStrictHostKeyChecking=accept-new\'',
       'try{',
-      '$sp="$T\\s";$c={(curl.exe -4 -fsSL -m8 @args 2>$null)-join"`n"}',
+      '$c={(curl.exe -4 -fsL -m8 @args)-join"`n"}',
       dlBody,
-      '&$dl $sp $S ' + setupFile + (!sharedLocalBase && localUrl ? " '" + localUrl + "'" : ''),
+      '&$dl "$T\\s" $S ' + setupFile + (!sharedLocalBase && localUrl ? " '" + localUrl + "'" : ''),
       '$tc=' + tcpCtor,
-      'try{if(!$tc.ConnectAsync($H,$P).Wait(2500)){throw}}catch{',
+      'try{',
+      'if(!$tc.ConnectAsync($H,$P).Wait(2500)){throw}',
+      "$ErrorActionPreference='Continue';try{$m=ssh.exe -p $P -oBatchMode=yes -oConnectTimeout=3 $hk root@$H true 2>&1}finally{$ErrorActionPreference='Stop'}",
+      "if($m -match 'CHANGED!|has changed'){throw}",
+      '}catch{',
       '$bp="$T\\b.ps1"',
       '&$dl $bp $PS ' + ps1File + (!sharedLocalBase && localPs1Url ? " '" + localPs1Url + "'" : ''),
       'powershell -NoP -Ep Bypass -File $bp -HostName $H -Port $P',
       'if($LASTEXITCODE){throw 1}',
       '}finally{$tc.Dispose()}',
-      '$isp=(&$c https://icanhazip.com).Trim()',
+      '$i=(&$c https://icanhazip.com).Trim()',
       "$B=@'",
       bundleBody,
       "'@",
-      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.ae$$;mkdir $D;trap '':>$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;r(){ while IFS= read -r l&&[ \"$l\" != \"$1\" ];do printf \"%s\\n\" \"$l\";done>$2;};r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h);[ \"$G\" ]||G=$({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h);[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
-      '$u8=[Text.UTF8Encoding]::new($false)',
-      '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
-      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$u8',
-      '$pr=[Diagnostics.Process]::Start($o);$in=$pr.StandardInput.BaseStream',
-      '$w={param($x)$in.Write($x,0,$x.Length);$in.Flush()};$sb=[IO.File]::ReadAllBytes($sp)',
-      '$nl=if($sb[-1] -ne 10){"`n"}',
-      'try{&$w $sb;&$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n")}catch [IO.IOException]{}',
-      "$vip=$wip=''",
-      'while($null -ne ($l=$pr.StandardOutput.ReadLine())){',
-      "if($l -match '^__AEGIS_WAN_IP__=(.+)'){$wip=$Matches[1]}",
-      "elseif($l -match '^__AEGIS_VPN_IP__=(.+)'){$vip=$Matches[1]}",
-      "elseif($l -eq '__AEGIS_STAGE1_OK__'){",
-      "sleep 2;$ip=if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$Matches[1]};$v6=''",
-      "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=[bool]$ip",
+      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.a$$;mkdir $D;trap '':>$D/b.aegis;rm -rf $D'' 0;r(){ while IFS= read -r l&&[ \"$l\" != $1 ];do printf \"%s\\n\" \"$l\";done>$D/$2;};r __AEGIS_END_SCRIPT__ s.sh;r __AEGIS_END_BUNDLE__ b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h||({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h));[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
+      '$e=[Text.UTF8Encoding]::new($false)',
+      '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
+      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$e',
+      '$p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
+      '$w={param($x,$z)try{$in.Write($x,0,$x.Length);$in.Flush();if($z){$in.Close()}}catch [IO.IOException]{}}',
+      '&$w ([IO.File]::ReadAllBytes("$T\\s"));&$w $e.GetBytes("__AEGIS_END_SCRIPT__`n"+($B -replace "`r")+"`n__AEGIS_END_BUNDLE__`n")',
+      "$v=$q=''",
+      'while($null -ne ($l=$p.StandardOutput.ReadLine())){',
+      'switch -r ($l){',
+      "'^__AEGIS_WAN_IP__=(.+)'{$q=$Matches[1]}",
+      "'^__AEGIS_VPN_IP__=(.+)'{$v=$Matches[1]}",
+      "'^__AEGIS_STAGE1_OK__$'{",
+      "sleep 2;$ip=$v6='';if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$ip=$Matches[1]}",
+      "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=$ip",
     ];
     if (scope !== 'policy') {
       psLines.push(
-        "if($ok){$ok=if($vip -and $ip -in($vip -split',')){1}elseif($wip){$ip -ne $wip}elseif($vip){0}else{!($isp -and $ip -eq $isp)}}",
+        "if($ok){$ok=if($v -and $ip -in ($v -split ',')){1}elseif($q){$ip -ne $q}elseif($v){0}else{$ip -ne $i}}",
       );
     }
     if (needRuCheck) {
       psLines.push(
-        "if($ok){$rb=&$c https://yandex.ru/internet;$ok=if(!$rb){0}elseif($rb -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){$Matches[1] -ne $ip}else{(&$c -o NUL -w '%{http_code}' https://ya.ru) -match '^2'}}",
+        "if($ok){$r=&$c https://yandex.ru/internet;$ok=if(!$r){0}elseif($r -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){$Matches[1] -ne $ip}else{&$c https://ya.ru}}",
       );
     }
     psLines.push(
-      'try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Close()}catch [IO.IOException]{}',
-      'if($ok){"Готово ($ip$(if($v6){",$v6"}))"}else{"Сбой($isp->$ip)"}',
-      "}elseif($l -eq '__AEGIS_POLICY_MANUAL__'){",
-      "'Нужна политика xkeen';$in.Close()",
-      '}else{$l}',
+      '&$w $e.GetBytes(("ABORT`n","COMMIT`n")[[bool]$ok]) 1',
+      'if($ok){"Готово ($ip$(if($v6){",$v6"}))"}else{"Сбой($i->$ip)"}',
       '}',
-      'try{$in.Close()}catch{};$pr.WaitForExit()',
-      'if($pr.ExitCode -notin 0,20){throw $pr.ExitCode}',
-      '}finally{if($pr){$pr.Dispose()};rm -r -fo $T -ea 0}',
+      "'^__AEGIS_POLICY_MANUAL__$'{'Нужна политика xkeen';$in.Close()}",
+      'default{$l}',
+      '}}',
+      'try{$in.Close()}catch{};$p.WaitForExit()',
+      'if($p.ExitCode -notin 0,20){throw $p.ExitCode}',
+      '}finally{if($p){$p.Dispose()};rm -r -fo $T -ea 0}',
       '}',
     );
     const windowsPsCmd = psLines.join('\n') + '\n';
@@ -3257,10 +3262,12 @@
       '[ -f "$F" ] || { echo "Файл не найден: $F" >&2; exit 1; }',
       'sh "$F" --pc-bootstrap-opkg --host "$H" --port "$P"',
       'ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '  -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
       '  -o "ControlPath=$S" "root@$H" \\',
       '  "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F" \\',
       '  && rm -f ~/Downloads/' + offlineScriptName,
-      'ssh -t -p "$P" -o "ControlPath=$S" "root@$H" \\',
+      'ssh -t -p "$P" -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '  -o "ControlPath=$S" "root@$H" \\',
       '  "sh \'$R\'; if [ -f \'$R\' ]; then : > \'$R\'; fi; rm -f \'$R\'"',
       ')',
     ].join('\n') + '\n';
@@ -3273,7 +3280,30 @@
       '$F = Join-Path $env:USERPROFILE "Downloads\\' + offlineScriptName + '"',
       'if (-not (Test-Path -LiteralPath $F)) { throw "Файл не найден: $F" }',
       '$R = "/tmp/.aegis-oneshot-$PID.sh"',
-      '$o = [Diagnostics.ProcessStartInfo]::new(\'ssh.exe\', "-T -p $P root@$H `"umask 077; cat > $R && chmod 700 $R`"")',
+      '$baseHome = if (-not [string]::IsNullOrWhiteSpace($HOME)) { $HOME } else { $env:USERPROFILE }',
+      'if (-not [string]::IsNullOrWhiteSpace($baseHome)) {',
+      "  $sshDir = Join-Path $baseHome '.ssh'",
+      '  if (-not (Test-Path -LiteralPath $sshDir)) { [void][IO.Directory]::CreateDirectory($sshDir) }',
+      '}',
+      "$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'",
+      'try {',
+      '  $khChk = (@(& ssh.exe -p $P -o BatchMode=yes -o ConnectTimeout=3 -o NumberOfPasswordPrompts=0 -o StrictHostKeyChecking=accept-new "root@$H" true 2>&1) | ForEach-Object { [string]$_ }) -join "`n"',
+      '} finally { $ErrorActionPreference = $prevEap }',
+      'if ($khChk -match \'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed\') {',
+      '  $lbl = if ($P -eq 22) { $H } else { "[$H]:$P" }',
+      '  [Console]::Error.WriteLine("[WARN] SSH-ключ роутера $lbl изменился (обычно после переустановки OPKG/Entware).")',
+      '  if ($khChk -match \'(SHA256:\\S+)\') { [Console]::Error.WriteLine("[INFO] Новый отпечаток: $($Matches[1].TrimEnd(\'.\'))") }',
+      '  $ans = Read-Host "Обновить запись $lbl в known_hosts и продолжить? [Y/n]"',
+      "  $ansTrim = if ($null -eq $ans) { '' } else { $ans.Trim() }",
+      '  if ($ansTrim -eq \'\' -or $ansTrim -match \'^(y|yes|д|да)$\') {',
+      '    $toks = if ($P -eq 22) { @($H, "[$H]:22") } else { @("[$H]:$P") }',
+      "    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'",
+      '    try {',
+      '      foreach ($tok in $toks) { & ssh-keygen.exe -R $tok 2>&1 | Out-Null }',
+      '    } finally { $ErrorActionPreference = $prevEap }',
+      '  } else { throw "Обновление SSH-ключа отклонено: ssh-keygen -R \'$lbl\'" }',
+      '}',
+      '$o = [Diagnostics.ProcessStartInfo]::new(\'ssh.exe\', "-T -o StrictHostKeyChecking=accept-new -p $P root@$H `"umask 077; cat > $R && chmod 700 $R`"")',
       '$o.UseShellExecute = $false; $o.RedirectStandardInput = $true',
       '$p = [Diagnostics.Process]::Start($o)',
       'try {',
@@ -3283,7 +3313,10 @@
       '  $p.WaitForExit()',
       '  if ($p.ExitCode -eq 0) {',
       '    Remove-Item -LiteralPath $F -Force',
-      '    & ssh.exe -t -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      "    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'",
+      '    try {',
+      '      & ssh.exe -t -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      '    } finally { $ErrorActionPreference = $prevEap }',
       '  } else {',
       '    throw "Ошибка загрузки файла по SSH (код $($p.ExitCode))"',
       '  }',

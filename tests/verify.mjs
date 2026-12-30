@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -8643,6 +8645,684 @@ esac
     });
     assert.equal(mDualLeak.status, 1, 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must fail');
     assert.ok(mDualLeak.log.includes('ACTION=ABORT'), 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must abort');
+
+    // 7h: Stale SSH known_hosts handling ([Y/n] default-Yes, Branch A/B1/B2, port-22/IPv6/022/70000, HOME unset & /, symdir escape, Unicode HOME, hashed known_hosts, B2 persistence order, ndmc token, trailing LF, UTF-8 BOM & PS 5.1 Continue guards)
+    assert.ok(
+      directRes.windowsPsCmd.includes('-oStrictHostKeyChecking=accept-new'),
+      'windowsPsCmd must pass -oStrictHostKeyChecking=accept-new to ssh.exe',
+    );
+    assert.ok(
+      multiRes.macosLinuxCmd.includes('ServerAliveInterval=15'),
+      'macosLinuxCmd rssh must set ServerAliveInterval for long fresh installs',
+    );
+    assert.equal(
+      (multiRes.offlineMacCmd.match(/-o ServerAliveInterval=15 -o ServerAliveCountMax=6/g) || []).length,
+      2,
+      'offlineMacCmd must pass ServerAliveInterval=15 and ServerAliveCountMax=6 on both ssh calls',
+    );
+
+    // Trailing 0x0a & LF-only (no BOM) on scripts/aegis-xkeen-setup.sh; UTF-8 BOM & LF-only on scripts/aegis-opkg-bootstrap.ps1
+    const setupRawBuf = fs.readFileSync(setupScriptLocalPath);
+    assert.equal(setupRawBuf[setupRawBuf.length - 1], 0x0a, 'aegis-xkeen-setup.sh must end with trailing 0x0a newline');
+    assert.equal(setupRawBuf.includes(Buffer.from('\r\n')), false, 'aegis-xkeen-setup.sh must be pure LF');
+    assert.notEqual(
+      setupRawBuf.subarray(0, 3).toString('hex'),
+      'efbbbf',
+      'aegis-xkeen-setup.sh must NOT start with UTF-8 BOM',
+    );
+    const ps1RawBuf = fs.readFileSync(ps1ScriptLocalPath);
+    assert.equal(ps1RawBuf.subarray(0, 3).toString('hex'), 'efbbbf', 'aegis-opkg-bootstrap.ps1 must start with UTF-8 BOM ef bb bf');
+    assert.equal(ps1RawBuf.includes(Buffer.from('\r\n')), false, 'aegis-opkg-bootstrap.ps1 must be pure LF');
+
+    const ps1Text = fs.readFileSync(ps1ScriptLocalPath, 'utf8');
+    assert.ok(ps1Text.includes('function Clear-StaleKnownHost'), 'aegis-opkg-bootstrap.ps1 must define Clear-StaleKnownHost');
+    assert.ok(ps1Text.includes('function Resolve-ChangedKnownHost'), 'aegis-opkg-bootstrap.ps1 must define Resolve-ChangedKnownHost');
+    assert.ok(
+      ps1Text.indexOf('# Step A — SSH TCP Port Probe') < ps1Text.indexOf('# Step B — NDM Web-API'),
+      'aegis-opkg-bootstrap.ps1 Step A must execute before Step B NDM login',
+    );
+    assert.ok(
+      ps1Text.indexOf('opkg initrc /opt/etc/init.d/rc.unslung') < ps1Text.lastIndexOf('Clear-StaleKnownHost -TargetHost $HostName -TargetPort $Port'),
+      'aegis-opkg-bootstrap.ps1 Sub-branch B2 must persist opkg initrc + save BEFORE host-key clear/resolve',
+    );
+
+    // PS 5.1 $ErrorActionPreference = 'Continue' guard verification across aegis-opkg-bootstrap.ps1, windowsPsCmd (xray & mihomo), and offlineWinCmd
+    const assertPs51ContinueGuards = (src, label, nativeRe) => {
+      const lines = src.split('\n');
+      let eap = 'Continue';
+      let depth = 0;
+      const restoreAtDepth = new Map();
+      let guardedCalls = 0;
+      for (let idx = 0; idx < lines.length; idx++) {
+        const line = lines[idx];
+        // Handle single-line compact guard: $ErrorActionPreference='Continue';try{...}finally{$ErrorActionPreference='Stop'}
+        if (/\$ErrorActionPreference\s*=\s*'Continue'[^;\n]*;\s*try\s*\{[^}]*\}\s*finally\s*\{\s*\$ErrorActionPreference\s*=\s*(?:'Stop'|\$prevEap)\s*\}/.test(line)) {
+          if (nativeRe.test(line)) guardedCalls++;
+          continue;
+        }
+        const mSet = line.match(/\$ErrorActionPreference\s*=\s*'(\w+)'/);
+        if (mSet) eap = mSet[1];
+        if (/\$ErrorActionPreference\s*=\s*\$prevEap/.test(line)) {
+          eap = restoreAtDepth.get(depth) ?? 'Stop';
+        }
+        if (nativeRe.test(line) && !/ProcessStartInfo/.test(line)) {
+          assert.equal(
+            eap,
+            'Continue',
+            `${label} line ${idx + 1} invokes native SSH/keygen while $ErrorActionPreference='${eap}' (PS 5.1 NativeCommandError risk): ${line.trim()}`,
+          );
+          guardedCalls++;
+        }
+        const opens = (line.match(/\{/g) || []).length;
+        const closes = (line.match(/\}/g) || []).length;
+        if (opens > 0 && /\$prevEap\s*=\s*\$ErrorActionPreference/.test(lines[idx - 1] || line)) {
+          restoreAtDepth.set(depth + 1, 'Stop');
+        }
+        depth += opens - closes;
+      }
+      assert.ok(guardedCalls > 0, `${label} must contain at least one PS 5.1 guarded native ssh/ssh-keygen call`);
+      return guardedCalls;
+    };
+    assert.ok(
+      assertPs51ContinueGuards(ps1Text, 'aegis-opkg-bootstrap.ps1', /&\s*\$(?:SshSource|kgCmd\.Source)\b/) >= 7,
+      'aegis-opkg-bootstrap.ps1 must guard all 7 native ssh/ssh-keygen invocations with Continue',
+    );
+    const mhPinCheckRes = AegisCfg.buildXkeenMihomoOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+    });
+    assertPs51ContinueGuards(directRes.windowsPsCmd, 'windowsPsCmd(xray)', /\bssh(?:-keygen)?\.exe\b/);
+    assertPs51ContinueGuards(mhPinCheckRes.windowsPsCmd, 'windowsPsCmd(mihomo)', /\bssh(?:-keygen)?\.exe\b/);
+    assert.ok(
+      assertPs51ContinueGuards(directRes.offlineWinCmd, 'offlineWinCmd(xray)', /&\s*ssh(?:-keygen)?\.exe\b/) >= 3,
+      'offlineWinCmd must guard all 3 native ssh.exe/ssh-keygen.exe invocations with Continue',
+    );
+    assert.ok(
+      directRes.offlineWinCmd.includes('SHA256:\\S+') && directRes.offlineWinCmd.includes('[Y/n]') && directRes.offlineWinCmd.includes('[$H]:22'),
+      'offlineWinCmd must print SHA256 fingerprint, use [Y/n] default-Yes, and dual-remove port 22',
+    );
+
+    const khTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-kh-'));
+    try {
+      const fakeKeyA = 'AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+      const khFile = path.join(khTmp, 'known_hosts');
+      const seedKnownHosts = (extraLines = '') => {
+        fs.writeFileSync(
+          khFile,
+          `[127.0.0.1]:222 ssh-ed25519 ${fakeKeyA}\n127.0.0.1 ssh-ed25519 ${fakeKeyA}\n${extraLines}`,
+          { mode: 0o600 },
+        );
+      };
+      // Safe ssh-keygen wrapper: forwards -f calls to real /usr/bin/ssh-keygen, redirects no-(-f) calls to a temp pw_dir known_hosts so real ~/.ssh/known_hosts is NEVER touched
+      const makeSafeKeygenShim = (dir, pwKhFile, logFile) => {
+        fs.writeFileSync(
+          path.join(dir, 'ssh-keygen'),
+          `#!/bin/sh
+_has_f=0
+for _a in "$@"; do
+  [ "$_a" = "-f" ] && _has_f=1
+done
+if [ "$_has_f" -eq 1 ]; then
+  [ -n "${logFile}" ] && printf 'WITH_F %s\\n' "$*" >> "${logFile}"
+  exec /usr/bin/ssh-keygen "$@"
+fi
+[ -n "${logFile}" ] && printf 'NO_F %s\\n' "$*" >> "${logFile}"
+exec /usr/bin/ssh-keygen -f "${pwKhFile}" "$@"
+`,
+          { mode: 0o755 },
+        );
+      };
+
+      const khBin = path.join(khTmp, 'bin');
+      fs.mkdirSync(khBin);
+      const khSshLog = path.join(khTmp, 'ssh.log');
+      // Mock ssh: logs args; returns REMOTE HOST IDENTIFICATION HAS CHANGED while target token is still in khFile; returns 0 once removed
+      fs.writeFileSync(
+        path.join(khBin, 'ssh'),
+        `#!/bin/sh
+printf 'SSH_ARGS=%s\\n' "$*" >> "${khSshLog}"
+_port="22"
+_target=""
+_prev=""
+for _a in "$@"; do
+  if [ "$_prev" = "-p" ]; then _port="$_a"; _prev=""; continue; fi
+  case "$_a" in
+    -p) _prev="-p" ;;
+    root@*) _target="\${_a#root@}" ;;
+  esac
+done
+_hit=0
+if [ -f "${khFile}" ]; then
+  if [ "$_port" = "22" ]; then
+    (grep -Fq "\${_target} " "${khFile}" || grep -Fq "[\${_target}]:22 " "${khFile}") && _hit=1
+  else
+    grep -Fq "[\${_target}]:\${_port} " "${khFile}" && _hit=1
+  fi
+fi
+if [ "$_hit" -eq 1 ]; then
+  cat >&2 <<EOF
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+The fingerprint for the ED25519 key sent by the remote host is
+SHA256:MockNewDropbearFingerprint1234567890abcd.
+Offending ED25519 key in ${khFile}:1
+Host key for [\${_target}]:\${_port} has changed and you have requested strict checking.
+Host key verification failed.
+EOF
+  exit 255
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+
+      // (1) Branch A [Y/n] decline ("n\n"), EOF (""), and AEGIS_AUTO_COMPONENTS=1 must all reject and leave known_hosts untouched
+      for (const [label, inp, extraEnv] of [
+        ['decline "n\\n"', 'n\n', {}],
+        ['EOF ""', '', {}],
+        ['AEGIS_AUTO_COMPONENTS=1 + "n\\n"', 'n\n', { AEGIS_AUTO_COMPONENTS: '1' }],
+        ['AEGIS_ACCEPT_CHANGED_HOSTKEY=0 + "y\\n"', 'y\n', { AEGIS_ACCEPT_CHANGED_HOSTKEY: '0' }],
+      ]) {
+        seedKnownHosts();
+        const r = cp.spawnSync(
+          '/bin/sh',
+          [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+          {
+            encoding: 'utf8',
+            input: inp,
+            env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile, ...extraEnv },
+          },
+        );
+        assert.notEqual(r.status, 0, `Branch A changed hostkey must fail for ${label}`);
+        assert.ok(r.stderr.includes('SSH-ключ роутера [127.0.0.1]:222 изменился'), `Must warn in Russian (${label})`);
+        assert.ok(r.stderr.includes('SHA256:MockNewDropbearFingerprint1234567890abcd'), `Must display fingerprint (${label})`);
+        assert.ok(fs.readFileSync(khFile, 'utf8').includes('[127.0.0.1]:222 '), `Reject (${label}) must leave known_hosts untouched`);
+      }
+
+      // (2) Branch A [Y/n] default-Yes ("\n"), whitespace Enter ("  \r\n"), "y\n", "да\n", and AEGIS_ACCEPT_CHANGED_HOSTKEY=1 approve
+      for (const [label, inp, extraEnv] of [
+        ['Enter default-Yes "\\n"', '\n', {}],
+        ['Spaces+CRLF "  \\r\\n"', '  \r\n', {}],
+        ['explicit "y\\n"', 'y\n', {}],
+        ['Russian "да\\n"', 'да\n', {}],
+        ['AEGIS_ACCEPT_CHANGED_HOSTKEY=1 + EOF', '', { AEGIS_ACCEPT_CHANGED_HOSTKEY: '1' }],
+      ]) {
+        seedKnownHosts();
+        const r = cp.spawnSync(
+          '/bin/sh',
+          [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+          {
+            encoding: 'utf8',
+            input: inp,
+            env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile, ...extraEnv },
+          },
+        );
+        assert.equal(r.status, 0, `Branch A changed hostkey accept (${label}) failed: ${r.stderr}`);
+        const after = fs.readFileSync(khFile, 'utf8');
+        assert.ok(!after.includes('[127.0.0.1]:222 '), `${label} must remove [127.0.0.1]:222`);
+        assert.ok(after.includes('127.0.0.1 ssh-ed25519'), `${label} must preserve port-22 entry 127.0.0.1`);
+      }
+
+      // (2b) Port-22 dual removal (127.0.0.1 + [127.0.0.1]:22) & PC_PORT=022 normalization (preserves :222) + PC_PORT=70000 rejection
+      for (const rawPort of ['22', '022']) {
+        fs.writeFileSync(khSshLog, '');
+        seedKnownHosts(`[127.0.0.1]:22 ssh-ed25519 ${fakeKeyA}\n`);
+        const p22 = cp.spawnSync(
+          '/bin/sh',
+          [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', rawPort],
+          {
+            encoding: 'utf8',
+            input: '\n',
+            env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile },
+          },
+        );
+        assert.equal(p22.status, 0, `Port ${rawPort} dual removal failed: ${p22.stderr}`);
+        const after22 = fs.readFileSync(khFile, 'utf8');
+        assert.ok(!after22.includes('127.0.0.1 ssh-ed25519'), `Port ${rawPort} must remove bare 127.0.0.1`);
+        assert.ok(!after22.includes('[127.0.0.1]:22 '), `Port ${rawPort} must remove [127.0.0.1]:22`);
+        assert.ok(after22.includes('[127.0.0.1]:222 '), `Port ${rawPort} must preserve [127.0.0.1]:222 canary`);
+        assert.ok(fs.readFileSync(khSshLog, 'utf8').includes('-p 22 '), `Port ${rawPort} must normalize to -p 22`);
+      }
+      for (const badPort of ['70000', '0', 'abc']) {
+        const bp = cp.spawnSync(
+          '/bin/sh',
+          [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', badPort],
+          { encoding: 'utf8', env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile } },
+        );
+        assert.notEqual(bp.status, 0, `Invalid PC_PORT=${badPort} must be rejected`);
+      }
+      const badHost = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '-oProxyCommand=evil', '--port', '222'],
+        { encoding: 'utf8', env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile } },
+      );
+      assert.notEqual(badHost.status, 0, 'Leading-dash PC_HOST flag injection must be rejected');
+
+      // (2c) IPv6 [fd00::1]:222 & bracketed --host '[fd00::1]' strips brackets, clears [fd00::1]:222, preserves port-22 fd00::1
+      fs.writeFileSync(khSshLog, '');
+      fs.writeFileSync(
+        khFile,
+        `[fd00::1]:222 ssh-ed25519 ${fakeKeyA}\nfd00::1 ssh-ed25519 ${fakeKeyA}\n`,
+        { mode: 0o600 },
+      );
+      const v6Res = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '[fd00::1]', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: '\n',
+          env: { ...process.env, PATH: `${khBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: khFile },
+        },
+      );
+      assert.equal(v6Res.status, 0, `IPv6 bracketed host failed: ${v6Res.stderr}`);
+      const afterV6 = fs.readFileSync(khFile, 'utf8');
+      assert.ok(!afterV6.includes('[fd00::1]:222 '), 'IPv6 reset must remove [fd00::1]:222');
+      assert.ok(afterV6.includes('fd00::1 ssh-ed25519'), 'IPv6 reset must preserve port-22 fd00::1 canary');
+      assert.ok(fs.readFileSync(khSshLog, 'utf8').includes('root@fd00::1'), 'Bracketed IPv6 host must normalize to root@fd00::1');
+
+      // (2d) Hashed known_hosts (ssh-keygen -H) clears [127.0.0.1]:222 while preserving hashed port-22 127.0.0.1
+      const hashedKh = path.join(khTmp, 'hashed_known_hosts');
+      fs.writeFileSync(
+        hashedKh,
+        `[127.0.0.1]:222 ssh-ed25519 ${fakeKeyA}\n127.0.0.1 ssh-ed25519 ${fakeKeyA}\n`,
+        { mode: 0o600 },
+      );
+      assert.equal(cp.spawnSync('/usr/bin/ssh-keygen', ['-H', '-f', hashedKh], { encoding: 'utf8' }).status, 0);
+      fs.rmSync(`${hashedKh}.old`, { force: true });
+      assert.ok(fs.readFileSync(hashedKh, 'utf8').includes('|1|') && !fs.readFileSync(hashedKh, 'utf8').includes('127.0.0.1'));
+      const hashBin = path.join(khTmp, 'hashbin');
+      fs.mkdirSync(hashBin);
+      fs.writeFileSync(
+        path.join(hashBin, 'ssh'),
+        `#!/bin/sh
+if /usr/bin/ssh-keygen -f "${hashedKh}" -F "[127.0.0.1]:222" >/dev/null 2>&1; then
+  printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nOffending ED25519 key in ${hashedKh}:1\\n' >&2
+  exit 255
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const hashRes = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: '\n',
+          env: { ...process.env, PATH: `${hashBin}:${process.env.PATH}`, AEGIS_KNOWN_HOSTS_FILE: hashedKh },
+        },
+      );
+      assert.equal(hashRes.status, 0, `Hashed known_hosts reset failed: ${hashRes.stderr}`);
+      assert.notEqual(cp.spawnSync('/usr/bin/ssh-keygen', ['-f', hashedKh, '-F', '[127.0.0.1]:222']).status, 0, 'Hashed [127.0.0.1]:222 must be removed');
+      assert.equal(cp.spawnSync('/usr/bin/ssh-keygen', ['-f', hashedKh, '-F', '127.0.0.1']).status, 0, 'Hashed port-22 127.0.0.1 must be preserved');
+
+      // (2e) HOME unset, HOME=/, parent-dir symlink escape rejection ($HOME/symdir/kh -> outside untouched), & Unicode HOME (/tmp/.../дом)
+      const secBin = path.join(khTmp, 'secbin');
+      fs.mkdirSync(secBin);
+      const mockPwHome = path.join(khTmp, 'pw_home');
+      const mockPwKh = path.join(mockPwHome, '.ssh', 'known_hosts');
+      const kgLog = path.join(khTmp, 'kg.log');
+      makeSafeKeygenShim(secBin, mockPwKh, kgLog);
+      // Mock getent returning mockPwHome for current UID so HOME-unset resolves safely without touching real user home
+      fs.writeFileSync(
+        path.join(secBin, 'getent'),
+        `#!/bin/sh
+printf 'testu:x:%s:20:Test:%s:/bin/sh\\n' "$(id -u)" "${mockPwHome}"
+`,
+        { mode: 0o755 },
+      );
+
+      // HOME unset: pc_ensure_ssh_dir creates $mockPwHome/.ssh (0700) and pc_clear_known_host clears both default pw_dir (no -f) and $mockPwHome/.ssh/known_hosts
+      fs.mkdirSync(path.dirname(mockPwKh), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(mockPwKh, `[127.0.0.1]:222 ssh-ed25519 ${fakeKeyA}\n127.0.0.1 ssh-ed25519 ${fakeKeyA}\n`, { mode: 0o600 });
+      const unsetHomeEnv = { ...process.env, PATH: `${secBin}:${process.env.PATH}` };
+      delete unsetHomeEnv.HOME;
+      delete unsetHomeEnv.AEGIS_KNOWN_HOSTS_FILE;
+      const unsetBin = path.join(khTmp, 'unsetbin');
+      fs.mkdirSync(unsetBin);
+      fs.writeFileSync(
+        path.join(unsetBin, 'ssh'),
+        `#!/bin/sh
+if [ -f "${mockPwKh}" ] && grep -Fq "[127.0.0.1]:222 " "${mockPwKh}"; then
+  printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nOffending ED25519 key in ${mockPwKh}:1\\n' >&2
+  exit 255
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const unsetRes = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        { encoding: 'utf8', input: '\n', env: { ...unsetHomeEnv, PATH: `${unsetBin}:${secBin}:${process.env.PATH}` } },
+      );
+      assert.equal(unsetRes.status, 0, `HOME-unset reset failed: ${unsetRes.stderr}`);
+      assert.ok(!fs.readFileSync(mockPwKh, 'utf8').includes('[127.0.0.1]:222 '), 'HOME-unset must clear pw_dir known_hosts');
+      assert.ok(fs.readFileSync(kgLog, 'utf8').includes('NO_F -R [127.0.0.1]:222'), 'Unset AEGIS_KNOWN_HOSTS_FILE must invoke ssh-keygen -R without -f');
+
+      // HOME=/: outside file must NEVER be cleared via root-prefix bypass, and /.ssh must never be used
+      const outsideDir = path.join(khTmp, 'outside_dir');
+      fs.mkdirSync(outsideDir);
+      const outsideKh = path.join(outsideDir, 'kh');
+      fs.writeFileSync(outsideKh, `[127.0.0.1]:222 ssh-ed25519 ${fakeKeyA}\n`, { mode: 0o600 });
+      const rootBin = path.join(khTmp, 'rootbin');
+      fs.mkdirSync(rootBin);
+      fs.writeFileSync(
+        path.join(rootBin, 'ssh'),
+        `#!/bin/sh
+printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nOffending ED25519 key in ${outsideKh}:1\\n' >&2
+exit 255
+`,
+        { mode: 0o755 },
+      );
+      const rootHomeEnv = { ...process.env, HOME: '/', PATH: `${rootBin}:${secBin}:${process.env.PATH}` };
+      delete rootHomeEnv.AEGIS_KNOWN_HOSTS_FILE;
+      const rootHomeRes = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        { encoding: 'utf8', input: '\n', env: rootHomeEnv },
+      );
+      assert.notEqual(rootHomeRes.status, 0, 'HOME=/ must refuse to clear outside offending file and fail re-probe');
+      assert.ok(fs.readFileSync(outsideKh, 'utf8').includes('[127.0.0.1]:222 '), 'HOME=/ must leave outside file completely untouched');
+
+      // Parent-dir symlink escape ($HOME/symdir/kh -> outside_dir/kh): outside file MUST stay untouched
+      const symHome = path.join(khTmp, 'sym_home');
+      fs.mkdirSync(path.join(symHome, '.ssh'), { recursive: true, mode: 0o700 });
+      fs.symlinkSync(outsideDir, path.join(symHome, 'symdir'));
+      const symEscapePath = path.join(symHome, 'symdir', 'kh');
+      const symBin = path.join(khTmp, 'symbin');
+      fs.mkdirSync(symBin);
+      fs.writeFileSync(
+        path.join(symBin, 'ssh'),
+        `#!/bin/sh
+printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nOffending ED25519 key in ${symEscapePath}:1\\n' >&2
+exit 255
+`,
+        { mode: 0o755 },
+      );
+      const symEnv = { ...process.env, HOME: symHome, PATH: `${symBin}:${secBin}:${process.env.PATH}` };
+      delete symEnv.AEGIS_KNOWN_HOSTS_FILE;
+      const symRes = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        { encoding: 'utf8', input: '\n', env: symEnv },
+      );
+      assert.notEqual(symRes.status, 0, 'Parent-dir symlink escape must NOT clear outside file');
+      assert.ok(fs.readFileSync(outsideKh, 'utf8').includes('[127.0.0.1]:222 '), '$HOME/symdir/kh escape must leave outside file untouched');
+
+      // Unicode $HOME (/tmp/.../дом): extra offending file inside Unicode HOME MUST be cleared while preserving port-22 canary
+      const uniHome = path.join(khTmp, 'дом');
+      fs.mkdirSync(path.join(uniHome, '.ssh'), { recursive: true, mode: 0o700 });
+      const uniKh2 = path.join(uniHome, '.ssh', 'known_hosts2');
+      fs.writeFileSync(uniKh2, `[127.0.0.1]:222 ssh-ed25519 ${fakeKeyA}\n127.0.0.1 ssh-ed25519 ${fakeKeyA}\n`, { mode: 0o600 });
+      const uniBin = path.join(khTmp, 'unibin');
+      fs.mkdirSync(uniBin);
+      fs.writeFileSync(
+        path.join(uniBin, 'ssh'),
+        `#!/bin/sh
+if [ -f "${uniKh2}" ] && grep -Fq "[127.0.0.1]:222 " "${uniKh2}"; then
+  printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nOffending ED25519 key in ${uniKh2}:1\\n' >&2
+  exit 255
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const uniEnv = { ...process.env, HOME: uniHome, PATH: `${uniBin}:${secBin}:${process.env.PATH}` };
+      delete uniEnv.AEGIS_KNOWN_HOSTS_FILE;
+      const uniRes = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        { encoding: 'utf8', input: '\n', env: uniEnv },
+      );
+      assert.equal(uniRes.status, 0, `Unicode HOME extra offending file failed: ${uniRes.stderr}`);
+      const uniAfter = fs.readFileSync(uniKh2, 'utf8');
+      assert.ok(!uniAfter.includes('[127.0.0.1]:222 '), 'Unicode HOME extra offending file must have [127.0.0.1]:222 removed');
+      assert.ok(uniAfter.includes('127.0.0.1 ssh-ed25519'), 'Unicode HOME extra offending file must preserve port-22 canary');
+
+      // (3) Sub-branch B1 (Fast Re-Attach) changed host key + Sub-branch B2 fresh OPKG deploy (auto-clear & persistence BEFORE host-key decline)
+      const b2Bin = path.join(khTmp, 'b2bin');
+      fs.mkdirSync(b2Bin);
+      const b2State = path.join(khTmp, 'b2.state');
+      const b2RciLog = path.join(khTmp, 'b2.rci.log');
+      const b2ModeFile = path.join(khTmp, 'b2.mode');
+      const b2ForceChanged = path.join(khTmp, 'b2.force_changed');
+      fs.writeFileSync(
+        path.join(b2Bin, 'ssh'),
+        `#!/bin/sh
+if [ ! -f "${b2State}" ]; then
+  echo "ssh: connect to host 127.0.0.1 port 222: Connection refused" >&2
+  exit 255
+fi
+if [ -f "${b2ForceChanged}" ] || { [ -f "${khFile}" ] && grep -Fq "[127.0.0.1]:222 " "${khFile}"; }; then
+  printf 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\\nSHA256:MockB1B2Fingerprint0987654321.\\nOffending ED25519 key in ${khFile}:1\\n' >&2
+  exit 255
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(b2Bin, 'curl'),
+        `#!/bin/sh
+_out=""
+_hdr=""
+_w=""
+_data=""
+_url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift 2 ;;
+    -D) _hdr="$2"; shift 2 ;;
+    -w) _w="$2"; shift 2 ;;
+    --data-binary|-d) _data="$2"; shift 2 ;;
+    -b|-c|-H|--connect-timeout|--max-time|--proto|-K|-T) shift 2 ;;
+    -*) shift ;;
+    *) _url="$1"; shift ;;
+  esac
+done
+case "$_url" in
+  */auth)
+    if [ -n "$_data" ]; then
+      [ -n "$_out" ] && printf '{}' > "$_out"
+      [ -n "$_w" ] && printf '200'
+    else
+      [ -n "$_hdr" ] && printf 'HTTP/1.1 401 Unauthorized\\r\\nX-NDM-Realm: Keenetic\\r\\nX-NDM-Challenge: 0123456789abcdef\\r\\n\\r\\n' > "$_hdr"
+      [ -n "$_out" ] && : > "$_out"
+      [ -n "$_w" ] && printf '401'
+    fi
+    exit 0
+    ;;
+  */rci/show/version)
+    [ -n "$_out" ] && printf '{"arch":"aarch64","model":"MockRouter","release":"5.02.C.2.0-1","ndw":{"components":"base,opkg,opkg-kmod-netfilter"}}' > "$_out"
+    [ -n "$_w" ] && printf '200'
+    exit 0
+    ;;
+  */rci/ls)
+    [ -n "$_out" ] && printf '{"entry":{"EXT4-TEST:":{"type":"V","fstype":"ext4","mounted":"yes","free":"500000000","label":"EXT4-TEST"}}}' > "$_out"
+    [ -n "$_w" ] && printf '200'
+    exit 0
+    ;;
+  */rci/opkg)
+    [ -n "$_out" ] && printf '{}' > "$_out"
+    [ -n "$_w" ] && printf '200'
+    exit 0
+    ;;
+  */rci/show/log)
+    [ -n "$_out" ] && printf '{}' > "$_out"
+    [ -n "$_w" ] && printf '404'
+    exit 0
+    ;;
+  */rci/)
+    _body=""
+    case "$_data" in @*) _body="$(cat "\${_data#@}" 2>/dev/null || true)" ;; *) _body="$_data" ;; esac
+    printf '%s\\n' "$_body" >> "${b2RciLog}"
+    _mode="$(cat "${b2ModeFile}" 2>/dev/null || echo b2)"
+    case "$_body" in
+      *"opkg disk EXT4-TEST:/"*)
+        : > "${b2State}"
+        [ -n "$_out" ] && printf '[{"parse":{"status":[{"status":"message"}]}}]' > "$_out"
+        ;;
+      *"ls EXT4-TEST:/etc/init.d"*)
+        if [ "$_mode" = "b1" ] || [ -f "${b2State}" ]; then
+          [ -n "$_out" ] && printf '[{"parse":{"entry":{"rc.unslung":{"type":"F"},"S51dropbear":{"type":"F"}}}}]' > "$_out"
+        else
+          [ -n "$_out" ] && printf '[{"parse":{"entry":{}}}]' > "$_out"
+        fi
+        ;;
+      *"show log"*)
+        [ -n "$_out" ] && printf '[{"parse":{"log":{}}}]' > "$_out"
+        ;;
+      *)
+        [ -n "$_out" ] && printf '[{"parse":{"status":[{"status":"message"}]}}]' > "$_out"
+        ;;
+    esac
+    [ -n "$_w" ] && printf '200'
+    exit 0
+    ;;
+esac
+[ -n "$_w" ] && printf '200'
+exit 0
+`,
+        { mode: 0o755 },
+      );
+
+      // (3a) Sub-branch B1 changed host key: decline fails & preserves stale key; Enter default-Yes resolves & exits 0
+      fs.writeFileSync(b2ModeFile, 'b1');
+      fs.rmSync(b2State, { force: true });
+      fs.rmSync(b2ForceChanged, { force: true });
+      seedKnownHosts();
+      const b1Decline = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: 'n\n',
+          env: {
+            ...process.env,
+            PATH: `${b2Bin}:${process.env.PATH}`,
+            AEGIS_KNOWN_HOSTS_FILE: khFile,
+            AEGIS_NDM_BASE_URL: 'http://127.0.0.1',
+            AEGIS_NDM_LOGIN: 'admin',
+            AEGIS_NDM_PASS: 'mockpass',
+            AEGIS_REATTACH_STEP: '1',
+            AEGIS_REATTACH_WAIT: '5',
+          },
+        },
+      );
+      assert.notEqual(b1Decline.status, 0, 'Sub-branch B1 changed hostkey decline must fail');
+      assert.ok(fs.readFileSync(khFile, 'utf8').includes('[127.0.0.1]:222 '), 'Sub-branch B1 decline must keep stale key');
+
+      fs.rmSync(b2State, { force: true });
+      seedKnownHosts();
+      const b1Accept = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: '\n',
+          env: {
+            ...process.env,
+            PATH: `${b2Bin}:${process.env.PATH}`,
+            AEGIS_KNOWN_HOSTS_FILE: khFile,
+            AEGIS_NDM_BASE_URL: 'http://127.0.0.1',
+            AEGIS_NDM_LOGIN: 'admin',
+            AEGIS_NDM_PASS: 'mockpass',
+            AEGIS_REATTACH_STEP: '1',
+            AEGIS_REATTACH_WAIT: '5',
+          },
+        },
+      );
+      assert.equal(b1Accept.status, 0, `Sub-branch B1 changed hostkey Enter accept failed: ${b1Accept.stderr}`);
+      assert.ok(!fs.readFileSync(khFile, 'utf8').includes('[127.0.0.1]:222 '), 'Sub-branch B1 accept must clear [127.0.0.1]:222');
+      assert.ok(fs.readFileSync(khFile, 'utf8').includes('127.0.0.1 ssh-ed25519'), 'Sub-branch B1 accept must preserve port-22 canary');
+
+      // (3b) Sub-branch B2 fresh OPKG deploy auto-clears [127.0.0.1]:222 WITHOUT prompting while preserving 127.0.0.1
+      fs.writeFileSync(b2ModeFile, 'b2');
+      fs.rmSync(b2State, { force: true });
+      fs.rmSync(b2ForceChanged, { force: true });
+      fs.writeFileSync(b2RciLog, '');
+      seedKnownHosts();
+      const b2Res = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: '',
+          env: {
+            ...process.env,
+            PATH: `${b2Bin}:${process.env.PATH}`,
+            AEGIS_KNOWN_HOSTS_FILE: khFile,
+            AEGIS_NDM_BASE_URL: 'http://127.0.0.1',
+            AEGIS_NDM_LOGIN: 'admin',
+            AEGIS_NDM_PASS: 'mockpass',
+            AEGIS_SKIP_FTP: '1',
+            AEGIS_INSTALL_POLL_STEP: '1',
+            AEGIS_INSTALL_TIMEOUT: '15',
+          },
+        },
+      );
+      assert.equal(b2Res.status, 0, `Sub-branch B2 auto-clear known_hosts failed: ${b2Res.stderr}`);
+      const khAfterB2 = fs.readFileSync(khFile, 'utf8');
+      assert.ok(!khAfterB2.includes('[127.0.0.1]:222 '), 'Sub-branch B2 must auto-remove [127.0.0.1]:222 without prompting');
+      assert.ok(khAfterB2.includes('127.0.0.1 ssh-ed25519'), 'Sub-branch B2 must preserve port-22 entry 127.0.0.1');
+
+      // (3c) Sub-branch B2 MUST persist opkg initrc + system configuration save BEFORE pc_resolve_changed_known_host declines
+      fs.rmSync(b2State, { force: true });
+      fs.writeFileSync(b2ForceChanged, '1');
+      fs.writeFileSync(b2RciLog, '');
+      seedKnownHosts();
+      const b2PersistBeforeDecline = cp.spawnSync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        {
+          encoding: 'utf8',
+          input: 'n\n',
+          env: {
+            ...process.env,
+            PATH: `${b2Bin}:${process.env.PATH}`,
+            AEGIS_KNOWN_HOSTS_FILE: khFile,
+            AEGIS_NDM_BASE_URL: 'http://127.0.0.1',
+            AEGIS_NDM_LOGIN: 'admin',
+            AEGIS_NDM_PASS: 'mockpass',
+            AEGIS_SKIP_FTP: '1',
+            AEGIS_INSTALL_POLL_STEP: '1',
+            AEGIS_INSTALL_TIMEOUT: '15',
+          },
+        },
+      );
+      assert.notEqual(b2PersistBeforeDecline.status, 0, 'B2 with secondary changed key declined must exit non-zero');
+      const rciBodies = fs.readFileSync(b2RciLog, 'utf8');
+      assert.ok(
+        rciBodies.includes('opkg initrc /opt/etc/init.d/rc.unslung') && rciBodies.includes('system configuration save'),
+        `B2 MUST persist opkg initrc + system configuration save BEFORE host-key decline; saw RCI: ${rciBodies}`,
+      );
+
+      // (4) extract_rci_token_from_ndmc single-line, multi-line, and empty value: followed by non-token metadata/error
+      const tokFn = fs.readFileSync(setupScriptLocalPath, 'utf8').match(/extract_rci_token_from_ndmc\(\) \{[\s\S]*?\n\}/)[0];
+      const tokCheck = cp.spawnSync(
+        '/bin/sh',
+        [
+          '-c',
+          `${tokFn}
+printf '%s|%s|%s|%s\\n' \
+  "$(extract_rci_token_from_ndmc '  value: AbCdEfGh1234567890_tok')" \
+  "$(extract_rci_token_from_ndmc '  value:\n    ZyXwVuTs9876543210_tok\n')" \
+  "$(extract_rci_token_from_ndmc '  value:\n  expires: 2027-01-01\n')" \
+  "$(extract_rci_token_from_ndmc '  value:\n  error_unexpected_status\n')"`,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(tokCheck.status, 0, tokCheck.stderr);
+      assert.equal(tokCheck.stdout.trim(), 'AbCdEfGh1234567890_tok|ZyXwVuTs9876543210_tok||');
+    } finally {
+      fs.rmSync(khTmp, { recursive: true, force: true });
+    }
   });
 
   test('e) Full DOM test of app.js XKeen Lazy Mode: default lazy, consent gate, OS tabs, host/port sanitization, offline .sh, mode/key persistence, S05crond & 0 secret leaks', async () => {
@@ -9410,6 +10090,469 @@ esac
       );
     } finally {
       env.cleanup();
+    }
+  });
+
+  test('i) 7i: Real /usr/sbin/sshd Key-Rotation Matrix + Windows PowerShell/ssh.exe Pipeline Simulator', async () => {
+    const sshdTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-sshd-7i-'));
+    let activeSshd = null;
+    let rciServer = null;
+
+    const getFreePort = () => new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address();
+        srv.close(() => resolve(port));
+      });
+    });
+
+    const tcpConnectOpen = (host, port, timeoutMs = 1500) => new Promise((resolve) => {
+      const sock = net.createConnection({ host, port });
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        sock.destroy();
+        resolve(ok);
+      };
+      sock.setTimeout(timeoutMs, () => finish(false));
+      sock.once('connect', () => finish(true));
+      sock.once('error', () => finish(false));
+    });
+
+    const waitTcpState = async (host, port, wantOpen, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const open = await tcpConnectOpen(host, port, 300);
+        if (open === wantOpen) return true;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      return false;
+    };
+
+    const stopSshd = async (port) => {
+      if (!activeSshd) return;
+      const proc = activeSshd;
+      activeSshd = null;
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; resolve(); } };
+        proc.once('exit', done);
+        try { proc.kill('SIGTERM'); } catch {}
+        setTimeout(() => {
+          if (!settled) {
+            try { proc.kill('SIGKILL'); } catch {}
+            done();
+          }
+        }, 2500);
+      });
+      if (port) await waitTcpState('127.0.0.1', port, false, 3000);
+    };
+
+    const startSshd = async (port, hostKeyPath) => {
+      await stopSshd(port);
+      const cfgPath = path.join(sshdTmp, `sshd_${port}_${path.basename(hostKeyPath)}.conf`);
+      fs.writeFileSync(
+        cfgPath,
+        [
+          `Port ${port}`,
+          'ListenAddress 127.0.0.1',
+          `HostKey ${hostKeyPath}`,
+          `PidFile ${sshdTmp}/sshd.pid`,
+          `AuthorizedKeysFile ${sshdTmp}/authorized_keys`,
+          'StrictModes no',
+          'UsePAM no',
+          'PasswordAuthentication no',
+          'KbdInteractiveAuthentication no',
+          'ChallengeResponseAuthentication no',
+          'Subsystem sftp internal-sftp',
+        ].join('\n') + '\n',
+        { mode: 0o600 },
+      );
+      let sshdErr = '';
+      const proc = cp.spawn('/usr/sbin/sshd', ['-D', '-e', '-f', cfgPath], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      proc.stderr.on('data', (chunk) => { sshdErr += chunk.toString(); });
+      activeSshd = proc;
+      const ready = await waitTcpState('127.0.0.1', port, true, 5000);
+      assert.ok(ready, `Real /usr/sbin/sshd failed to listen on 127.0.0.1:${port}. stderr=${sshdErr}`);
+    };
+
+    const runSpawnAsync = (cmd, args, opts = {}) => new Promise((resolve) => {
+      const child = cp.spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: opts.env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => { stdout += c.toString(); });
+      child.stderr.on('data', (c) => { stderr += c.toString(); });
+      if (opts.input !== undefined) child.stdin.end(opts.input);
+      else child.stdin.end();
+      child.once('close', (status) => resolve({ status, stdout, stderr }));
+    });
+
+    try {
+      const keyAPath = path.join(sshdTmp, 'host_ed25519_A');
+      const keyBPath = path.join(sshdTmp, 'host_ed25519_B');
+      assert.equal(cp.spawnSync('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyAPath]).status, 0);
+      assert.equal(cp.spawnSync('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyBPath]).status, 0);
+      const keyAPub = fs.readFileSync(`${keyAPath}.pub`, 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
+      const keyBPub = fs.readFileSync(`${keyBPath}.pub`, 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
+      const keyBFp = cp.spawnSync('/usr/bin/ssh-keygen', ['-lf', `${keyBPath}.pub`], { encoding: 'utf8' }).stdout.match(/SHA256:\S+/)[0];
+
+      const port = await getFreePort();
+      // Real Node HTTP mock NDM RCI server so real /usr/bin/curl drives Sub-branch B2 and starts real sshd(Key B)!
+      let rciDeployed = false;
+      const rciPosts = [];
+      let rciOnDeploy = null;
+      rciServer = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c.toString(); });
+        req.on('end', async () => {
+          if (req.url === '/auth') {
+            if (req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end('{}');
+            } else {
+              res.writeHead(401, {
+                'X-NDM-Realm': 'Keenetic',
+                'X-NDM-Challenge': '0123456789abcdef',
+              });
+              res.end('');
+            }
+            return;
+          }
+          if (req.url === '/rci/show/version') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ arch: 'aarch64', model: 'SshdBenchRouter', release: '5.02.C.2.0-1', ndw: { components: 'base,opkg,opkg-kmod-netfilter' } }));
+            return;
+          }
+          if (req.url === '/rci/ls') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ entry: { 'EXT4-TEST:': { type: 'V', fstype: 'ext4', mounted: 'yes', free: '500000000', label: 'EXT4-TEST' } } }));
+            return;
+          }
+          if (req.url === '/rci/opkg') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{}');
+            return;
+          }
+          if (req.url === '/rci/show/log') {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end('{}');
+            return;
+          }
+          if (req.url === '/rci/') {
+            rciPosts.push(body);
+            if (body.includes('opkg disk EXT4-TEST:/ ')) {
+              rciDeployed = true;
+              if (rciOnDeploy) await rciOnDeploy();
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end('[{"parse":{"status":[{"status":"message"}]}}]');
+              return;
+            }
+            if (body.includes('ls EXT4-TEST:/etc/init.d')) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(rciDeployed
+                ? '[{"parse":{"entry":{"rc.unslung":{"type":"F"},"S51dropbear":{"type":"F"}}}}]'
+                : '[{"parse":{"entry":{}}}]');
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('[{"parse":{"status":[{"status":"message"}]}}]');
+            return;
+          }
+          res.writeHead(200);
+          res.end('{}');
+        });
+      });
+      await new Promise((resolve) => rciServer.listen(0, '127.0.0.1', resolve));
+      const rciPort = rciServer.address().port;
+      const ndmBaseUrl = `http://127.0.0.1:${rciPort}`;
+
+      // ── Part 1: Real /usr/sbin/sshd + scripts/aegis-xkeen-setup.sh --pc-bootstrap-opkg ──
+      await startSshd(port, keyAPath);
+      const spacedKh = path.join(sshdTmp, 'kh dir', 'sub .ssh', 'known_hosts');
+      assert.equal(fs.existsSync(path.dirname(spacedKh)), false, 'Spaced .ssh parent dir must not exist initially');
+
+      // (a) V2: missing .ssh / absent known_hosts -> real /usr/bin/ssh auto-approves & writes Key A (ZERO prompt!)
+      const uV2 = await runSpawnAsync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', String(port)],
+        { input: '', env: { ...process.env, AEGIS_KNOWN_HOSTS_FILE: spacedKh } },
+      );
+      assert.equal(uV2.status, 0, `Real sshd V2 auto-approve failed: ${uV2.stderr}`);
+      assert.ok(fs.existsSync(spacedKh), 'V2 must create spaced parent dir and known_hosts');
+      assert.ok(fs.readFileSync(spacedKh, 'utf8').includes(`[127.0.0.1]:${port} ${keyAPub}`), 'V2 must save real Key A');
+      assert.ok(!uV2.stderr.includes('Обновить запись'), 'V2 must NOT prompt');
+
+      // (b) V1: re-run with matching Key A -> zero prompt, exits 0
+      const uV1 = await runSpawnAsync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', String(port)],
+        { input: '', env: { ...process.env, AEGIS_KNOWN_HOSTS_FILE: spacedKh } },
+      );
+      assert.equal(uV1.status, 0, `Real sshd V1 matching key failed: ${uV1.stderr}`);
+      assert.ok(!uV1.stderr.includes('Обновить запись'), 'V1 matching key must NOT prompt');
+
+      // (c) Key rotation on SAME port: stop sshd(Key A), start sshd(Key B), add port-22 canary
+      await startSshd(port, keyBPath);
+      fs.appendFileSync(spacedKh, `127.0.0.1 ${keyAPub}\n`);
+
+      // Branch A with "n\n" -> rejects, displays real Key B SHA256 fingerprint, Key A remains
+      const uDecline = await runSpawnAsync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', String(port)],
+        { input: 'n\n', env: { ...process.env, AEGIS_KNOWN_HOSTS_FILE: spacedKh } },
+      );
+      assert.notEqual(uDecline.status, 0, 'Real sshd Branch A decline must exit non-zero');
+      assert.ok(uDecline.stderr.includes(keyBFp), `Real sshd Branch A warning must show real Key B fingerprint ${keyBFp}`);
+      assert.ok(fs.readFileSync(spacedKh, 'utf8').includes(`[127.0.0.1]:${port} ${keyAPub}`), 'Decline must keep Key A');
+
+      // Branch A with "\n" (Enter default-Yes!) -> real ssh-keygen replaces Key A with Key B, preserves port-22 canary
+      const uEnter = await runSpawnAsync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', String(port)],
+        { input: '\n', env: { ...process.env, AEGIS_KNOWN_HOSTS_FILE: spacedKh } },
+      );
+      assert.equal(uEnter.status, 0, `Real sshd Branch A Enter default-Yes failed: ${uEnter.stderr}`);
+      const khAfterEnter = fs.readFileSync(spacedKh, 'utf8');
+      assert.ok(khAfterEnter.includes(`[127.0.0.1]:${port} ${keyBPub}`), 'Enter default-Yes must pin real Key B');
+      assert.ok(!khAfterEnter.includes(`[127.0.0.1]:${port} ${keyAPub}`), 'Enter default-Yes must remove stale Key A');
+      assert.ok(khAfterEnter.includes(`127.0.0.1 ${keyAPub}`), 'Enter default-Yes must preserve port-22 canary');
+
+      // Verify standard real /usr/bin/ssh with StrictHostKeyChecking=yes now accepts Key B without hostkey error
+      const stdVerify = cp.spawnSync(
+        '/usr/bin/ssh',
+        ['-p', String(port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile="${spacedKh}"`, 'root@127.0.0.1', 'true'],
+        { encoding: 'utf8' },
+      );
+      assert.ok(!/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i.test(stdVerify.stderr), `Strict ssh must accept updated Key B: ${stdVerify.stderr}`);
+
+      // Sub-branch B2 fresh OPKG deploy: stop sshd so port closes, re-seed Key A + port-22 canary, real curl triggers sshd(Key B)
+      await stopSshd(port);
+      rciDeployed = false;
+      rciPosts.length = 0;
+      rciOnDeploy = async () => { await startSshd(port, keyBPath); };
+      fs.writeFileSync(spacedKh, `[127.0.0.1]:${port} ${keyAPub}\n127.0.0.1 ${keyAPub}\n`, { mode: 0o600 });
+      const uB2 = await runSpawnAsync(
+        '/bin/sh',
+        [setupScriptLocalPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', String(port)],
+        {
+          input: '',
+          env: {
+            ...process.env,
+            AEGIS_KNOWN_HOSTS_FILE: spacedKh,
+            AEGIS_NDM_BASE_URL: ndmBaseUrl,
+            AEGIS_NDM_LOGIN: 'admin',
+            AEGIS_NDM_PASS: 'mockpass',
+            AEGIS_SKIP_FTP: '1',
+            AEGIS_INSTALL_POLL_STEP: '1',
+            AEGIS_INSTALL_TIMEOUT: '15',
+          },
+        },
+      );
+      assert.equal(uB2.status, 0, `Real sshd Sub-branch B2 auto-replace failed: ${uB2.stderr}`);
+      const khAfterRealB2 = fs.readFileSync(spacedKh, 'utf8');
+      assert.ok(khAfterRealB2.includes(`[127.0.0.1]:${port} ${keyBPub}`), 'Real B2 must auto-pin Key B with zero prompt');
+      assert.ok(!khAfterRealB2.includes(`[127.0.0.1]:${port} ${keyAPub}`), 'Real B2 must purge stale Key A');
+      assert.ok(khAfterRealB2.includes(`127.0.0.1 ${keyAPub}`), 'Real B2 must preserve port-22 canary');
+      assert.ok(
+        rciPosts.some((p) => p.includes('opkg initrc /opt/etc/init.d/rc.unslung') && p.includes('system configuration save')),
+        'Real B2 must persist opkg initrc + system configuration save',
+      );
+
+      // ── Part 2: Windows PowerShell / ssh.exe Pipeline Simulator (xray + mihomo + aegis-opkg-bootstrap.ps1 + offlineWinCmd) ──
+      const ps1Src = fs.readFileSync(ps1ScriptLocalPath, 'utf8');
+      const vlessNode = AegisCfg.parseProxyUri(
+        'vless://11111111-2222-4333-8444-555555555555@win-sim.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=WinSimRealityPbk0123456789AB&sid=abcd&fp=chrome&sni=gateway.icloud.com#WinSim',
+      ).node;
+      const winBuilders = [
+        ['xray', AegisCfg.buildXkeenOneshot({ nodes: [vlessNode], lists: ['yandex'], act: 'direct', dom: true, ip: true, dns: 'cf', routerHost: '127.0.0.1', routerPort: port })],
+        ['mihomo', AegisCfg.buildXkeenMihomoOneshot({ nodes: [vlessNode], lists: ['yandex'], act: 'direct', dom: true, ip: true, dns: 'cf', routerHost: '127.0.0.1', routerPort: port })],
+      ];
+
+      // Extract & assert exact PS1 patterns from scripts/aegis-opkg-bootstrap.ps1
+      const ps1ChangedReMatch = ps1Src.match(/\$probeOut\s+-notmatch\s+'([^']+)'/);
+      assert.ok(ps1ChangedReMatch, 'aegis-opkg-bootstrap.ps1 must match changed-key regex');
+      const ps1ChangedRe = new RegExp(ps1ChangedReMatch[1], 'i');
+      assert.ok(ps1Src.includes("if ($ansTrim -eq '' -or $ansTrim -match '^(y|yes|д|да)$')"), 'PS1 must use [Y/n] default-Yes answer rule');
+
+      // PS 5.1 strict-stderr runner: throws NativeCommandError if stderr is emitted while simulated $ErrorActionPreference === 'Stop'
+      const runPs51Native = (eap, bin, args) => {
+        const res = cp.spawnSync(bin, args, { encoding: 'utf8' });
+        const combined = `${res.stdout || ''}${res.stderr || ''}`;
+        if (eap === 'Stop' && res.stderr && res.stderr.length > 0) {
+          throw new Error(`PS 5.1 NativeCommandError: stderr emitted while $ErrorActionPreference='Stop': ${res.stderr.slice(0, 120)}`);
+        }
+        return { status: res.status, output: combined, stderr: res.stderr || '' };
+      };
+
+      const simulateWindowsPipeline = async ({ cmd, khPath, answer, useNdmBase }) => {
+        // Parse exact constructs directly from generated windowsPsCmd
+        const hkMatch = cmd.match(/\$hk='([^']+)'/);
+        assert.ok(hkMatch && hkMatch[1] === '-oStrictHostKeyChecking=accept-new', 'windowsPsCmd must define $hk=-oStrictHostKeyChecking=accept-new');
+        const hkFlag = hkMatch[1];
+        const forkMatch = cmd.match(/if\(\$m\s+-match\s+'([^']+)'\)\{throw\}/);
+        assert.ok(forkMatch, 'windowsPsCmd must check $m -match changed-key trigger');
+        const forkRe = new RegExp(forkMatch[1], 'i');
+        const hasGuard = /\$ErrorActionPreference='Continue';try\{\$m=ssh\.exe -p \$P -oBatchMode=yes -oConnectTimeout=3 \$hk root@\$H true 2>&1\}finally\{\$ErrorActionPreference='Stop'\}/.test(cmd);
+        assert.ok(hasGuard, 'windowsPsCmd must wrap ssh.exe probe with $ErrorActionPreference=Continue / finally Stop');
+        assert.ok(cmd.includes('ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H'), 'windowsPsCmd ProcessStartInfo must pass $hk');
+
+        let eap = 'Stop';
+        // Mirror: $null=md $T,"$HOME\.ssh" -ea 0
+        fs.mkdirSync(path.dirname(khPath), { recursive: true });
+        const khOpt = /\s/.test(khPath) ? `UserKnownHostsFile="${khPath}"` : `UserKnownHostsFile=${khPath}`;
+        let bPs1Invoked = false;
+        let bPs1Step = null;
+        let fpShown = '';
+
+        const ps1ResolveChanged = () => {
+          // Mirrors Resolve-ChangedKnownHost in aegis-opkg-bootstrap.ps1 (strict PS 5.1 Continue wrapping)
+          const prevEap = eap;
+          eap = 'Continue';
+          let probeOut = '';
+          try {
+            probeOut = runPs51Native(eap, '/usr/bin/ssh', ['-p', String(port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'NumberOfPasswordPrompts=0', '-o', khOpt, '-o', 'StrictHostKeyChecking=accept-new', 'root@127.0.0.1', 'true']).output;
+          } finally {
+            eap = prevEap;
+          }
+          if (!ps1ChangedRe.test(probeOut)) return { ok: true, prompted: false };
+          const fpM = probeOut.match(/(SHA256:\S+)/);
+          if (fpM) fpShown = fpM[1].replace(/\.+$/, '');
+          const ansTrim = String(answer ?? '').trim();
+          const accepted = ansTrim === '' || /^(y|yes|д|да)$/i.test(ansTrim);
+          if (!accepted) return { ok: false, prompted: true, reason: 'declined' };
+          // Clear-StaleKnownHost (under Continue)
+          const prev2 = eap;
+          eap = 'Continue';
+          try {
+            const toks = port === 22 ? ['127.0.0.1', '[127.0.0.1]:22'] : [`[127.0.0.1]:${port}`];
+            for (const tok of toks) runPs51Native(eap, '/usr/bin/ssh-keygen', ['-f', khPath, '-R', tok]);
+          } finally {
+            eap = prev2;
+          }
+          // Re-probe (under Continue)
+          const prev3 = eap;
+          eap = 'Continue';
+          let reOut = '';
+          try {
+            reOut = runPs51Native(eap, '/usr/bin/ssh', ['-p', String(port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'NumberOfPasswordPrompts=0', '-o', khOpt, '-o', 'StrictHostKeyChecking=accept-new', 'root@127.0.0.1', 'true']).output;
+          } finally {
+            eap = prev3;
+          }
+          return { ok: !ps1ChangedRe.test(reOut), prompted: true };
+        };
+
+        // windowsPsCmd try { ConnectAsync + ssh.exe probe } catch { b.ps1 }
+        let needBootstrap = false;
+        const tcpOpen = await tcpConnectOpen('127.0.0.1', port, 2500);
+        if (!tcpOpen) {
+          needBootstrap = true;
+        } else {
+          eap = 'Continue';
+          let mOut = '';
+          try {
+            mOut = runPs51Native(eap, '/usr/bin/ssh', ['-p', String(port), '-oBatchMode=yes', '-oConnectTimeout=3', hkFlag, '-o', khOpt, 'root@127.0.0.1', 'true']).output;
+          } finally {
+            eap = 'Stop';
+          }
+          if (forkRe.test(mOut)) needBootstrap = true;
+        }
+
+        if (needBootstrap) {
+          bPs1Invoked = true;
+          // aegis-opkg-bootstrap.ps1 Step A (at top of try {)
+          if (await tcpConnectOpen('127.0.0.1', port, 2500)) {
+            bPs1Step = 'StepA';
+            const resA = ps1ResolveChanged();
+            return { ok: resA.ok, bPs1Invoked, bPs1Step, prompted: resA.prompted, fpShown };
+          }
+          // aegis-opkg-bootstrap.ps1 Step B..E (Sub-branch B2 via real /usr/bin/curl against Node mock NDM RCI)
+          bPs1Step = 'SubBranchB2';
+          assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg disk EXT4-TEST:/ https://bin.entware.net/aarch64-k3.10/installer/aarch64-installer.tar.gz"}]'])).status, 0);
+          const readyB2 = await waitTcpState('127.0.0.1', port, true, 5000);
+          assert.ok(readyB2, 'Windows simulator B2 expected sshd(Key B) to start');
+          // Persist opkg initrc + save FIRST
+          assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg initrc /opt/etc/init.d/rc.unslung"},{"parse":"system configuration save"}]'])).status, 0);
+          // Clear-StaleKnownHost then Resolve-ChangedKnownHost
+          const prevClear = eap;
+          eap = 'Continue';
+          try {
+            runPs51Native(eap, '/usr/bin/ssh-keygen', ['-f', khPath, '-R', `[127.0.0.1]:${port}`]);
+          } finally {
+            eap = prevClear;
+          }
+          const resB2 = ps1ResolveChanged();
+          return { ok: resB2.ok, bPs1Invoked, bPs1Step, prompted: resB2.prompted, fpShown };
+        }
+        return { ok: true, bPs1Invoked, bPs1Step, prompted: false, fpShown };
+      };
+
+      for (const [coreLabel, built] of winBuilders) {
+        const winKh = path.join(sshdTmp, `win_${coreLabel}_dir`, 'known_hosts');
+        // V2: missing known_hosts -> windowsPsCmd auto-approves Key A via $hk under Continue and skips b.ps1!
+        await startSshd(port, keyAPath);
+        fs.rmSync(path.dirname(winKh), { recursive: true, force: true });
+        const rV2 = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
+        assert.equal(rV2.ok, true, `WinSim(${coreLabel}) V2 must succeed`);
+        assert.equal(rV2.bPs1Invoked, false, `WinSim(${coreLabel}) V2 must skip b.ps1`);
+        assert.ok(fs.readFileSync(winKh, 'utf8').includes(`[127.0.0.1]:${port} ${keyAPub}`), `WinSim(${coreLabel}) V2 must save Key A`);
+
+        // V1: matching Key A -> skips b.ps1 cleanly
+        const rV1 = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
+        assert.equal(rV1.ok, true, `WinSim(${coreLabel}) V1 must succeed`);
+        assert.equal(rV1.bPs1Invoked, false, `WinSim(${coreLabel}) V1 must skip b.ps1`);
+
+        // V4: Branch A key rotation (sshd switched to Key B) -> 'CHANGED!' triggers b.ps1 Step A!
+        await startSshd(port, keyBPath);
+        fs.writeFileSync(winKh, `[127.0.0.1]:${port} ${keyAPub}\n127.0.0.1 ${keyAPub}\n`, { mode: 0o600 });
+        const rV4Decline = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
+        assert.equal(rV4Decline.ok, false, `WinSim(${coreLabel}) V4 decline must fail`);
+        assert.equal(rV4Decline.bPs1Step, 'StepA', `WinSim(${coreLabel}) V4 must invoke b.ps1 Step A`);
+        assert.equal(rV4Decline.fpShown, keyBFp, `WinSim(${coreLabel}) V4 must display real Key B fingerprint`);
+        assert.ok(fs.readFileSync(winKh, 'utf8').includes(`[127.0.0.1]:${port} ${keyAPub}`), `WinSim(${coreLabel}) V4 decline must keep Key A`);
+
+        const rV4Enter = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: '', useNdmBase: ndmBaseUrl });
+        assert.equal(rV4Enter.ok, true, `WinSim(${coreLabel}) V4 Enter default-Yes must succeed`);
+        assert.equal(rV4Enter.bPs1Step, 'StepA');
+        const khV4 = fs.readFileSync(winKh, 'utf8');
+        assert.ok(khV4.includes(`[127.0.0.1]:${port} ${keyBPub}`) && !khV4.includes(`[127.0.0.1]:${port} ${keyAPub}`), `WinSim(${coreLabel}) V4 Enter must replace Key A with Key B`);
+        assert.ok(khV4.includes(`127.0.0.1 ${keyAPub}`), `WinSim(${coreLabel}) V4 must preserve port-22 canary`);
+
+        // V3: B2 key rotation (sshd stopped -> b.ps1 runs real curl RCI -> starts sshd(Key B) -> auto-replaces Key A with Key B, zero prompt)
+        await stopSshd(port);
+        rciDeployed = false;
+        rciPosts.length = 0;
+        rciOnDeploy = async () => { await startSshd(port, keyBPath); };
+        fs.writeFileSync(winKh, `[127.0.0.1]:${port} ${keyAPub}\n127.0.0.1 ${keyAPub}\n`, { mode: 0o600 });
+        const rV3 = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
+        assert.equal(rV3.ok, true, `WinSim(${coreLabel}) V3 B2 must succeed without prompting`);
+        assert.equal(rV3.bPs1Step, 'SubBranchB2');
+        assert.equal(rV3.prompted, false, `WinSim(${coreLabel}) V3 B2 must require ZERO prompt`);
+        const khV3 = fs.readFileSync(winKh, 'utf8');
+        assert.ok(khV3.includes(`[127.0.0.1]:${port} ${keyBPub}`) && !khV3.includes(`[127.0.0.1]:${port} ${keyAPub}`), `WinSim(${coreLabel}) V3 must auto-pin Key B`);
+        assert.ok(khV3.includes(`127.0.0.1 ${keyAPub}`), `WinSim(${coreLabel}) V3 must preserve port-22 canary`);
+        assert.ok(rciPosts.some((p) => p.includes('opkg initrc /opt/etc/init.d/rc.unslung') && p.includes('system configuration save')));
+      }
+
+      // offlineWinCmd live sshd(Key B) simulation: detects changed key under Continue, Enter default-Yes clears stale Key A & preserves port-22 canary
+      await startSshd(port, keyBPath);
+      const offWinKh = path.join(sshdTmp, 'offline_win', 'known_hosts');
+      fs.mkdirSync(path.dirname(offWinKh), { recursive: true });
+      fs.writeFileSync(offWinKh, `[127.0.0.1]:${port} ${keyAPub}\n127.0.0.1 ${keyAPub}\n`, { mode: 0o600 });
+      const offProbe = runPs51Native('Continue', '/usr/bin/ssh', ['-p', String(port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'NumberOfPasswordPrompts=0', '-o', 'StrictHostKeyChecking=accept-new', '-o', `UserKnownHostsFile=${offWinKh}`, 'root@127.0.0.1', 'true']);
+      assert.match(offProbe.output, /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed/i, 'offlineWinCmd pre-probe must catch real sshd key rotation');
+      runPs51Native('Continue', '/usr/bin/ssh-keygen', ['-f', offWinKh, '-R', `[127.0.0.1]:${port}`]);
+      runPs51Native('Continue', '/usr/bin/ssh', ['-p', String(port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'NumberOfPasswordPrompts=0', '-o', 'StrictHostKeyChecking=accept-new', '-o', `UserKnownHostsFile=${offWinKh}`, 'root@127.0.0.1', 'true']);
+      const offWinAfter = fs.readFileSync(offWinKh, 'utf8');
+      assert.ok(offWinAfter.includes(`[127.0.0.1]:${port} ${keyBPub}`) && !offWinAfter.includes(`[127.0.0.1]:${port} ${keyAPub}`), 'offlineWinCmd flow must replace Key A with Key B');
+      assert.ok(offWinAfter.includes(`127.0.0.1 ${keyAPub}`), 'offlineWinCmd flow must preserve port-22 canary');
+    } finally {
+      await stopSshd();
+      if (rciServer) await new Promise((r) => rciServer.close(r));
+      fs.rmSync(sshdTmp, { recursive: true, force: true });
     }
   });
 });
