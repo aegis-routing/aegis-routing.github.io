@@ -3030,9 +3030,18 @@
       'VPN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_VPN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
       'sleep 2',
       'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
-      'CF_IP=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
+      'CF_RAW=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
+      'CF_IP="$CF_RAW"',
+      'CF_V6=""',
+      'case "$CF_RAW" in',
+      '  ""|*:*)',
+      '    [ -n "$CF_RAW" ] && CF_V6="$CF_RAW"',
+      '    CF_V4=$(curl -4 -fsSL --max-time 6 https://ipv4.icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
+      '    case "$CF_V4" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) CF_IP="$CF_V4" ;; esac',
+      '    ;;',
+      'esac',
       'OK=1',
-      'if [ -z "$CF" ] || [ -z "$CF_IP" ]; then OK=0; fi',
+      'if [ -z "$CF_IP" ]; then OK=0; fi',
     ]);
     if (scope !== 'policy') {
       macLines.push(
@@ -3040,7 +3049,7 @@
         '  if [ -n "$VPN_IP" ]; then',
         '    case ",$VPN_IP," in',
         '      *,"$CF_IP",*) ;;',
-        '      *) if [ -n "$WAN_IP" ]; then [ "$CF_IP" != "$WAN_IP" ] || OK=0; else OK=0; fi ;;',
+        '      *) if [ -n "$WAN_IP" ]; then [ "$CF_IP" != "$WAN_IP" ] || OK=0; elif [ -n "$CF_V6" ] && [ "$CF_IP" != "$ISP_V4" ]; then case ",$VPN_IP," in *,"$CF_V6",*) ;; *) OK=0 ;; esac; else OK=0; fi ;;',
         '    esac',
         '  elif [ -n "$WAN_IP" ]; then',
         '    [ "$CF_IP" != "$WAN_IP" ] || OK=0',
@@ -3070,7 +3079,9 @@
     macLines.push(
       'if [ "$OK" -eq 1 ]; then',
       '  rssh "sh \'$R/s.sh\' --commit"',
-      '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_IP)."',
+      '  CF_SHOW="$CF_IP"',
+      '  if [ -n "$CF_V6" ] && [ "$CF_V6" != "$CF_IP" ]; then CF_SHOW="$CF_IP, IPv6: $CF_V6"; fi',
+      '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_SHOW)."',
       'else',
       '  rssh "sh \'$R/s.sh\' --abort" || true',
       '  echo "Проверка с этого ПК не прошла (было: ${ISP_V4:-?}, стало: ${CF_IP:-?}) — выполнен откат." >&2',
@@ -3097,18 +3108,18 @@
       ? localUrl.slice(0, -setupFile.length)
       : '';
     const dlBody = sharedLocalBase
-      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){if(Test-Path $d){break}$x=@();if($u -like 'https:*'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
+      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){if(Test-Path $d){break}$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
       : hasLocal
-        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if(!$u){continue}if(Test-Path $d){break}$x=@();if($u -like 'https:*'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
+        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if($u -and !(Test-Path $d)){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
         : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){if(Test-Path $d){break}curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}";
     const psLines = [
       '&{',
       "$ErrorActionPreference='Stop'",
       "$H='" + routerHost + "';$P=" + routerPort + ";$S='" + pin.sha256 + "';$PS='" + pin.ps1Sha256 + "'",
       "$G='" + rawBase + "';$A='" + pagesBase + "'" + (sharedLocalBase ? ";$lb='" + sharedLocalBase + "'" : ''),
-      '$T="$env:TEMP\\ae-$([guid]::NewGuid())";$null=md $T;$pr=$null',
+      '$T="$env:TEMP\\ae$(Get-Random)";$null=md $T;$pr=$null',
       'try{',
-      '$sp="$T\\s.sh";$c={(curl.exe -4 -fsSL -m8 @args 2>$null)-join"`n"}',
+      '$sp="$T\\s";$c={(curl.exe -4 -fsSL -m8 @args 2>$null)-join"`n"}',
       dlBody,
       '&$dl $sp $S ' + setupFile + (!sharedLocalBase && localUrl ? " '" + localUrl + "'" : ''),
       '$tc=' + tcpCtor,
@@ -3116,7 +3127,7 @@
       '$bp="$T\\b.ps1"',
       '&$dl $bp $PS ' + ps1File + (!sharedLocalBase && localPs1Url ? " '" + localPs1Url + "'" : ''),
       'powershell -NoP -Ep Bypass -File $bp -HostName $H -Port $P',
-      "if($LASTEXITCODE){throw 'OPKG'}",
+      'if($LASTEXITCODE){throw 1}',
       '}finally{$tc.Dispose()}',
       '$isp=(&$c https://icanhazip.com).Trim()',
       "$B=@'",
@@ -3125,7 +3136,7 @@
       " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.ae$$;mkdir $D;trap '':>$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;r(){ while IFS= read -r l&&[ \"$l\" != \"$1\" ];do printf \"%s\\n\" \"$l\";done>$2;};r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h);[ \"$G\" ]||G=$({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h);[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
       '$u8=[Text.UTF8Encoding]::new($false)',
       '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
-      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=$true;$o.StandardOutputEncoding=$u8',
+      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$u8',
       '$pr=[Diagnostics.Process]::Start($o);$in=$pr.StandardInput.BaseStream',
       '$w={param($x)$in.Write($x,0,$x.Length);$in.Flush()};$sb=[IO.File]::ReadAllBytes($sp)',
       '$nl=if($sb[-1] -ne 10){"`n"}',
@@ -3135,12 +3146,12 @@
       "if($l -match '^__AEGIS_WAN_IP__=(.+)'){$wip=$Matches[1]}",
       "elseif($l -match '^__AEGIS_VPN_IP__=(.+)'){$vip=$Matches[1]}",
       "elseif($l -eq '__AEGIS_STAGE1_OK__'){",
-      'sleep 2;$cf=&$c https://cloudflare.com/cdn-cgi/trace',
-      "$ip=if($cf -match '(?m)^ip=(.+)'){$Matches[1].Trim()};$ok=[bool]$ip",
+      "sleep 2;$ip=if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$Matches[1]};$v6=''",
+      "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=[bool]$ip",
     ];
     if (scope !== 'policy') {
       psLines.push(
-        "if($ok){$ok=if($vip -and $ip -in ($vip -split ',')){1}elseif($wip){$ip -ne $wip}elseif($vip){0}else{!($isp -and $ip -eq $isp)}}",
+        "if($ok){$ok=if($vip -and $ip -in($vip -split',')){1}elseif($wip){$ip -ne $wip}elseif($vip){0}else{!($isp -and $ip -eq $isp)}}",
       );
     }
     if (needRuCheck) {
@@ -3150,13 +3161,13 @@
     }
     psLines.push(
       'try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Close()}catch [IO.IOException]{}',
-      'if($ok){"Готово ($ip)"}else{"Сбой ($isp->$ip), откат"}',
+      'if($ok){"Готово ($ip$(if($v6){",$v6"}))"}else{"Сбой($isp->$ip)"}',
       "}elseif($l -eq '__AEGIS_POLICY_MANUAL__'){",
-      "'Создайте политику xkeen в веб-панели';$in.Close()",
+      "'Нужна политика xkeen';$in.Close()",
       '}else{$l}',
       '}',
       'try{$in.Close()}catch{};$pr.WaitForExit()',
-      'if($pr.ExitCode -notin 0,20){throw "Код $($pr.ExitCode): aegis-xkeen-diag"}',
+      'if($pr.ExitCode -notin 0,20){throw $pr.ExitCode}',
       '}finally{if($pr){$pr.Dispose()};rm -r -fo $T -ea 0}',
       '}',
     );

@@ -8466,6 +8466,10 @@ case "$_url" in
     printf '%s\\n' "${opts.ispV4}"
     exit 0
     ;;
+  https://ipv4.icanhazip.com)
+    printf '%s\\n' "${opts.cfV4 || ''}"
+    exit ${opts.cfV4 ? 0 : 22}
+    ;;
   https://cloudflare.com/cdn-cgi/trace)
     printf 'fl=mock\\nip=%s\\nwarp=off\\n' "${opts.cfIp}"
     exit 0
@@ -8614,6 +8618,31 @@ esac
     assert.equal(mIpv6.status, 0, `IPv6 routerHost fd00::1 failed: ${mIpv6.stderr}`);
     assert.ok(mIpv6.log.includes('TARGET=root@fd00::1'), 'IPv6 routerHost must invoke ssh root@fd00::1');
     assert.ok(mIpv6.log.includes('ACTION=COMMIT'));
+
+    // 7g: Dual-stack VPS (cloudflare trace returns IPv6 -> fetches IPv4 via ipv4.icanhazip.com, checks RU_IP against IPv4 & prints both)
+    const mDual = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '2001:db8::2,198.51.100.42',
+      cfIp: '2001:db8::2',
+      cfV4: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mDual.status, 0, `Dual-stack VPS check failed: ${mDual.stderr}`);
+    assert.ok(mDual.log.includes('ACTION=COMMIT'), 'Dual-stack VPS must run --commit');
+    assert.ok(
+      mDual.stdout.includes('198.51.100.42, IPv6: 2001:db8::2'),
+      `Expected both IPv4 and IPv6 in summary output, got: ${mDual.stdout}`,
+    );
+
+    const mDualLeak = runMacMockSsh({
+      ispV4: '91.100.10.5',
+      probeVpnIp: '2001:db8::2,198.51.100.42',
+      cfIp: '2001:db8::2',
+      cfV4: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"198.51.100.42"}}</html>',
+    });
+    assert.equal(mDualLeak.status, 1, 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must fail');
+    assert.ok(mDualLeak.log.includes('ACTION=ABORT'), 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must abort');
   });
 
   test('e) Full DOM test of app.js XKeen Lazy Mode: default lazy, consent gate, OS tabs, host/port sanitization, offline .sh, mode/key persistence, S05crond & 0 secret leaks', async () => {
