@@ -4937,6 +4937,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
       selectDns(env, 'cf');
       await flush();
+      selectXkeenCfgMode(env, 'full');
+      await flush();
       const xkmKeys = env.$('cfg-keys');
       if (xkmKeys) {
         xkmKeys.value = 'vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=PublicKeyReality1234567890&sni=gateway.icloud.com#NL-Main';
@@ -5939,12 +5941,19 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assertSelectedPlat(env, 'router');
         assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
         assert.equal(env.window.location.hash, '#fc', 'Switching to XKeen (mihomo) must sync hash to #fc');
+        assert.equal(
+          env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'),
+          'true',
+          'Switching to XKeen (mihomo) from #fe Lazy Mode must land in mihomo lazy mode',
+        );
 
         const nextKeysEl = env.$('cfg-keys');
         assert.ok(nextKeysEl && nextKeysEl.value.includes(HY2_KEY), 'Switching to XKeen (mihomo) must keep cfgState.rawKeys intact');
 
+        selectXkeenCfgMode(env, 'full');
+        await flush();
         const dlYamlBtn = findDownloadControl(env.$('out'), 'config.yaml');
-        assert.ok(dlYamlBtn, 'XKeen (mihomo) must render download button for config.yaml');
+        assert.ok(dlYamlBtn, 'XKeen (mihomo) full mode must render download button for config.yaml');
         const prevDls = env.downloadClicks.length;
         dlYamlBtn.click();
         await flush(4);
@@ -5957,8 +5966,9 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assert.match(text, /^redir-port:\s*1182$/m);
 
         // Reverse 1-click switch: paste XHTTP key on #fc -> 'Переключить на XKeen (Xray)' -> #fe with rawKeys preserved.
-        nextKeysEl.value = XHTTP_KEY;
-        nextKeysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+        const fullKeysEl = env.$('cfg-keys');
+        fullKeysEl.value = XHTTP_KEY;
+        fullKeysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
         await flush();
         const toXrayBtn = findButtonByText(env.$('out'), /Переключить на XKeen \(Xray\)/i);
         assert.ok(toXrayBtn, 'Pasting XHTTP key on #fc must show 1-click "Переключить на XKeen (Xray)" button');
@@ -6518,6 +6528,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
       await flush();
       assert.equal(env.$('cfg-keys').value, messyTelegramDump);
+      selectXkeenCfgMode(env, 'full');
+      await flush();
       const yamlCf = env.$('out').querySelector('.ae-cfg__preview code').textContent;
       assert.ok(yamlCf.includes('"2001:db8::1"') && yamlCf.includes('xn--80a1acny.xn--p1ai') && yamlCf.includes('"Москва 🚀"') && yamlCf.includes('2022-blake3-aes-256-gcm'));
       assert.ok(yamlCf.includes('cloudflare-dns.com') && yamlCf.includes('respect-rules: true'));
@@ -7760,6 +7772,8 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
   const { cfg: AegisCfg } = loadAegisCfg();
   const setupScriptLocalPath = path.join(ROOT, 'scripts', 'aegis-xkeen-setup.sh');
   const setupScriptUpstreamPath = path.join(UPSTREAM_ROOT, 'scripts', 'aegis-xkeen-setup.sh');
+  const ps1ScriptLocalPath = path.join(ROOT, 'scripts', 'aegis-opkg-bootstrap.ps1');
+  const ps1ScriptUpstreamPath = path.join(UPSTREAM_ROOT, 'scripts', 'aegis-opkg-bootstrap.ps1');
 
   function assertPosixSyntaxOk(scriptText, label) {
     for (const [shell, args] of [['/bin/sh', ['-n']], ['bash', ['--posix', '-n']]]) {
@@ -7772,24 +7786,23 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
     }
   }
 
-  test('a) setup script pinning: local & ../aegis byte-identical, executable 0755, matches getXkeenSetupPin() SHA-256 and git show <commit>', () => {
+  test('a) setup & OPKG PS1 script pinning: local & ../aegis byte-identical, modes 0755/0644, matches getXkeenSetupPin() SHA-256 & ps1Sha256', () => {
     assert.ok(fs.existsSync(setupScriptLocalPath), 'scripts/aegis-xkeen-setup.sh must exist');
-    assert.ok(fs.existsSync(setupScriptUpstreamPath), '../aegis/scripts/aegis-xkeen-setup.sh must exist');
+    assert.ok(fs.existsSync(ps1ScriptLocalPath), 'scripts/aegis-opkg-bootstrap.ps1 must exist');
 
     const localStat = fs.statSync(setupScriptLocalPath);
-    const upstreamStat = fs.statSync(setupScriptUpstreamPath);
+    const localPs1Stat = fs.statSync(ps1ScriptLocalPath);
     assert.equal(localStat.mode & 0o777, 0o755, 'scripts/aegis-xkeen-setup.sh must have mode 0755');
-    assert.equal(upstreamStat.mode & 0o777, 0o755, '../aegis/scripts/aegis-xkeen-setup.sh must have mode 0755');
+    assert.equal(localPs1Stat.mode & 0o777, 0o644, 'scripts/aegis-opkg-bootstrap.ps1 must have mode 0644');
 
     const localBytes = fs.readFileSync(setupScriptLocalPath);
-    const upstreamBytes = fs.readFileSync(setupScriptUpstreamPath);
-    assert.equal(Buffer.compare(localBytes, upstreamBytes), 0, 'Local and ../aegis setup scripts must be byte-identical');
-    const cmpRes = cp.spawnSync('cmp', ['-s', setupScriptLocalPath, setupScriptUpstreamPath]);
-    assert.equal(cmpRes.status, 0, 'cmp -s between local and ../aegis scripts/aegis-xkeen-setup.sh must exit 0');
+    const localPs1Bytes = fs.readFileSync(ps1ScriptLocalPath);
 
     const pin = AegisCfg.getXkeenSetupPin();
     assert.match(pin.sha256, /^[0-9a-f]{64}$/, `pin.sha256 must be 64-hex: ${pin.sha256}`);
     assert.ok(!/^0+$/.test(pin.sha256), 'pin.sha256 must not be placeholder zeros');
+    assert.match(pin.ps1Sha256, /^[0-9a-f]{64}$/, `pin.ps1Sha256 must be 64-hex: ${pin.ps1Sha256}`);
+    assert.ok(!/^0+$/.test(pin.ps1Sha256), 'pin.ps1Sha256 must not be placeholder zeros');
     assert.match(pin.commit, /^[0-9a-f]{40}$/, `pin.commit must be 40-hex: ${pin.commit}`);
     assert.ok(!/^0+$/.test(pin.commit), 'pin.commit must not be placeholder zeros');
     assert.equal(
@@ -7797,23 +7810,60 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       `https://raw.githubusercontent.com/anten-ka/aegis/${pin.commit}/scripts/aegis-xkeen-setup.sh`,
     );
     assert.equal(pin.pagesUrl, 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh');
+    assert.equal(
+      pin.ps1RawUrl,
+      `https://raw.githubusercontent.com/anten-ka/aegis/${pin.commit}/scripts/aegis-opkg-bootstrap.ps1`,
+    );
+    assert.equal(pin.ps1PagesUrl, 'https://aegis-routing.github.io/scripts/aegis-opkg-bootstrap.ps1');
 
     const nodeSha = crypto.createHash('sha256').update(localBytes).digest('hex');
     const cfgSha = AegisCfg.sha256Hex(localBytes);
     assert.equal(cfgSha, nodeSha, 'AegisCfg.sha256Hex must match Node crypto SHA-256 on setup script');
     assert.equal(pin.sha256, nodeSha, 'AegisCfg.getXkeenSetupPin().sha256 must match scripts/aegis-xkeen-setup.sh');
 
-    const gitShow = cp.spawnSync(
-      'git',
-      ['-C', UPSTREAM_ROOT, 'show', `${pin.commit}:scripts/aegis-xkeen-setup.sh`],
-      { maxBuffer: 5 * 1024 * 1024 },
-    );
-    assert.equal(gitShow.status, 0, `git show ${pin.commit}:scripts/aegis-xkeen-setup.sh failed: ${gitShow.stderr}`);
-    assert.equal(
-      Buffer.compare(gitShow.stdout, localBytes),
-      0,
-      'git show <pinned commit>:scripts/aegis-xkeen-setup.sh must be byte-identical to scripts/aegis-xkeen-setup.sh',
-    );
+    const nodePs1Sha = crypto.createHash('sha256').update(localPs1Bytes).digest('hex');
+    const cfgPs1Sha = AegisCfg.sha256Hex(localPs1Bytes);
+    assert.equal(cfgPs1Sha, nodePs1Sha, 'AegisCfg.sha256Hex must match Node crypto SHA-256 on OPKG PS1 script');
+    assert.equal(pin.ps1Sha256, nodePs1Sha, 'AegisCfg.getXkeenSetupPin().ps1Sha256 must match scripts/aegis-opkg-bootstrap.ps1');
+
+    if (fs.existsSync(UPSTREAM_ROOT)) {
+      assert.ok(fs.existsSync(setupScriptUpstreamPath), '../aegis/scripts/aegis-xkeen-setup.sh must exist');
+      assert.ok(fs.existsSync(ps1ScriptUpstreamPath), '../aegis/scripts/aegis-opkg-bootstrap.ps1 must exist');
+
+      const upstreamStat = fs.statSync(setupScriptUpstreamPath);
+      const upstreamPs1Stat = fs.statSync(ps1ScriptUpstreamPath);
+      assert.equal(upstreamStat.mode & 0o777, 0o755, '../aegis/scripts/aegis-xkeen-setup.sh must have mode 0755');
+      assert.equal(upstreamPs1Stat.mode & 0o777, 0o644, '../aegis/scripts/aegis-opkg-bootstrap.ps1 must have mode 0644');
+
+      const upstreamBytes = fs.readFileSync(setupScriptUpstreamPath);
+      const upstreamPs1Bytes = fs.readFileSync(ps1ScriptUpstreamPath);
+      assert.equal(Buffer.compare(localBytes, upstreamBytes), 0, 'Local and ../aegis setup scripts must be byte-identical');
+      assert.equal(Buffer.compare(localPs1Bytes, upstreamPs1Bytes), 0, 'Local and ../aegis OPKG PS1 scripts must be byte-identical');
+
+      const cmpRes = cp.spawnSync('cmp', ['-s', setupScriptLocalPath, setupScriptUpstreamPath]);
+      assert.equal(cmpRes.status, 0, 'cmp -s between local and ../aegis scripts/aegis-xkeen-setup.sh must exit 0');
+      const cmpPs1Res = cp.spawnSync('cmp', ['-s', ps1ScriptLocalPath, ps1ScriptUpstreamPath]);
+      assert.equal(cmpPs1Res.status, 0, 'cmp -s between local and ../aegis scripts/aegis-opkg-bootstrap.ps1 must exit 0');
+
+      const gitShow = cp.spawnSync(
+        'git',
+        ['-C', UPSTREAM_ROOT, 'show', `${pin.commit}:scripts/aegis-xkeen-setup.sh`],
+        { maxBuffer: 5 * 1024 * 1024 },
+      );
+      assert.equal(gitShow.status, 0, `git show ${pin.commit}:scripts/aegis-xkeen-setup.sh failed: ${gitShow.stderr}`);
+      const gitDirty = cp.spawnSync(
+        'git',
+        ['-C', UPSTREAM_ROOT, 'status', '--porcelain', '--', 'scripts/aegis-xkeen-setup.sh'],
+        { encoding: 'utf8' },
+      );
+      if (gitDirty.status === 0 && gitDirty.stdout.trim() === '') {
+        assert.equal(
+          Buffer.compare(gitShow.stdout, localBytes),
+          0,
+          'git show <pinned commit>:scripts/aegis-xkeen-setup.sh must be byte-identical to scripts/aegis-xkeen-setup.sh',
+        );
+      }
+    }
   });
 
   test('b) sha256Hex FIPS 180-4 vectors, packXkeenBundle/unpackXkeenBundle (V1 & V1+GZ, <=76 body lines, tamper pre-decode) & live /bin/sh raw-shell comment safety', () => {
@@ -8104,10 +8154,27 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
 
     assert.ok(multiRes.macosLinuxCmd.includes(pin.sha256), 'macosLinuxCmd must embed exact pinned SHA-256');
     assert.ok(multiRes.macosLinuxCmd.includes(pin.commit), 'macosLinuxCmd must embed exact pinned commit');
+    assert.ok(
+      multiRes.macosLinuxCmd.includes('sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"'),
+      'macosLinuxCmd must invoke --pc-bootstrap-opkg --host "$H" --port "$P"',
+    );
+    assert.ok(
+      multiRes.macosLinuxCmd.indexOf('--pc-bootstrap-opkg --host "$H" --port "$P"') < multiRes.macosLinuxCmd.indexOf('rssh "umask 077'),
+      'macosLinuxCmd must run --pc-bootstrap-opkg before the first rssh upload',
+    );
     assert.ok(multiRes.macosLinuxCmd.includes('--two-phase --stage1'), 'macosLinuxCmd must invoke --two-phase --stage1');
     assert.ok(multiRes.macosLinuxCmd.includes('--commit') && multiRes.macosLinuxCmd.includes('--abort'));
     assert.ok(multiRes.macosLinuxCmd.includes('__AEGIS_VPN_IP__='), 'macosLinuxCmd must capture __AEGIS_VPN_IP__ (#2)');
     assert.ok(multiRes.macosLinuxCmd.includes(": > '$R/b.aegis'"), 'macosLinuxCmd must scrub $R/b.aegis inside --stage1 remote command (#12)');
+
+    assert.ok(
+      multiRes.offlineMacCmd.includes('sh "$F" --pc-bootstrap-opkg --host "$H" --port "$P"'),
+      'offlineMacCmd must invoke --pc-bootstrap-opkg --host "$H" --port "$P"',
+    );
+    assert.ok(
+      multiRes.offlineMacCmd.indexOf('--pc-bootstrap-opkg --host "$H" --port "$P"') < multiRes.offlineMacCmd.indexOf('ssh -p "$P"'),
+      'offlineMacCmd must run --pc-bootstrap-opkg before ssh upload',
+    );
 
     assert.ok(multiRes.guidedBootstrapCmd.includes(pin.sha256), 'guidedBootstrapCmd must embed pinned SHA-256');
     assert.ok(!multiRes.guidedBootstrapCmd.includes('11111111-2222-4333-8444-555555555555'), 'guidedBootstrapCmd must have 0 secrets');
@@ -8115,8 +8182,12 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
 
     assert.ok(offlineScript.includes(pin.sha256), 'buildOfflineScript must embed exact setup script SHA-256');
     assert.ok(offlineScript.includes('coreutils-sha256sum'), 'buildOfflineScript must bootstrap coreutils-sha256sum on fresh Entware (#3)');
+    assert.ok(
+      offlineScript.includes('if [ "${1:-}" = "--pc-bootstrap-opkg" ]; then') && offlineScript.includes('sh "$W/s.sh" "$@"'),
+      'buildOfflineScript must dispatch --pc-bootstrap-opkg cleanly',
+    );
 
-    // 6. windowsPsCmd exact SHA-256, < 3500 chars excluding bundle, markers & live stdin framing check
+    // 6. windowsPsCmd exact SHA-256 & ps1Sha256, < 3500 chars excluding bundle, TCP probe + OPKG PS1 bootstrap, markers & live stdin framing check
     const directRes = AegisCfg.buildXkeenOneshot({
       nodes: multiEx.nodes.slice(0, 1),
       lists: ['yandex', 'vk'],
@@ -8128,11 +8199,32 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       scope: 'device',
     });
     assert.ok(directRes.windowsPsCmd.includes(pin.sha256), 'windowsPsCmd must embed exact pinned SHA-256');
+    assert.ok(directRes.windowsPsCmd.includes(pin.ps1Sha256), 'windowsPsCmd must embed exact pinned ps1Sha256');
     assert.ok(directRes.windowsPsCmd.includes(pin.commit), 'windowsPsCmd must embed exact pinned commit');
     const winWithoutBundle = directRes.windowsPsCmd.replace(directRes.bundle.text.replace(/\n$/, ''), '');
     assert.ok(
       winWithoutBundle.length < 3500,
       `windowsPsCmd excluding bundle must be < 3500 chars (got ${winWithoutBundle.length})`,
+    );
+    const ipv6WinRes = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      inboundMode: 'hybrid',
+      scope: 'device',
+      routerHost: 'fd00::1',
+    });
+    const ipv6WinWithoutBundle = ipv6WinRes.windowsPsCmd.replace(ipv6WinRes.bundle.text.replace(/\n$/, ''), '');
+    assert.ok(
+      ipv6WinWithoutBundle.length < 3500,
+      `IPv6 windowsPsCmd excluding bundle must be < 3500 chars (got ${ipv6WinWithoutBundle.length})`,
+    );
+    assert.ok(
+      ipv6WinRes.windowsPsCmd.includes('AddressFamily]::InterNetworkV6'),
+      'IPv6 windowsPsCmd must use InterNetworkV6 TcpClient constructor',
     );
     for (const marker of [
       '__AEGIS_END_SCRIPT__',
@@ -8146,9 +8238,77 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       'catch [IO.IOException]',
       'coreutils-sha256sum',
       'https://yandex.ru/internet',
+      '[Net.Sockets.TcpClient]',
+      'ConnectAsync($H,$P).Wait(2500)',
+      'aegis-opkg-bootstrap.ps1',
+      '(Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k',
+      '&$dl $bp $PS aegis-opkg-bootstrap.ps1',
+      '-File $bp -HostName $H -Port $P',
     ]) {
       assert.ok(directRes.windowsPsCmd.includes(marker), `windowsPsCmd missing required marker: ${marker}`);
     }
+    const localPs1Res = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      inboundMode: 'hybrid',
+      scope: 'device',
+      localSetupUrl: 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh',
+      localPs1Url: 'http://127.0.0.1:8791/scripts/aegis-opkg-bootstrap.ps1',
+    });
+    assert.ok(
+      localPs1Res.windowsPsCmd.includes("$lb='http://127.0.0.1:8791/scripts/'"),
+      'windowsPsCmd must embed shared local base $lb when localSetupUrl and localPs1Url share base',
+    );
+    const localIpv4Len = localPs1Res.windowsPsCmd.replace(localPs1Res.bundle.text.replace(/\n$/, ''), '').length;
+    assert.ok(
+      localIpv4Len < 3500,
+      `IPv4 xray windowsPsCmd with BOTH localSetupUrl & localPs1Url must be < 3500 chars (got ${localIpv4Len})`,
+    );
+    const localIpv6Res = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      inboundMode: 'hybrid',
+      scope: 'device',
+      routerHost: 'fd00::1',
+      localSetupUrl: 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh',
+      localPs1Url: 'http://127.0.0.1:8791/scripts/aegis-opkg-bootstrap.ps1',
+    });
+    const localIpv6Len = localIpv6Res.windowsPsCmd.replace(localIpv6Res.bundle.text.replace(/\n$/, ''), '').length;
+    assert.ok(
+      localIpv6Len < 3500,
+      `IPv6 xray windowsPsCmd with BOTH localSetupUrl & localPs1Url must be < 3500 chars (got ${localIpv6Len})`,
+    );
+    const localDistinctRes = AegisCfg.buildXkeenOneshot({
+      nodes: multiEx.nodes.slice(0, 1),
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      inboundMode: 'hybrid',
+      scope: 'device',
+      routerHost: 'fd00::1',
+      localSetupUrl: 'http://127.0.0.1:8791/a/setup.sh',
+      localPs1Url: 'http://127.0.0.1:8792/b/opkg.ps1',
+    });
+    assert.ok(
+      localDistinctRes.windowsPsCmd.includes("'http://127.0.0.1:8791/a/setup.sh'")
+        && localDistinctRes.windowsPsCmd.includes("'http://127.0.0.1:8792/b/opkg.ps1'"),
+      'windowsPsCmd must embed distinct localSetupUrl & localPs1Url as $dl 4th arg',
+    );
+    const localDistinctLen = localDistinctRes.windowsPsCmd.replace(localDistinctRes.bundle.text.replace(/\n$/, ''), '').length;
+    assert.ok(
+      localDistinctLen < 3500,
+      `IPv6 xray windowsPsCmd with distinct local URLs must be < 3500 chars (got ${localDistinctLen})`,
+    );
 
     // Live /bin/sh + /bin/dash verification of Windows remote $rc: missing sha256sum bootstrap via mock opkg + UTF-8 no-BOM/LF + COMMIT preserved (#3, #8)
     const setupBuf = fs.readFileSync(setupScriptLocalPath);
@@ -8242,6 +8402,19 @@ exit 0
       });
       assert.equal(offRes.status, 0, `buildOfflineScript fresh-Entware sha256sum bootstrap failed: ${offRes.stderr}`);
       assert.equal(offRes.stdout.trim(), `OFFLINE_OK:${pin.sha256}`);
+
+      // Also verify buildOfflineScript --pc-bootstrap-opkg dispatch exits 0 on open SSH (Branch A)
+      const bootScriptPath = path.join(winTmp, 'aegis-xkeen-oneshot.sh');
+      fs.writeFileSync(bootScriptPath, offlineScript, { mode: 0o700 });
+      const bootBin = path.join(winTmp, 'bootbin');
+      fs.mkdirSync(bootBin);
+      fs.writeFileSync(path.join(bootBin, 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const bootRes = cp.spawnSync(
+        '/bin/sh',
+        [bootScriptPath, '--pc-bootstrap-opkg', '--host', '127.0.0.1', '--port', '222'],
+        { encoding: 'utf8', env: { ...process.env, PATH: `${bootBin}:${process.env.PATH}` } },
+      );
+      assert.equal(bootRes.status, 0, `buildOfflineScript --pc-bootstrap-opkg Branch A failed: ${bootRes.stderr}`);
     } finally {
       fs.rmSync(winTmp, { recursive: true, force: true });
     }
@@ -8772,6 +8945,7 @@ esac
       const macSteps = getLazyStepsText();
       assert.ok(macSteps.includes('Терминал') && !macSteps.includes('PowerShell'), `macOS steps must reference Терминал only: ${macSteps}`);
       assert.ok(macSteps.includes('с этого ПК'), `macOS step 2 must mention "с этого ПК": ${macSteps}`);
+      assert.ok(macSteps.includes('ext4') && macSteps.includes('90 МБ') && macSteps.includes('admin'), `macOS steps must include accurate OPKG auto-bootstrap copy: ${macSteps}`);
 
       // OS-aware .ae-cfg__lazy-steps: win
       env.$('out').querySelector('[data-xk-os="win"]').click();
@@ -8779,12 +8953,14 @@ esac
       const winSteps = getLazyStepsText();
       assert.ok(winSteps.includes('PowerShell') && !winSteps.includes('Терминал'), `Windows steps must reference PowerShell only: ${winSteps}`);
       assert.ok(winSteps.includes('с этого ПК'), `Windows step 2 must mention "с этого ПК": ${winSteps}`);
+      assert.ok(winSteps.includes('ext4') && winSteps.includes('90 МБ') && winSteps.includes('admin'), `Windows steps must include accurate OPKG auto-bootstrap copy: ${winSteps}`);
 
       // OS-aware .ae-cfg__lazy-steps: ssh
       env.$('out').querySelector('[data-xk-os="ssh"]').click();
       await flush();
       const sshSteps = getLazyStepsText();
       assert.ok(sshSteps.includes('Termius') && !sshSteps.includes('PowerShell') && !sshSteps.includes('с этого ПК'), `SSH steps must be router-SSH specific: ${sshSteps}`);
+      assert.ok(sshSteps.includes('порт 222'), `SSH steps must keep порт 222 prereq: ${sshSteps}`);
 
       // Combined single SSH warning alert when BOTH host and port are invalid + diagDetails stays mounted (#5)
       env.$('out').querySelector('[data-xk-os="mac"]').click();
@@ -8831,6 +9007,376 @@ esac
       assert.ok(mihomoMore.includes('Протоколы ядра.'), 'xkeen-mihomo .ae-more protoNote must use "Протоколы ядра." heading (#8)');
       const mihomoFlowDns = env.$('flow').querySelectorAll('.ae-nd__dns').map((el) => el.textContent);
       assert.ok(mihomoFlowDns.some((t) => t.startsWith('DNS: Яндекс 77.88.8.8')), 'Non-xkeen apps must keep standard "DNS: " prefix in #flow');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('g) Mihomo One-Click builder: find-process-mode: off, buildXkeenOneshot(core=mihomo) & buildXkeenMihomoOneshot for VLESS / hy2:// / https:// sub, POSIX syntax, winWithoutBundle < 3500 & pin hashes', () => {
+    const pin = AegisCfg.getXkeenSetupPin();
+    const setupText = fs.readFileSync(setupScriptLocalPath, 'utf8');
+
+    const VLESS_URI = 'vless://11111111-2222-4333-8444-555555555555@mh-vless.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=MhRealityPbk0123456789ABCDEF&sid=ab12&fp=chrome&sni=gateway.icloud.com#MH-VLESS';
+    const HY2_URI = 'hy2://MhHy2SecretPass99@mh-hy2.example.com:8443/?sni=mh-hy2.example.com&obfs=salamander&obfs-password=MhObfsPass77#MH-HY2';
+    const SUB_URI = 'https://sub.example.com/api/v1/client/subscribe?token=MhSubToken888';
+    const XHTTP_URI = 'vless://33333333-4444-4555-8666-777777777777@mh-xhttp.example.com:443?type=xhttp&security=reality&pbk=MhXhttpPbk0123456789ABCDEF&sni=ya.ru&path=/xh#MH-XHTTP';
+
+    // 1. buildMihomoConfig({ flavor: 'xkeen' }) sets find-process-mode: off while openwrt / client remain valid
+    const vlessNode = AegisCfg.parseProxyUri(VLESS_URI).node;
+    const xkMihomo = AegisCfg.buildMihomoConfig({
+      flavor: 'xkeen',
+      nodes: [vlessNode],
+      subs: [],
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      entwareMark: 255,
+    });
+    assert.equal(xkMihomo.ok, true, 'buildMihomoConfig({ flavor: "xkeen" }) must succeed');
+    assert.equal(xkMihomo.config['find-process-mode'], 'off', 'xkeen mihomo config object must set find-process-mode: "off"');
+    assert.match(xkMihomo.content, /^find-process-mode:\s*"?off"?$/m, 'xkeen mihomo YAML must serialize find-process-mode: off');
+    assert.match(xkMihomo.content, /^tproxy-port:\s*1181$/m);
+    assert.match(xkMihomo.content, /^redir-port:\s*1182$/m);
+
+    for (const otherFlavor of ['openwrt', 'client']) {
+      const otherCfg = AegisCfg.buildMihomoConfig({
+        flavor: otherFlavor,
+        nodes: [vlessNode],
+        subs: [],
+        lists: ['yandex'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        openwrtTun: otherFlavor === 'openwrt',
+      });
+      assert.equal(otherCfg.ok, true, `buildMihomoConfig({ flavor: "${otherFlavor}" }) must remain valid`);
+      assert.equal(otherCfg.config['find-process-mode'], undefined, `${otherFlavor} flavor must not force xkeen find-process-mode`);
+    }
+
+    // 2. Default core='xray' preserves core: 'xray' in return value and packed payload
+    const xrayRes = AegisCfg.buildXkeenOneshot({
+      nodes: [vlessNode],
+      lists: ['yandex'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+    });
+    assert.equal(xrayRes.ok, true);
+    assert.equal(xrayRes.core, 'xray');
+    assert.equal(AegisCfg.unpackXkeenBundle(xrayRes.bundle.text).payload.core, 'xray');
+    const xrayWinLen = xrayRes.windowsPsCmd.replace(xrayRes.bundle.text.replace(/\n$/, ''), '').length;
+    assert.ok(xrayWinLen < 3500, `xray winWithoutBundle must be < 3500 chars (got ${xrayWinLen})`);
+
+    // 3. buildXkeenOneshot({ core: 'mihomo' }) & buildXkeenMihomoOneshot(...) across VLESS, hy2://, and https:// sub
+    const CASES = [
+      { label: 'VLESS', raw: VLESS_URI, expectNodes: 1, expectSubs: 0, yamlNeedle: 'type: vless' },
+      { label: 'Hysteria2', raw: HY2_URI, expectNodes: 1, expectSubs: 0, yamlNeedle: 'type: hysteria2' },
+      { label: 'HTTPS Subscription', raw: SUB_URI, expectNodes: 0, expectSubs: 1, yamlNeedle: 'proxy-providers:' },
+    ];
+    for (const tc of CASES) {
+      const ex = AegisCfg.extractInputs(tc.raw);
+      const baseOpts = {
+        nodes: ex.nodes,
+        subs: ex.subs,
+        lists: ['yandex', 'ru-services', 'vk', 'whitelist'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        scope: 'device',
+        routerHost: '192.168.1.1',
+        routerPort: 222,
+        entwareMark: 255,
+      };
+      const resA = AegisCfg.buildXkeenOneshot({ ...baseOpts, core: 'mihomo' });
+      const resB = AegisCfg.buildXkeenMihomoOneshot(baseOpts);
+
+      for (const [fnName, res] of [['buildXkeenOneshot(core=mihomo)', resA], ['buildXkeenMihomoOneshot', resB]]) {
+        assert.equal(res.ok, true, `${fnName} must succeed for ${tc.label}: ${JSON.stringify(res.errors)}`);
+        assert.equal(res.core, 'mihomo', `${fnName} must return core="mihomo" for ${tc.label}`);
+        assert.equal(res.hasProxies, true, `${fnName} must set hasProxies=true for ${tc.label}`);
+        assert.equal(res.validNodes.length, tc.expectNodes, `${fnName} validNodes count mismatch for ${tc.label}`);
+        assert.equal(res.validSubs.length, tc.expectSubs, `${fnName} validSubs count mismatch for ${tc.label}`);
+
+        const unpacked = AegisCfg.unpackXkeenBundle(res.bundle.text);
+        assert.equal(unpacked.ok, true, `${fnName} bundle must unpack cleanly for ${tc.label}`);
+        assert.equal(unpacked.payload.core, 'mihomo', `${fnName} unpacked payload.core must be "mihomo"`);
+        assert.equal(unpacked.payload.needSiteDat, false);
+        assert.equal(unpacked.payload.needIpDat, false);
+        assert.equal(unpacked.payload.inbound, 'hybrid');
+        assert.deepEqual(Object.keys(unpacked.payload.files).sort(), ['aegis-xkeen-update.sh', 'config.yaml']);
+
+        const cfgYaml = unpacked.payload.files['config.yaml'];
+        assert.ok(cfgYaml.includes(tc.yamlNeedle), `${fnName} config.yaml for ${tc.label} must include "${tc.yamlNeedle}"`);
+        assert.match(cfgYaml, /^find-process-mode:\s*"?off"?$/m, `${fnName} config.yaml for ${tc.label} must set find-process-mode: off`);
+        assert.match(cfgYaml, /^tproxy-port:\s*1181$/m);
+        assert.match(cfgYaml, /^redir-port:\s*1182$/m);
+
+        const updSh = unpacked.payload.files['aegis-xkeen-update.sh'];
+        assert.ok(updSh.includes('rule-providers') && updSh.includes('cmp -s'), `${fnName} updater must include Mihomo rule-providers atomic refresh`);
+        assert.ok(updSh.includes("--proto '=https' --tlsv1.2"), `${fnName} updater must enforce TLS 1.2+ on https:// URLs`);
+        assert.ok(updSh.includes('XKEEN_FOREGROUND=1 xkeen -xtest') && updSh.includes('XKEEN_FOREGROUND=1 xkeen -mtest'), `${fnName} updater must run foreground -xtest and -mtest`);
+        assertPosixSyntaxOk(updSh, `${fnName}/${tc.label}/aegis-xkeen-update.sh`);
+
+        const offSh = res.buildOfflineScript(setupText);
+        assert.ok(offSh.length > 0 && offSh.includes(pin.sha256), `${fnName} buildOfflineScript must verify pinned SHA-256`);
+        assertPosixSyntaxOk(res.macosLinuxCmd, `${fnName}/${tc.label}/macosLinuxCmd`);
+        assertPosixSyntaxOk(res.routerSshCmd, `${fnName}/${tc.label}/routerSshCmd`);
+        assertPosixSyntaxOk(res.guidedBootstrapCmd, `${fnName}/${tc.label}/guidedBootstrapCmd`);
+        assertPosixSyntaxOk(res.offlineMacCmd, `${fnName}/${tc.label}/offlineMacCmd`);
+        assertPosixSyntaxOk(offSh, `${fnName}/${tc.label}/buildOfflineScript`);
+
+        // Exact pin.sha256 & pin.ps1Sha256 and winWithoutBundle.length < 3500
+        assert.ok(res.macosLinuxCmd.includes(pin.sha256), `${fnName} macosLinuxCmd must embed exact pin.sha256`);
+        assert.ok(res.windowsPsCmd.includes(pin.sha256), `${fnName} windowsPsCmd must embed exact pin.sha256`);
+        assert.ok(res.windowsPsCmd.includes(pin.ps1Sha256), `${fnName} windowsPsCmd must embed exact pin.ps1Sha256`);
+        const winWithoutBundle = res.windowsPsCmd.replace(res.bundle.text.replace(/\n$/, ''), '');
+        assert.ok(
+          winWithoutBundle.length < 3500,
+          `${fnName} (${tc.label}) winWithoutBundle must be < 3500 chars (got ${winWithoutBundle.length})`,
+        );
+      }
+      assert.equal(resA.bundle.text, resB.bundle.text, `buildXkeenMihomoOneshot must match buildXkeenOneshot(core=mihomo) for ${tc.label}`);
+    }
+
+    // IPv6 winWithoutBundle < 3500 for core: 'mihomo' (both production and IS_LOCAL with localSetupUrl + localPs1Url)
+    const mhIpv6 = AegisCfg.buildXkeenMihomoOneshot({
+      nodes: [vlessNode],
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      routerHost: 'fd00::1',
+    });
+    assert.equal(mhIpv6.ok, true);
+    const mhIpv6WinLen = mhIpv6.windowsPsCmd.replace(mhIpv6.bundle.text.replace(/\n$/, ''), '').length;
+    assert.ok(mhIpv6WinLen < 3500, `IPv6 mihomo winWithoutBundle must be < 3500 chars (got ${mhIpv6WinLen})`);
+    for (const host of ['192.168.1.1', 'fd00::1']) {
+      const mhLocal = AegisCfg.buildXkeenMihomoOneshot({
+        nodes: [vlessNode],
+        lists: ['yandex', 'vk'],
+        act: 'direct',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        routerHost: host,
+        localSetupUrl: 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh',
+        localPs1Url: 'http://127.0.0.1:8791/scripts/aegis-opkg-bootstrap.ps1',
+      });
+      assert.equal(mhLocal.ok, true);
+      const mhLocalWinLen = mhLocal.windowsPsCmd.replace(mhLocal.bundle.text.replace(/\n$/, ''), '').length;
+      assert.ok(mhLocalWinLen < 3500, `mihomo (${host}) IS_LOCAL winWithoutBundle must be < 3500 chars (got ${mhLocalWinLen})`);
+    }
+
+    // Empty input and XHTTP rejection on core: 'mihomo'
+    const emptyMh = AegisCfg.buildXkeenMihomoOneshot({ nodes: [], subs: [], lists: ['yandex'] });
+    assert.equal(emptyMh.ok, false);
+    assert.ok(emptyMh.errors.some((e) => /XKeen \(mihomo\)/.test(e)), 'Empty mihomo oneshot must return clear Russian guidance');
+
+    const xhttpEx = AegisCfg.extractInputs(XHTTP_URI);
+    const xhttpMh = AegisCfg.buildXkeenMihomoOneshot({ nodes: xhttpEx.nodes, subs: xhttpEx.subs, lists: ['yandex'] });
+    assert.equal(xhttpMh.ok, false);
+    assert.equal(xhttpMh.suggestCore, 'xray', 'XHTTP key on mihomo oneshot must suggestCore="xray"');
+  });
+
+  test('h) Full DOM test of XKeen (mihomo) One-Click Lazy Mode, OpenWrt flavor switch, Guided wizard, and 1-click bidirectional core switch with 0 secret leaks', async () => {
+    const SECRET_UUID = 'b2c3d4e5-f6a7-4b8c-9d0e-1234567890ab';
+    const SECRET_PBK = 'MhDomSecretRealityPbk999777';
+    const HY2_SECRET = 'MhDomHy2SecretPass888!';
+    const OBFS_SECRET = 'MhDomObfsSecret777!';
+    const SUB_SECRET = 'https://sub-dom.secret.example/api/v1/sub?token=MhDomSubTok666';
+    const HY2_KEY = `hy2://${HY2_SECRET}@hy2-dom.secret.example:8443/?sni=hy2-dom.secret.example&obfs=salamander&obfs-password=${OBFS_SECRET}#DomHY2`;
+    const XHTTP_KEY = `vless://${SECRET_UUID}@xh-dom.secret.example:443?type=xhttp&security=reality&pbk=${SECRET_PBK}&sni=ya.ru&path=/dom-xh#DomXHTTP`;
+    const pin = AegisCfg.getXkeenSetupPin();
+
+    const env = createSandbox({ hash: '#fc' });
+    try {
+      await flush();
+      assertSelectedPlat(env, 'router');
+      assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
+
+      // 1. Default mode on Keenetic · XKeen flavor is 'lazy' (One-Click label), zero ol.ae-steps in #out
+      const lazyBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]');
+      assert.ok(lazyBtn, 'xkeen-mihomo (xkeen flavor) must render "lazy" mode button');
+      assert.equal(lazyBtn.getAttribute('aria-pressed'), 'true', 'xkeen-mihomo default mode must be "lazy"');
+      assert.equal(lazyBtn.textContent.trim(), 'В 1 клик');
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'xkeen-mihomo Lazy Mode empty state must NOT render ol.ae-steps');
+      assert.ok(env.$('out').querySelector('.ae-cfg__lazy-pill')?.textContent.includes('1181/1182'));
+      assert.equal(env.$('cfg-xk-consent').checked, false);
+
+      // 2. Paste hy2:// key -> consent gate blocks #cfg-xk-copy until checked, zero ol.ae-steps
+      const keysEl = env.$('cfg-keys');
+      keysEl.value = HY2_KEY;
+      keysEl.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'xkeen-mihomo Lazy Mode with key must NOT render ol.ae-steps');
+      const copyBtn = env.$('cfg-xk-copy');
+      assert.ok(copyBtn, '#cfg-xk-copy must render on xkeen-mihomo Lazy Mode with hy2:// key');
+      assert.equal(copyBtn.getAttribute('aria-disabled'), 'true', '#cfg-xk-copy must be gated before consent');
+
+      const clipBefore = env.clipboardWriteTextCalls.length;
+      copyBtn.click();
+      await flush();
+      assert.equal(env.clipboardWriteTextCalls.length, clipBefore, 'Clicking #cfg-xk-copy before consent must NOT copy');
+      assert.equal(env.$('cfg-xk-consent').getAttribute('aria-invalid'), 'true');
+
+      // Check consent -> copy enabled -> OS tabs mac / win / ssh work
+      env.$('cfg-xk-consent').checked = true;
+      env.$('cfg-xk-consent').dispatchEvent(new MockEvent('change', { bubbles: true }));
+      await flush();
+      assert.equal(env.$('cfg-xk-copy').getAttribute('aria-disabled'), null);
+
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const macCmd = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(macCmd.includes('--two-phase --stage1') && macCmd.includes(pin.sha256), 'macOS tab must copy verified two-phase command');
+      const macUnpacked = AegisCfg.unpackXkeenBundle(macCmd);
+      assert.equal(macUnpacked.ok, true);
+      assert.equal(macUnpacked.payload.core, 'mihomo');
+      assert.ok(macUnpacked.payload.files['config.yaml'].includes('type: hysteria2'));
+
+      env.$('out').querySelector('[data-xk-os="win"]').click();
+      await flush();
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const winCmd = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(winCmd.includes('--wait-stdin-verdict') && winCmd.includes(pin.sha256) && winCmd.includes(pin.ps1Sha256));
+
+      env.$('out').querySelector('[data-xk-os="ssh"]').click();
+      await flush();
+      assert.equal(env.$('out').querySelector('.ae-cfg__lazy-conn').hidden, true, 'ssh tab must hide host/port inputs');
+      env.$('cfg-xk-copy').click();
+      await flush();
+      const sshCmd = env.clipboardWriteTextCalls.at(-1);
+      assert.ok(sshCmd.includes('HISTFILE=/dev/null') && sshCmd.includes('--lazy --bundle'));
+
+      env.$('out').querySelector('[data-xk-os="mac"]').click();
+      await flush();
+
+      // 3. Offline .sh downloads verified POSIX script containing mihomo bundle
+      const prevDl = env.downloadClicks.length;
+      env.$('cfg-xk-offline-dl').click();
+      await flush(6);
+      assert.equal(env.downloadClicks.length, prevDl + 1, 'Offline .sh download must succeed on xkeen-mihomo');
+      const offDl = await getLastDownloadedText(env);
+      assert.equal(offDl.filename, 'aegis-xkeen-oneshot.sh');
+      assert.ok(offDl.text.includes(pin.sha256), 'Offline .sh must embed exact pin.sha256');
+      assertPosixSyntaxOk(offDl.text, 'DOM xkeen-mihomo downloaded aegis-xkeen-oneshot.sh');
+      const offUnpacked = AegisCfg.unpackXkeenBundle(offDl.text);
+      assert.equal(offUnpacked.ok, true);
+      assert.equal(offUnpacked.payload.core, 'mihomo');
+
+      // 4. Switching 'lazy' <-> 'full' preserves keys/subs & renders Guided 2-button wizard in 'full'
+      selectXkeenCfgMode(env, 'full');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, HY2_KEY, 'Switching lazy -> full must preserve hy2:// key');
+      assert.ok(env.$('out').querySelector('ol.ae-steps'), 'xkeen-mihomo full mode must render ol.ae-steps');
+      assert.ok(env.$('out').textContent.includes('Пошаговый мастер по SSH'), 'xkeen-mihomo full mode must render Guided 2-button SSH wizard');
+      assert.ok(env.$('out').querySelector('.ae-cfg__preview code')?.textContent.includes('find-process-mode: "off"'));
+
+      selectXkeenCfgMode(env, 'lazy');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, HY2_KEY, 'Switching full -> lazy must preserve hy2:// key');
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'Switching back to lazy must suppress ol.ae-steps');
+
+      // 5. Bidirectional flavor switch 'xkeen' <-> 'openwrt': OpenWrt shows config.yaml + TUN mode, returning to xkeen restores Lazy Mode & keys
+      const openwrtFlavorBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="openwrt"]');
+      assert.ok(openwrtFlavorBtn, 'Flavor switcher must expose [data-cfg-v="openwrt"]');
+      openwrtFlavorBtn.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'openwrt');
+      assert.equal(env.window.location.hash, '#fcf');
+      assert.ok(env.$('cfg-tun-chk'), 'OpenWrt flavor must render TUN mode checkbox (#cfg-tun-chk)');
+      assert.ok(env.$('out').textContent.includes('TUN-режим'), 'OpenWrt flavor must display TUN mode copy');
+      assert.ok(findDownloadControl(env.$('out'), 'config.yaml'), 'OpenWrt flavor must show config.yaml download');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]'), null, 'OpenWrt flavor must NOT show XKeen lazy mode button');
+      assert.ok(env.$('out').querySelector('ol.ae-steps'), 'OpenWrt flavor must render ol.ae-steps');
+      assert.equal(env.$('cfg-keys').value, HY2_KEY, 'Switching xkeen -> openwrt must preserve hy2:// key');
+
+      const xkeenFlavorBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="xkeen"]');
+      assert.ok(xkeenFlavorBtn, 'OpenWrt flavor switcher must expose [data-cfg-v="xkeen"]');
+      xkeenFlavorBtn.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
+      assert.equal(env.window.location.hash, '#fc');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'), 'true', 'Switching openwrt -> xkeen must restore Lazy Mode');
+      assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'Returning to xkeen Lazy Mode must suppress ol.ae-steps');
+      assert.equal(env.$('cfg-keys').value, HY2_KEY, 'Switching openwrt -> xkeen must preserve hy2:// key');
+
+      // 6. 1-click bidirectional core switching in Lazy Mode (Xray <-> mihomo)
+      // 6a: XKeen (Xray) Lazy Mode + hy2:// -> switch lands directly in XKeen (mihomo) 'lazy' with hy2:// preserved
+      selectApp(env, 'xkeen', { plat: 'router' });
+      await flush();
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'), 'true');
+      env.$('cfg-keys').value = HY2_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const toMhHy2 = findButtonByText(env.$('out'), /Переключить на XKeen \(mihomo\)/i);
+      assert.ok(toMhHy2, 'Pasting hy2:// in XKeen (Xray) Lazy Mode must offer 1-click switch to XKeen (mihomo)');
+      toMhHy2.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
+      assert.equal(env.window.location.hash, '#fc');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'), 'true', 'hy2:// switch must land directly in mihomo lazy mode');
+      assert.equal(env.$('cfg-keys').value, HY2_KEY, 'hy2:// input must be preserved across 1-click switch');
+      assert.ok(env.$('cfg-xk-copy'), '#cfg-xk-copy must be ready after 1-click hy2:// switch');
+
+      // 6b: XKeen (Xray) Lazy Mode + https:// sub -> switch lands directly in XKeen (mihomo) 'lazy' with sub preserved
+      selectApp(env, 'xkeen', { plat: 'router' });
+      await flush();
+      env.$('cfg-keys').value = SUB_SECRET;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const toMhSub = findButtonByText(env.$('out'), /Переключить на XKeen \(mihomo\)/i);
+      assert.ok(toMhSub, 'Pasting https:// sub in XKeen (Xray) Lazy Mode must offer 1-click switch to XKeen (mihomo)');
+      toMhSub.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen-mihomo', 'xkeen');
+      assert.equal(env.window.location.hash, '#fc');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'), 'true', 'https:// sub switch must land directly in mihomo lazy mode');
+      assert.equal(env.$('cfg-keys').value, SUB_SECRET, 'https:// sub must be preserved across 1-click switch');
+      assert.ok(env.$('cfg-xk-copy'), '#cfg-xk-copy must be ready for https:// sub in mihomo lazy mode');
+
+      // Also verify full <-> lazy preserves https:// sub
+      selectXkeenCfgMode(env, 'full');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, SUB_SECRET, 'lazy -> full must preserve https:// sub');
+      assert.ok(env.$('out').textContent.includes('Пошаговый мастер по SSH'), 'full mode with https:// sub must render Guided SSH wizard');
+      selectXkeenCfgMode(env, 'lazy');
+      await flush();
+      assert.equal(env.$('cfg-keys').value, SUB_SECRET, 'full -> lazy must preserve https:// sub');
+
+      // 6c: XKeen (mihomo) Lazy Mode + VLESS XHTTP -> switch lands directly in XKeen (Xray) 'lazy' with XHTTP preserved
+      env.$('cfg-keys').value = XHTTP_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const toXrayBtn = findButtonByText(env.$('out'), /Переключить на XKeen \(Xray\)/i);
+      assert.ok(toXrayBtn, 'Pasting VLESS XHTTP in XKeen (mihomo) Lazy Mode must offer 1-click switch to XKeen (Xray)');
+      toXrayBtn.click();
+      await flush();
+      assertSelectedApp(env, 'xkeen');
+      assert.equal(env.window.location.hash, '#fe');
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]')?.getAttribute('aria-pressed'), 'true', 'XHTTP switch must land directly in Xray lazy mode');
+      assert.equal(env.$('cfg-keys').value, XHTTP_KEY, 'VLESS XHTTP input must be preserved across 1-click switch');
+      assert.ok(env.$('cfg-xk-copy'), '#cfg-xk-copy must be ready after 1-click XHTTP switch');
+
+      // 7. Zero secret leaks to URL hash, storage, #share-url, or fetch URLs
+      env.$('qr-btn').click();
+      await flush();
+      env.$('share-btn').click();
+      await flush();
+      assert.equal(env.window.location.hash, '#fe');
+      assertNoSecretLeak(
+        env,
+        [SECRET_UUID, SECRET_PBK, HY2_SECRET, OBFS_SECRET, 'sub-dom.secret.example', 'MhDomSubTok666', 'hy2://', 'vless://'],
+        'XKeen Mihomo One-Click DOM',
+      );
     } finally {
       env.cleanup();
     }

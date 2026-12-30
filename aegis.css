@@ -968,7 +968,7 @@ button.ae-cfg__dl-main { justify-content: center; }
 .ae-insp__lists .gx-chip--tag { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
 .ae-insp__lists .gx-chip--accent { box-shadow: inset 0 0 0 1px var(--accent); }
 .ae-insp__lists .gx-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-[data-device="phone"] .ae-insp__lists .gx-chip { height: auto; min-height: 40px; padding: 6px 10px; }
+[data-device="phone"] .ae-insp__lists .gx-chip { height: auto; min-height: 40px; min-width: 40px; justify-content: center; padding: 6px 10px; }
 .ae-insp__hint { margin: 0; color: var(--text-2); }
 .ae-insp__res { display: grid; gap: 12px; min-width: 0; }
 .ae-insp__more { margin-top: 4px; justify-self: start; }
@@ -979,7 +979,7 @@ button.ae-cfg__dl-main { justify-content: center; }
 .ae-sites__chips .gx-chip--tag { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
 .ae-sites__chips .gx-chip--warning { background: var(--warning-soft); color: var(--warning-text); box-shadow: none; }
 .ae-sites__chips .gx-chip--warning:hover { color: var(--warning-text); box-shadow: inset 0 0 0 1px var(--warning); }
-[data-device="phone"] .ae-sites__chips .gx-chip { height: auto; min-height: 40px; padding: 6px 10px; }
+[data-device="phone"] .ae-sites__chips .gx-chip { height: auto; min-height: 40px; min-width: 40px; justify-content: center; padding: 6px 10px; }
 
 /* ── Permanent Presets Hub inside #stats-card (#presets-hub-slot / .ae-hub) ─ */
 #presets-hub-slot { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
@@ -1160,6 +1160,8 @@ button.ae-cfg__dl-main { justify-content: center; }
 /* Phone: after ✕ the tab waits bottom-left like iwtsy («язычок … вниз-влево»), above the «Правила готовы» bar. */
 [data-device="phone"] .ae-dog-tab { top: auto; right: auto; left: 0; bottom: calc(80px + env(safe-area-inset-bottom, 0px)); padding: 0 3px 0 0;
   border-left: 0; border-right: 2px solid var(--club-lime); border-radius: 0 10px 10px 0; }
+/* Expand phone touch target to 40x44px (padding box is 30x40px inside 2px borders) without widening the visual tab. */
+[data-device="phone"] .ae-dog-tab::after { content: ""; position: absolute; inset: -2px -10px -2px 0; }
 
 .ae-dog-mini { position: fixed; left: 12px; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); z-index: 55; width: 48px; height: 48px; pointer-events: none; }
 .ae-dog-mini .ae-face { display: block; width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--club-lime); background-color: var(--club-purple);
@@ -1172,8 +1174,8 @@ button.ae-cfg__dl-main { justify-content: center; }
 }
 .ae-dog-mini__x { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
   background: var(--surface-3); color: var(--foreground); font: 600 11px/1 var(--font); cursor: pointer; box-shadow: 0 0 0 2px var(--background); }
-/* a bigger invisible hit area for the 20 px ✕ without overlapping #jump */
-.ae-dog-mini__x::after { content: ""; position: absolute; inset: -10px -4px -10px -10px; }
+/* a bigger invisible hit area for the 20 px ✕ (40x40px) without overlapping #jump */
+.ae-dog-mini__x::after { content: ""; position: absolute; inset: -10px -8px -10px -12px; }
 
 @keyframes dogbob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 @keyframes dognod { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-6deg); } 65% { transform: rotate(5deg); } }

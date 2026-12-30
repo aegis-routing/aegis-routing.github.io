@@ -65,11 +65,11 @@ const APPS = {
     docs: [['WireGuard', 'https://www.wireguard.com/quickstart/'], ['AmneziaWG', 'https://docs.amnezia.org/documentation/amnezia-wg'],
       ['man wg-quick', 'https://git.zx2c4.com/wireguard-tools/about/src/man/wg-quick.8'],
       ['код wg-quick', 'https://github.com/WireGuard/wireguard-tools/blob/ba8556ce45c230906041a1a04450b7b638057917/src/wg-quick/linux.bash#L168-L180']] },
-  xkeen: { side: 'r', label: 'XKeen (Xray)', hint: '03_inbounds, 04_outbounds, 05_routing, 02_dns, xkeen.json', acts: ['direct', 'block'],
+  xkeen: { side: 'r', label: 'XKeen (Xray)', hint: 'автоустановка в 1 клик или 03_inbounds, 04_outbounds, 05_routing, 02_dns, xkeen.json', acts: ['direct', 'block'],
     docs: [['XKeen GitHub', 'https://github.com/jameszeroX/XKeen'],
       ['XKeen: пути на роутере', 'https://github.com/jameszeroX/XKeen/blob/main/docs/runtime-paths.md'],
       ['XKeen: команды', 'https://github.com/jameszeroX/XKeen/blob/main/docs/commands.md']] },
-  'xkeen-mihomo': { side: 'r', label: 'XKeen / OpenWrt (mihomo)', hint: 'готовый config.yaml', acts: ['direct', 'block'],
+  'xkeen-mihomo': { side: 'r', label: 'XKeen / OpenWrt (mihomo)', hint: 'автоустановка в 1 клик или config.yaml', acts: ['direct', 'block'],
     docs: [['XKeen GitHub', 'https://github.com/jameszeroX/XKeen'],
       ['Документация mihomo', 'https://wiki.metacubex.one/en/'],
       ['Nikki для OpenWrt', 'https://github.com/nikkinikki-org/OpenWrt-nikki']] },
@@ -158,8 +158,8 @@ const CATALOG = {
     { app: 'amnezia', title: 'AmneziaVPN', fmt: 'список адресов (.json)', icon: 'assets/apps/amneziavpn.png', extLabel: 'GitHub', extUrl: 'https://github.com/amnezia-vpn/amnezia-client/releases' },
   ],
   router: [
-    { app: 'xkeen', brand: 'keenetic', title: 'Keenetic / Netcraze · XKeen (Xray)', fmt: '03_inbounds, 04_outbounds, 05_routing, 02_dns + xkeen.json', icon: 'assets/apps/xkeen.png', rec: true, extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
-    { app: 'xkeen-mihomo', brand: 'keenetic', flavor: 'xkeen', title: 'Keenetic / Netcraze · XKeen (mihomo)', fmt: 'готовый файл config.yaml для /opt/etc/mihomo/', icon: 'assets/apps/xkeen.png', extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
+    { app: 'xkeen', brand: 'keenetic', title: 'Keenetic / Netcraze · XKeen (Xray)', fmt: 'автоустановка в 1 клик или 03_inbounds, 04_outbounds, 05_routing, 02_dns + xkeen.json', icon: 'assets/apps/xkeen.png', rec: true, extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
+    { app: 'xkeen-mihomo', brand: 'keenetic', flavor: 'xkeen', title: 'Keenetic / Netcraze · XKeen (mihomo)', fmt: 'автоустановка в 1 клик или config.yaml для /opt/etc/mihomo/', icon: 'assets/apps/xkeen.png', extLabel: 'GitHub', extUrl: 'https://github.com/jameszeroX/XKeen' },
     { app: 'xkeen-mihomo', brand: 'openwrt', flavor: 'openwrt', title: 'OpenWrt · Nikki / OpenClash (mihomo)', fmt: 'готовый файл config.yaml (TUN / TProxy)', icon: 'assets/apps/openwrt.png', extLabel: 'GitHub', extUrl: 'https://github.com/nikkinikki-org/OpenWrt-nikki' },
     { app: 'openwrt-xray', brand: 'openwrt', title: 'OpenWrt · Xray (PassWall2 / luci-app-xray)', fmt: 'конфигуратор config.json, правила PassWall2 + автообновление .dat', icon: 'assets/apps/openwrt.png', extLabel: 'PassWall2', extUrl: 'https://github.com/xiaorouji/openwrt-passwall2' },
     { app: 'v2raya', brand: 'openwrt', title: 'OpenWrt · v2rayA (RoutingA)', fmt: 'автообновление по URL раз в 24 ч или .dat + cron', icon: 'assets/apps/v2raya.png', extLabel: 'v2rayA', extUrl: 'https://v2raya.org/en/docs/prologue/installation/openwrt/' },
@@ -257,6 +257,7 @@ const cfgState = {
   rawKeys: '',
   masked: false,
   xkeenMode: 'lazy',
+  xkeenMihomoMode: 'lazy',
   xkeenScope: 'device',
   xkeenOs: detectLazyOs(),
   xkeenHost: '192.168.1.1',
@@ -1727,6 +1728,9 @@ function switchCorePreserveKeys(targetPlat, targetApp, targetFlavor, targetModeK
   if (targetModeKey === 'xray') cfgState.xrayMode = 'full';
   else if (targetModeKey === 'mihomo') cfgState.mihomoMode = 'full';
   else if (targetModeKey === 'xkeen') cfgState.xkeenMode = 'lazy';
+  else if (targetModeKey === 'xkeen-mihomo' || targetApp === 'xkeen-mihomo') {
+    if ((targetFlavor || st.xkeenMihomo) === 'xkeen') cfgState.xkeenMihomoMode = 'lazy';
+  }
   else if (targetModeKey === 'openwrt-xray') cfgState.openwrtXrayMode = 'full';
   else if (targetModeKey === 'podkop') cfgState.podkopMode = 'full';
   if (!APPS[st.app].acts.includes(st.act)) st.act = APPS[st.app].acts[0];
@@ -1737,6 +1741,14 @@ function getLocalSetupUrl() {
   if (!IS_LOCAL || typeof location === 'undefined' || !location.href) return '';
   try {
     return new URL('scripts/aegis-xkeen-setup.sh', location.href).href;
+  } catch (e) {
+    return '';
+  }
+}
+function getLocalPs1Url() {
+  if (!IS_LOCAL || typeof location === 'undefined' || !location.href) return '';
+  try {
+    return new URL('scripts/aegis-opkg-bootstrap.ps1', location.href).href;
   } catch (e) {
     return '';
   }
@@ -1768,6 +1780,562 @@ function cfgSubopt(label, attrName, opts, currentVal, hint, onSelect) {
     el('div', { class: 'gx-seg', role: 'group', 'aria-labelledby': lblId, 'aria-describedby': hintEl ? hintId : null }, btns),
     hintEl);
 }
+function buildGuidedWizardDetails(guidedRes) {
+  const guidedBoot = guidedRes && typeof guidedRes.guidedBootstrapCmd === 'string' ? guidedRes.guidedBootstrapCmd : '';
+  const guidedBdl = guidedRes && typeof guidedRes.guidedBundle === 'string'
+    ? guidedRes.guidedBundle
+    : (guidedRes && guidedRes.guidedBundle && typeof guidedRes.guidedBundle.text === 'string' ? guidedRes.guidedBundle.text : '');
+  if (!guidedRes || !guidedRes.ok || !guidedBoot || !guidedBdl) return null;
+  return el('details', { class: 'ae-full' },
+    el('summary', {}, 'Пошаговый мастер по SSH (2 кнопки с подтверждением шагов)'),
+    el('div', { class: 'ae-cfg__lazy-det' },
+      el('p', { class: 'ae-cfg__lazy-note' }, 'Шаг 1 — запустите мастер на роутере по SSH; шаг 2 — вставьте скрытый пакет конфига по запросу мастера.'),
+      el('div', { class: 'ae-cfg__lazy-acts' },
+        copyBtn('1. Команда запуска мастера', () => guidedBoot, 'ga-btn ga-btn--tertiary ga-btn--sm'),
+        copyBtn('2. Пакет конфига', () => guidedBdl, 'ga-btn ga-btn--tertiary ga-btn--sm'))));
+}
+function buildXkeenLazyPanel(cfg, core, head, lists, my) {
+  const isMihomo = core === 'mihomo';
+  const xkeenCron = CRON.m + ' ' + CRON.h + ' * * *';
+  const localSetupUrl = getLocalSetupUrl();
+  const localPs1Url = getLocalPs1Url();
+  const outBox = el('div', { class: 'ae-cfg__out' });
+
+  // Lazy Mode always uses Hybrid (TCP+UDP) and entwareMark 0 so router Web UI port 443 is never touched.
+  const lazyPill = el('div', { class: 'ae-cfg__lazy-pill' },
+    icon('shield', true),
+    el('span', {}, isMihomo
+      ? 'Hybrid (TCP+UDP · 1181/1182) · порт 443 админки не трогается'
+      : 'Hybrid (TCP+UDP) · порт 443 админки не трогается'));
+
+  let inlineAlert = null;
+  if (!isMihomo && st.xray === 'inline') {
+    const swGeoBtn = el('button', {
+      type: 'button',
+      id: 'cfg-xk-switch-ext',
+      class: 'ga-btn ga-btn--primary ga-btn--sm',
+    }, 'Переключить на «Файлы geo (.dat)»');
+    swGeoBtn.addEventListener('click', () => {
+      st.xray = 'ext';
+      render();
+    });
+    inlineAlert = alBtns(
+      'warning',
+      'warn',
+      'Режим «Правило целиком» не подходит для быстрой вставки:',
+      [swGeoBtn],
+      'inline-списки слишком велики для вставки в терминал. Переключитесь на «Файлы geo (.dat)» — или ниже доступен офлайн-скрипт .sh.',
+    );
+  }
+
+  const ta = el('textarea', {
+    id: 'cfg-keys',
+    class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
+    rows: '3',
+    placeholder: isMihomo
+      ? 'Вставьте VPN-ключ (vless://, hy2://, ss://…) или подписку https://'
+      : 'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    'aria-label': isMihomo
+      ? 'Ключи VPN или подписка для автоустановки XKeen (mihomo)'
+      : 'Ключи VPN для автоустановки XKeen',
+  });
+  ta.value = cfgState.rawKeys;
+  ta.addEventListener('input', () => {
+    cfgState.rawKeys = ta.value;
+    updateXkeenLazy(false);
+  });
+  const fieldBlock = el('div', { class: 'ae-cfg__field' }, ta);
+  const barBlock = cfgMaskControls(ta, () => {
+    cfgState.rawKeys = '';
+    ta.value = '';
+    updateXkeenLazy(false);
+  });
+
+  const makeScopeHint = (scope) => {
+    const h = scope === 'all'
+      ? al('warning', 'warn', '', 'Весь домашний трафик пойдёт через XKeen (без политики xkeen).')
+      : el('span', { class: 'gx-hint' }, 'Определит ваше устройство по SSH и добавит его в политику xkeen.');
+    h.setAttribute('id', 'subopt-xk-scope-h');
+    return h;
+  };
+  let scopeHintNode = makeScopeHint(cfgState.xkeenScope);
+  const scopeSubopt = cfgSubopt('Кого пускать через VPN', 'xk-scope', [
+    ['device', 'Только это устройство'],
+    ['all', 'Весь дом'],
+  ], cfgState.xkeenScope, scopeHintNode, (v) => {
+    cfgState.xkeenScope = v;
+    for (const b of scopeSubopt.querySelectorAll('[data-xk-scope]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.xkScope === v));
+    }
+    scopeHintNode.remove();
+    scopeHintNode = makeScopeHint(v);
+    scopeSubopt.append(scopeHintNode);
+    updateXkeenLazy(false);
+  });
+
+  const hostInp = el('input', {
+    type: 'text',
+    id: 'cfg-xk-host',
+    class: 'gx-input gx-input--mono ae-cfg__txtin',
+    placeholder: '192.168.1.1',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    'aria-label': 'IP роутера',
+  });
+  hostInp.value = cfgState.xkeenHost;
+  hostInp.addEventListener('input', () => {
+    cfgState.xkeenHost = hostInp.value;
+    updateXkeenLazy(false);
+  });
+
+  const portInp = el('input', {
+    type: 'text',
+    id: 'cfg-xk-port',
+    class: 'gx-input gx-input--mono ae-cfg__txtin',
+    placeholder: '222',
+    inputmode: 'numeric',
+    maxlength: '5',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    'aria-label': 'SSH-порт роутера',
+  });
+  portInp.value = cfgState.xkeenPort;
+  portInp.addEventListener('input', () => {
+    cfgState.xkeenPort = portInp.value;
+    updateXkeenLazy(false);
+  });
+
+  const connRow = el('div', { class: 'ae-cfg__lazy-conn', hidden: cfgState.xkeenOs === 'ssh' ? '' : null },
+    el('label', { class: 'ae-cfg__lazy-field', for: 'cfg-xk-host' },
+      el('span', { class: 'ae-cfg__opt-lbl' }, 'IP роутера'),
+      hostInp),
+    el('label', { class: 'ae-cfg__lazy-field', for: 'cfg-xk-port' },
+      el('span', { class: 'ae-cfg__opt-lbl' }, 'SSH-порт'),
+      portInp));
+
+  const osSubopt = cfgSubopt('Куда вставите команду', 'xk-os', [
+    ['mac', 'macOS\u00a0/ Linux'],
+    ['win', 'Windows (PowerShell)'],
+    ['ssh', 'Телефон / уже в SSH'],
+  ], cfgState.xkeenOs, null, (v) => {
+    cfgState.xkeenOs = v;
+    for (const b of osSubopt.querySelectorAll('[data-xk-os]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.xkOs === v));
+    }
+    connRow.hidden = v === 'ssh';
+    if (v !== 'ssh') connRow.removeAttribute('hidden');
+    updateXkeenLazy(false);
+  });
+
+  let activeCopyBtn = null;
+  let activeClearClipBtn = null;
+  let activeConsentHint = null;
+  const syncConsentUi = () => {
+    const okConsent = Boolean(cfgState.xkeenConsent);
+    if (okConsent) consentChk.removeAttribute('aria-invalid');
+    if (activeCopyBtn) {
+      if (okConsent) {
+        activeCopyBtn.removeAttribute('aria-disabled');
+        activeCopyBtn.removeAttribute('title');
+        activeCopyBtn.removeAttribute('aria-describedby');
+      } else {
+        activeCopyBtn.setAttribute('aria-disabled', 'true');
+        activeCopyBtn.setAttribute('title', 'Отметьте согласие выше');
+        activeCopyBtn.setAttribute('aria-describedby', 'cfg-xk-consent-hint');
+      }
+    }
+    if (activeClearClipBtn) {
+      const strongClear = okConsent || Boolean(cfgState.xkeenCopied);
+      activeClearClipBtn.classList.toggle('ga-btn--tertiary', strongClear);
+      activeClearClipBtn.classList.toggle('ga-btn--ghost', !strongClear);
+    }
+    if (activeConsentHint) {
+      activeConsentHint.hidden = okConsent;
+      if (!okConsent) activeConsentHint.removeAttribute('hidden');
+    }
+  };
+
+  const consentChk = el('input', { type: 'checkbox', id: 'cfg-xk-consent' });
+  consentChk.checked = Boolean(cfgState.xkeenConsent);
+  consentChk.addEventListener('change', () => {
+    cfgState.xkeenConsent = consentChk.checked;
+    syncConsentUi();
+  });
+  const consentRow = el('label', { class: 'gx-check' },
+    consentChk,
+    el('span', {}, isMihomo
+      ? 'Установить XKeen (mihomo) и правила Aegis на роутер, включить автозапуск и автообновление (с автооткатом при сбое)'
+      : 'Установить XKeen и правила Aegis на роутер, включить автозапуск и автообновление (с автооткатом при сбое)'));
+
+  const lazyOpts = el('div', { class: 'ae-cfg__lazy-opts' }, scopeSubopt, osSubopt, connRow, consentRow);
+
+  function updateXkeenLazy(freshInline) {
+    if (my !== gen) return;
+    activeCopyBtn = null;
+    activeClearClipBtn = null;
+    activeConsentHint = null;
+
+    const sshErrors = [];
+    const needConn = cfgState.xkeenOs !== 'ssh';
+    if (needConn && typeof cfg.normalizeRouterHost === 'function') {
+      const hCheck = cfg.normalizeRouterHost(cfgState.xkeenHost);
+      hostInp.setAttribute('aria-invalid', String(!hCheck.ok));
+      if (!hCheck.ok && hCheck.error) sshErrors.push(hCheck.error);
+    } else {
+      hostInp.removeAttribute('aria-invalid');
+    }
+    if (needConn && typeof cfg.normalizeRouterPort === 'function') {
+      const pCheck = cfg.normalizeRouterPort(cfgState.xkeenPort);
+      portInp.setAttribute('aria-invalid', String(!pCheck.ok));
+      if (!pCheck.ok && pCheck.error) sshErrors.push(pCheck.error);
+    } else {
+      portInp.removeAttribute('aria-invalid');
+    }
+
+    if (!cfgState.rawKeys.trim()) {
+      const blocks = [
+        el('div', { class: 'ae-cfg__lazy-empty' },
+          icon('info', true),
+          el('span', {}, isMihomo
+            ? '1. Вставьте ключ или подписку выше → 2. Отметьте согласие → 3. Скопируйте команду установки.'
+            : '1. Вставьте ключ выше → 2. Отметьте согласие → 3. Скопируйте команду установки.')),
+        sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null,
+      ];
+      outBox.replaceChildren(...blocks.filter(Boolean));
+      return;
+    }
+
+    const isInline = !isMihomo && st.xray === 'inline';
+    const inlineKey = lists.join(',') + '|' + (st.dom ? 1 : 0) + '|' + (st.ip ? 1 : 0);
+    let inlineData = null;
+    if (isInline) {
+      if (!freshInline && inlineCache.has(inlineKey)) {
+        inlineData = inlineCache.get(inlineKey);
+      } else {
+        outBox.replaceChildren(el('p', { class: 'ae-loading' }, 'Собираю inline-списки для офлайн-скрипта XKeen…'));
+        loadInlineData(lists, st.dom, st.ip, freshInline).then(() => {
+          if (my !== gen) return;
+          updateXkeenLazy(false);
+        }).catch(() => {
+          if (my !== gen) return;
+          const retry = retryBtn(() => {
+            if (my !== gen) return;
+            inlineCache.delete(inlineKey);
+            updateXkeenLazy(true);
+          });
+          outBox.replaceChildren(alBtns('plain', 'info', '', [retry], 'Не удалось скачать списки для inline-режима. Повторите попытку или выберите «Файлы geo».'));
+        });
+        return;
+      }
+    }
+
+    const extracted = cfg.extractInputs(cfgState.rawKeys);
+    const oneshotOpts = {
+      core,
+      nodes: extracted.nodes,
+      subs: extracted.subs,
+      lists,
+      act: st.act,
+      dom: st.dom,
+      ip: st.ip,
+      dns: st.dns,
+      dnsProviders: DNS_PROVIDERS,
+      ruDns: RU_DNS,
+      entwareMark: 0,
+      pubBase: PUB,
+      scope: cfgState.xkeenScope,
+      routerHost: needConn ? cfgState.xkeenHost : '192.168.1.1',
+      routerPort: needConn ? cfgState.xkeenPort : '222',
+      autoUpdate: true,
+      autoStart: true,
+      cron: xkeenCron,
+      localSetupUrl,
+      localPs1Url,
+    };
+    if (!isMihomo) {
+      oneshotOpts.inlineData = inlineData;
+      oneshotOpts.inboundMode = 'hybrid';
+      oneshotOpts.outboundTagFallback = cfgState.outboundTag.trim() || 'vless-reality';
+    }
+    const oneshot = cfg.buildXkeenOneshot(oneshotOpts);
+
+    let switchSpec = null;
+    if (isMihomo) {
+      if (oneshot.suggestCore === 'xray') {
+        switchSpec = {
+          lead: 'Нужно ядро Xray.',
+          body: 'mihomo не поддерживает транспорт XHTTP/SplitHTTP — переключитесь в один клик, ваш ключ сохранится.',
+          btnLabel: 'Переключить на XKeen (Xray)',
+          onSwitch: () => switchCorePreserveKeys('router', 'xkeen', null, 'xkeen'),
+        };
+      }
+    } else if (oneshot.suggestCore === 'mihomo' || extracted.subs.length > 0) {
+      switchSpec = {
+        lead: 'Нужно ядро mihomo.',
+        body: 'Xray не поддерживает Hysteria2, TUIC, h2 и URL-подписки — переключитесь в один клик, ваш ключ сохранится.',
+        btnLabel: 'Переключить на XKeen (mihomo)',
+        onSwitch: () => switchCorePreserveKeys('router', 'xkeen-mihomo', 'xkeen'),
+      };
+    }
+
+    const sshErrBlock = sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null;
+    const suppressEmptyFallback = isMihomo && extracted.nodes.length === 0 && extracted.subs.length === 0 && extracted.errors.length > 0;
+    const coreErrors = suppressEmptyFallback
+      ? []
+      : (oneshot.errors || []).filter((e) => {
+        const msg = typeof e === 'string' ? e : (e && e.reason ? e.reason : '');
+        return msg && !sshErrors.includes(msg);
+      });
+
+    const ready = isMihomo
+      ? Boolean(oneshot.ok && oneshot.hasProxies)
+      : Boolean(oneshot.ok && Array.isArray(oneshot.validNodes) && oneshot.validNodes.length > 0);
+    const oneshotWarns = (ready || !extracted.errors.length) ? (oneshot.warnings || []) : [];
+    const blocks = [
+      cfgNodeChips(cfg, oneshot.validNodes, isMihomo ? oneshot.validSubs : []),
+      sshErrBlock,
+      ...cfgDiagBlocks(extracted.errors, coreErrors, [...extracted.warnings, ...oneshotWarns], switchSpec),
+    ];
+
+    if (ready) {
+      const selectedCmd = cfgState.xkeenOs === 'win'
+        ? (oneshot.windowsPsCmd || '')
+        : (cfgState.xkeenOs === 'ssh' ? (oneshot.routerSshCmd || '') : (oneshot.macosLinuxCmd || ''));
+
+      let previewDetails = null;
+      if (!isInline) {
+        previewDetails = el('details', { class: 'ae-full' },
+          el('summary', {}, 'Посмотреть команду'),
+          el('div', { class: 'gx-code' }, el('code', {}, selectedCmd)));
+
+        const copyIc = icon('copy', false);
+        const copyTxt = el('span', {}, 'Скопировать автоустановку');
+        const copyLazyBtn = el('button', {
+          type: 'button',
+          id: 'cfg-xk-copy',
+          class: 'ga-btn ga-btn--primary',
+        }, copyIc, copyTxt);
+        let copyTimer = 0;
+        let copyBusy = false;
+        copyLazyBtn.addEventListener('click', () => {
+          if (!cfgState.xkeenConsent) {
+            clearTimeout(copyTimer);
+            consentChk.setAttribute('aria-invalid', 'true');
+            copyIc.className = iconCls('warn', false);
+            copyTxt.textContent = 'Отметьте согласие выше';
+            if (typeof consentRow.scrollIntoView === 'function') {
+              consentRow.scrollIntoView({ block: 'nearest' });
+            }
+            if (typeof consentChk.focus === 'function') consentChk.focus();
+            copyTimer = setTimeout(() => {
+              copyIc.className = iconCls('copy', false);
+              copyTxt.textContent = 'Скопировать автоустановку';
+            }, 2000);
+            return;
+          }
+          if (copyBusy) return;
+          copyBusy = true;
+          clearTimeout(copyTimer);
+          const cmdText = String(selectedCmd || '');
+          if (!cmdText || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+            copyBusy = false;
+            if (previewDetails) previewDetails.open = true;
+            copyTxt.textContent = 'Не вышло — откройте команду ниже';
+            copyTimer = setTimeout(() => {
+              copyIc.className = iconCls('copy', false);
+              copyTxt.textContent = 'Скопировать автоустановку';
+            }, 2400);
+            return;
+          }
+          // Call navigator.clipboard.writeText synchronously inside click handler for Safari activation.
+          Promise.resolve(navigator.clipboard.writeText(cmdText)).then(() => {
+            cfgState.xkeenCopied = true;
+            syncConsentUi();
+            copyLazyBtn.classList.add('is-done');
+            copyIc.className = iconCls('check', false);
+            copyTxt.textContent = 'Скопировано';
+          }, () => {
+            copyLazyBtn.classList.remove('is-done');
+            if (previewDetails) previewDetails.open = true;
+            copyTxt.textContent = 'Не вышло — откройте команду ниже';
+          }).finally(() => {
+            copyBusy = false;
+            copyTimer = setTimeout(() => {
+              copyLazyBtn.classList.remove('is-done');
+              copyIc.className = iconCls('copy', false);
+              copyTxt.textContent = 'Скопировать автоустановку';
+            }, 2000);
+          });
+        });
+
+        const clearIc = icon('xmark', false);
+        const clearTxt = el('span', {}, 'Очистить буфер');
+        const clearClipBtn = el('button', {
+          type: 'button',
+          id: 'cfg-xk-clear-clip',
+          class: 'ga-btn ' + ((cfgState.xkeenConsent || cfgState.xkeenCopied) ? 'ga-btn--tertiary' : 'ga-btn--ghost'),
+        }, clearIc, clearTxt);
+        let clearTimer = 0;
+        clearClipBtn.addEventListener('click', () => {
+          clearTimeout(clearTimer);
+          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+            clearTxt.textContent = 'Не удалось очистить';
+            clearTimer = setTimeout(() => {
+              clearIc.className = iconCls('xmark', false);
+              clearTxt.textContent = 'Очистить буфер';
+            }, 2000);
+            return;
+          }
+          Promise.resolve(navigator.clipboard.writeText(' ')).then(() => {
+            clearClipBtn.classList.add('is-done');
+            clearIc.className = iconCls('check', false);
+            clearTxt.textContent = 'Буфер очищен';
+          }, () => {
+            clearClipBtn.classList.remove('is-done');
+            clearTxt.textContent = 'Не удалось очистить';
+          }).finally(() => {
+            clearTimer = setTimeout(() => {
+              clearClipBtn.classList.remove('is-done');
+              clearIc.className = iconCls('xmark', false);
+              clearTxt.textContent = 'Очистить буфер';
+            }, 2000);
+          });
+        });
+
+        const consentHint = el('p', {
+          id: 'cfg-xk-consent-hint',
+          class: 'ae-cfg__lazy-note ae-cfg__lazy-note--warn',
+        }, 'Отметьте согласие выше, чтобы скопировать команду.');
+        activeCopyBtn = copyLazyBtn;
+        activeClearClipBtn = clearClipBtn;
+        activeConsentHint = consentHint;
+        syncConsentUi();
+
+        const actsRow = el('div', { class: 'ae-cfg__lazy-acts' }, copyLazyBtn, clearClipBtn);
+        const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Историю буфера ОС (Win+V, Maccy) очистите отдельно');
+        const prereqLead = cfgState.xkeenOs === 'ssh'
+          ? 'До запуска (1 раз в роутере): '
+          : 'До запуска в роутере: ';
+        const prereqBody = cfgState.xkeenOs === 'ssh'
+          ? 'включены OPKG, SSH (порт 222) и модули Netfilter.'
+          : 'компоненты OPKG и Netfilter + диск ext4 (или встроенная память ≥ 90 МБ). Если Entware ещё не развёрнут — скрипт установит его сам.';
+        const step1Text = cfgState.xkeenOs === 'win'
+          ? '1. Вставьте команду в PowerShell: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).'
+          : (cfgState.xkeenOs === 'ssh'
+            ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
+            : '1. Вставьте команду в Терминал: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).');
+        const step2Text = cfgState.xkeenOs === 'ssh'
+          ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
+          : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).';
+        const microSteps = el('div', { class: 'ae-cfg__lazy-steps' },
+          el('p', { class: 'ae-cfg__lazy-prereq' },
+            el('b', {}, prereqLead),
+            prereqBody),
+          el('ul', { class: 'ae-cfg__lazy-list' },
+            el('li', {}, step1Text),
+            el('li', {}, step2Text)));
+
+        blocks.push(actsRow, consentHint, clipNote, microSteps, previewDetails);
+      }
+
+      // Details #2: Offline PC script fallback (auto-opened when Xray st.xray === 'inline').
+      const offName = oneshot.offlineScriptName || 'aegis-xkeen-oneshot.sh';
+      const offStatus = el('div', { class: 'ae-contents' });
+      const offBtn = el('button', {
+        type: 'button',
+        id: 'cfg-xk-offline-dl',
+        class: 'ga-btn ga-btn--tertiary ga-btn--sm',
+      }, icon('download', true), 'Скачать ' + offName);
+      let offBusy = false;
+      const runOfflineDownload = async () => {
+        if (offBusy) return;
+        offBusy = true;
+        offBtn.setAttribute('aria-busy', 'true');
+        offStatus.replaceChildren();
+        try {
+          const r = await fetchWithTimeout(XKEEN_SETUP_REL);
+          if (!r || !r.ok) throw new Error('HTTP ' + (r ? r.status : 'network'));
+          const setupText = await r.text();
+          if (typeof oneshot.buildOfflineScript !== 'function') throw new Error('offline builder unavailable');
+          const offlineScript = oneshot.buildOfflineScript(setupText);
+          if (!offlineScript) throw new Error('SHA-256 mismatch for aegis-xkeen-setup.sh');
+          downloadTextFile(offName, offlineScript, 'text/x-shellscript;charset=utf-8');
+        } catch (e) {
+          if (my !== gen) return;
+          const retry = retryBtn(() => runOfflineDownload());
+          const errMsg = e && /SHA-256/i.test(String(e.message || ''))
+            ? 'Контрольная сумма SHA-256 шаблона ./scripts/aegis-xkeen-setup.sh не совпала (подмена или устаревший кэш). Обновите страницу и повторите.'
+            : 'Не удалось скачать шаблон ./scripts/aegis-xkeen-setup.sh. Проверьте сеть и повторите.';
+          offStatus.replaceChildren(alBtns('plain', 'info', '', [retry], errMsg));
+        } finally {
+          offBtn.removeAttribute('aria-busy');
+          offBusy = false;
+        }
+      };
+      offBtn.addEventListener('click', () => { runOfflineDownload(); });
+
+      const offCmdNodes = [];
+      if (cfgState.xkeenOs === 'win') {
+        if (oneshot.offlineWinCmd) {
+          offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (PowerShell / cmd):'),
+            code(oneshot.offlineWinCmd)));
+        }
+      } else if (cfgState.xkeenOs === 'mac') {
+        if (oneshot.offlineMacCmd) {
+          offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'macOS / Linux:'),
+            code(oneshot.offlineMacCmd)));
+        }
+      } else {
+        if (oneshot.offlineMacCmd) {
+          offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'macOS / Linux (с ПК):'),
+            code(oneshot.offlineMacCmd)));
+        }
+        if (oneshot.offlineWinCmd) {
+          offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (с ПК):'),
+            code(oneshot.offlineWinCmd)));
+        }
+      }
+
+      const offlineDetails = el('details', { class: 'ae-full', open: isInline ? '' : null },
+        el('summary', {}, 'Если на роутере заблокирован GitHub (офлайн-скрипт для ПК)'),
+        el('div', { class: 'ae-cfg__lazy-det' },
+          offBtn,
+          offStatus,
+          ...offCmdNodes,
+          el('p', { class: 'ae-cfg__lazy-note' }, 'Не оставляйте файл в «Загрузках» iCloud / OneDrive — внутри ваш VPN-ключ (команда выше удаляет его после переноса).')));
+
+      blocks.push(offlineDetails);
+    }
+
+    // Details #3: ChatGPT / routing diagnostics and 1-command rollback (kept mounted while editing host/port).
+    if (extracted.nodes.length > 0 || (isMihomo && extracted.subs.length > 0)) {
+      const diagDetails = el('details', { class: 'ae-full' },
+        el('summary', {}, 'Диагностика ChatGPT / маршрутов и откат'),
+        el('div', { class: 'ae-cfg__lazy-det' },
+          el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Безопасный отчёт без секретов и IP сервера:'),
+            code('aegis-xkeen-diag')),
+          el('div', { class: 'ae-cfg__lazy-cmd' },
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Полный откат в 1 команду:'),
+            code('aegis-xkeen-rollback'))));
+      blocks.push(diagDetails);
+    }
+
+    outBox.replaceChildren(...blocks.filter(Boolean));
+  }
+
+  updateXkeenLazy(false);
+  return el('div', { class: 'ae-cfg' }, head, lazyPill, inlineAlert, fieldBlock, barBlock, lazyOpts, outBox);
+}
 function buildConfiguratorPanel(kind, my) {
   const cfg = getCfg();
   if (!cfg) return null;
@@ -1780,6 +2348,7 @@ function buildConfiguratorPanel(kind, my) {
     const xkeenMode = (cfgState.xkeenMode === 'lazy' && !hasOneshot) ? 'full' : cfgState.xkeenMode;
     const xkeenCron = CRON.m + ' ' + CRON.h + ' * * *';
     const localSetupUrl = getLocalSetupUrl();
+    const localPs1Url = getLocalPs1Url();
     const modeOpts = hasOneshot
       ? [['lazy', 'В 1 клик'], ['full', 'Файлы'], ['rules', 'Без ключа']]
       : [['full', 'Файлы'], ['rules', 'Без ключа']];
@@ -1793,501 +2362,7 @@ function buildConfiguratorPanel(kind, my) {
       modeSeg);
 
     if (xkeenMode === 'lazy') {
-      // Lazy Mode always uses Hybrid (TCP+UDP) and entwareMark 0 so router Web UI port 443 is never touched.
-      const lazyPill = el('div', { class: 'ae-cfg__lazy-pill' },
-        icon('shield', true),
-        el('span', {}, 'Hybrid (TCP+UDP) · порт 443 админки не трогается'));
-
-      let inlineAlert = null;
-      if (st.xray === 'inline') {
-        const swGeoBtn = el('button', {
-          type: 'button',
-          id: 'cfg-xk-switch-ext',
-          class: 'ga-btn ga-btn--primary ga-btn--sm',
-        }, 'Переключить на «Файлы geo (.dat)»');
-        swGeoBtn.addEventListener('click', () => {
-          st.xray = 'ext';
-          render();
-        });
-        inlineAlert = alBtns(
-          'warning',
-          'warn',
-          'Режим «Правило целиком» не подходит для быстрой вставки:',
-          [swGeoBtn],
-          'inline-списки слишком велики для вставки в терминал. Переключитесь на «Файлы geo (.dat)» — или ниже доступен офлайн-скрипт .sh.',
-        );
-      }
-
-      const ta = el('textarea', {
-        id: 'cfg-keys',
-        class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
-        rows: '3',
-        placeholder: 'Вставьте VPN-ключ (vless://, trojan://, ss://…) — можно несколько',
-        autocomplete: 'off',
-        autocapitalize: 'off',
-        spellcheck: 'false',
-        'aria-label': 'Ключи VPN для автоустановки XKeen',
-      });
-      ta.value = cfgState.rawKeys;
-      ta.addEventListener('input', () => {
-        cfgState.rawKeys = ta.value;
-        updateXkeenLazy(false);
-      });
-      const fieldBlock = el('div', { class: 'ae-cfg__field' }, ta);
-      const barBlock = cfgMaskControls(ta, () => {
-        cfgState.rawKeys = '';
-        ta.value = '';
-        updateXkeenLazy(false);
-      });
-
-      const makeScopeHint = (scope) => {
-        const h = scope === 'all'
-          ? al('warning', 'warn', '', 'Весь домашний трафик пойдёт через XKeen (без политики xkeen).')
-          : el('span', { class: 'gx-hint' }, 'Определит ваше устройство по SSH и добавит его в политику xkeen.');
-        h.setAttribute('id', 'subopt-xk-scope-h');
-        return h;
-      };
-      let scopeHintNode = makeScopeHint(cfgState.xkeenScope);
-      const scopeSubopt = cfgSubopt('Кого пускать через VPN', 'xk-scope', [
-        ['device', 'Только это устройство'],
-        ['all', 'Весь дом'],
-      ], cfgState.xkeenScope, scopeHintNode, (v) => {
-        cfgState.xkeenScope = v;
-        for (const b of scopeSubopt.querySelectorAll('[data-xk-scope]')) {
-          b.setAttribute('aria-pressed', String(b.dataset.xkScope === v));
-        }
-        scopeHintNode.remove();
-        scopeHintNode = makeScopeHint(v);
-        scopeSubopt.append(scopeHintNode);
-        updateXkeenLazy(false);
-      });
-
-      const hostInp = el('input', {
-        type: 'text',
-        id: 'cfg-xk-host',
-        class: 'gx-input gx-input--mono ae-cfg__txtin',
-        placeholder: '192.168.1.1',
-        autocomplete: 'off',
-        autocapitalize: 'off',
-        spellcheck: 'false',
-        'aria-label': 'IP роутера',
-      });
-      hostInp.value = cfgState.xkeenHost;
-      hostInp.addEventListener('input', () => {
-        cfgState.xkeenHost = hostInp.value;
-        updateXkeenLazy(false);
-      });
-
-      const portInp = el('input', {
-        type: 'text',
-        id: 'cfg-xk-port',
-        class: 'gx-input gx-input--mono ae-cfg__txtin',
-        placeholder: '222',
-        inputmode: 'numeric',
-        maxlength: '5',
-        autocomplete: 'off',
-        autocapitalize: 'off',
-        spellcheck: 'false',
-        'aria-label': 'SSH-порт роутера',
-      });
-      portInp.value = cfgState.xkeenPort;
-      portInp.addEventListener('input', () => {
-        cfgState.xkeenPort = portInp.value;
-        updateXkeenLazy(false);
-      });
-
-      const connRow = el('div', { class: 'ae-cfg__lazy-conn', hidden: cfgState.xkeenOs === 'ssh' ? '' : null },
-        el('label', { class: 'ae-cfg__lazy-field', for: 'cfg-xk-host' },
-          el('span', { class: 'ae-cfg__opt-lbl' }, 'IP роутера'),
-          hostInp),
-        el('label', { class: 'ae-cfg__lazy-field', for: 'cfg-xk-port' },
-          el('span', { class: 'ae-cfg__opt-lbl' }, 'SSH-порт'),
-          portInp));
-
-      const osSubopt = cfgSubopt('Куда вставите команду', 'xk-os', [
-        ['mac', 'macOS / Linux'],
-        ['win', 'Windows (PowerShell)'],
-        ['ssh', 'Телефон / уже в SSH'],
-      ], cfgState.xkeenOs, null, (v) => {
-        cfgState.xkeenOs = v;
-        for (const b of osSubopt.querySelectorAll('[data-xk-os]')) {
-          b.setAttribute('aria-pressed', String(b.dataset.xkOs === v));
-        }
-        connRow.hidden = v === 'ssh';
-        if (v !== 'ssh') connRow.removeAttribute('hidden');
-        updateXkeenLazy(false);
-      });
-
-      let activeCopyBtn = null;
-      let activeClearClipBtn = null;
-      let activeConsentHint = null;
-      const syncConsentUi = () => {
-        const okConsent = Boolean(cfgState.xkeenConsent);
-        if (okConsent) consentChk.removeAttribute('aria-invalid');
-        if (activeCopyBtn) {
-          if (okConsent) {
-            activeCopyBtn.removeAttribute('aria-disabled');
-            activeCopyBtn.removeAttribute('title');
-            activeCopyBtn.removeAttribute('aria-describedby');
-          } else {
-            activeCopyBtn.setAttribute('aria-disabled', 'true');
-            activeCopyBtn.setAttribute('title', 'Отметьте согласие выше');
-            activeCopyBtn.setAttribute('aria-describedby', 'cfg-xk-consent-hint');
-          }
-        }
-        if (activeClearClipBtn) {
-          const strongClear = okConsent || Boolean(cfgState.xkeenCopied);
-          activeClearClipBtn.classList.toggle('ga-btn--tertiary', strongClear);
-          activeClearClipBtn.classList.toggle('ga-btn--ghost', !strongClear);
-        }
-        if (activeConsentHint) {
-          activeConsentHint.hidden = okConsent;
-          if (!okConsent) activeConsentHint.removeAttribute('hidden');
-        }
-      };
-
-      const consentChk = el('input', { type: 'checkbox', id: 'cfg-xk-consent' });
-      consentChk.checked = Boolean(cfgState.xkeenConsent);
-      consentChk.addEventListener('change', () => {
-        cfgState.xkeenConsent = consentChk.checked;
-        syncConsentUi();
-      });
-      const consentRow = el('label', { class: 'gx-check' },
-        consentChk,
-        el('span', {}, 'Установить XKeen и правила Aegis на роутер, включить автозапуск и автообновление (с автооткатом при сбое)'));
-
-      const lazyOpts = el('div', { class: 'ae-cfg__lazy-opts' }, scopeSubopt, osSubopt, connRow, consentRow);
-
-      function updateXkeenLazy(freshInline) {
-        if (my !== gen) return;
-        activeCopyBtn = null;
-        activeClearClipBtn = null;
-        activeConsentHint = null;
-
-        const sshErrors = [];
-        const needConn = cfgState.xkeenOs !== 'ssh';
-        if (needConn && typeof cfg.normalizeRouterHost === 'function') {
-          const hCheck = cfg.normalizeRouterHost(cfgState.xkeenHost);
-          hostInp.setAttribute('aria-invalid', String(!hCheck.ok));
-          if (!hCheck.ok && hCheck.error) sshErrors.push(hCheck.error);
-        } else {
-          hostInp.removeAttribute('aria-invalid');
-        }
-        if (needConn && typeof cfg.normalizeRouterPort === 'function') {
-          const pCheck = cfg.normalizeRouterPort(cfgState.xkeenPort);
-          portInp.setAttribute('aria-invalid', String(!pCheck.ok));
-          if (!pCheck.ok && pCheck.error) sshErrors.push(pCheck.error);
-        } else {
-          portInp.removeAttribute('aria-invalid');
-        }
-
-        if (!cfgState.rawKeys.trim()) {
-          const blocks = [
-            el('div', { class: 'ae-cfg__lazy-empty' },
-              icon('info', true),
-              el('span', {}, '1. Вставьте ключ выше → 2. Отметьте согласие → 3. Скопируйте команду установки.')),
-            sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null,
-          ];
-          outBox.replaceChildren(...blocks.filter(Boolean));
-          return;
-        }
-
-        const inlineKey = lists.join(',') + '|' + (st.dom ? 1 : 0) + '|' + (st.ip ? 1 : 0);
-        let inlineData = null;
-        if (st.xray === 'inline') {
-          if (!freshInline && inlineCache.has(inlineKey)) {
-            inlineData = inlineCache.get(inlineKey);
-          } else {
-            outBox.replaceChildren(el('p', { class: 'ae-loading' }, 'Собираю inline-списки для офлайн-скрипта XKeen…'));
-            loadInlineData(lists, st.dom, st.ip, freshInline).then(() => {
-              if (my !== gen) return;
-              updateXkeenLazy(false);
-            }).catch(() => {
-              if (my !== gen) return;
-              const retry = retryBtn(() => {
-                if (my !== gen) return;
-                inlineCache.delete(inlineKey);
-                updateXkeenLazy(true);
-              });
-              outBox.replaceChildren(alBtns('plain', 'info', '', [retry], 'Не удалось скачать списки для inline-режима. Повторите попытку или выберите «Файлы geo».'));
-            });
-            return;
-          }
-        }
-
-        const extracted = cfg.extractInputs(cfgState.rawKeys);
-        const oneshot = cfg.buildXkeenOneshot({
-          nodes: extracted.nodes,
-          subs: extracted.subs,
-          lists,
-          act: st.act,
-          dom: st.dom,
-          ip: st.ip,
-          dns: st.dns,
-          dnsProviders: DNS_PROVIDERS,
-          ruDns: RU_DNS,
-          inlineData,
-          inboundMode: 'hybrid',
-          outboundTagFallback: cfgState.outboundTag.trim() || 'vless-reality',
-          entwareMark: 0,
-          pubBase: PUB,
-          scope: cfgState.xkeenScope,
-          routerHost: needConn ? cfgState.xkeenHost : '192.168.1.1',
-          routerPort: needConn ? cfgState.xkeenPort : '222',
-          autoUpdate: true,
-          autoStart: true,
-          cron: xkeenCron,
-          localSetupUrl,
-        });
-
-        const wantMihomo = oneshot.suggestCore === 'mihomo' || extracted.subs.length > 0;
-        const switchSpec = wantMihomo ? {
-          lead: 'Нужно ядро mihomo.',
-          body: 'Xray не поддерживает Hysteria2, TUIC, h2 и URL-подписки — переключитесь в один клик, ваш ключ сохранится.',
-          btnLabel: 'Переключить на XKeen (mihomo)',
-          onSwitch: () => switchCorePreserveKeys('router', 'xkeen-mihomo', 'xkeen'),
-        } : null;
-
-        const sshErrBlock = sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null;
-        const coreErrors = (oneshot.errors || []).filter((e) => {
-          const msg = typeof e === 'string' ? e : (e && e.reason ? e.reason : '');
-          return msg && !sshErrors.includes(msg);
-        });
-
-        const ready = Boolean(oneshot.ok && Array.isArray(oneshot.validNodes) && oneshot.validNodes.length > 0);
-        const blocks = [
-          cfgNodeChips(cfg, oneshot.validNodes),
-          sshErrBlock,
-          ...cfgDiagBlocks(extracted.errors, coreErrors, [...extracted.warnings, ...(oneshot.warnings || [])], switchSpec),
-        ];
-
-        if (ready) {
-          const selectedCmd = cfgState.xkeenOs === 'win'
-            ? (oneshot.windowsPsCmd || '')
-            : (cfgState.xkeenOs === 'ssh' ? (oneshot.routerSshCmd || '') : (oneshot.macosLinuxCmd || ''));
-
-          let previewDetails = null;
-          if (st.xray !== 'inline') {
-            previewDetails = el('details', { class: 'ae-full' },
-              el('summary', {}, 'Посмотреть команду'),
-              el('div', { class: 'gx-code' }, el('code', {}, selectedCmd)));
-
-            const copyIc = icon('copy', false);
-            const copyTxt = el('span', {}, 'Скопировать автоустановку');
-            const copyLazyBtn = el('button', {
-              type: 'button',
-              id: 'cfg-xk-copy',
-              class: 'ga-btn ga-btn--primary',
-            }, copyIc, copyTxt);
-            let copyTimer = 0;
-            let copyBusy = false;
-            copyLazyBtn.addEventListener('click', () => {
-              if (!cfgState.xkeenConsent) {
-                clearTimeout(copyTimer);
-                consentChk.setAttribute('aria-invalid', 'true');
-                copyIc.className = iconCls('warn', false);
-                copyTxt.textContent = 'Отметьте согласие выше';
-                if (typeof consentRow.scrollIntoView === 'function') {
-                  consentRow.scrollIntoView({ block: 'nearest' });
-                }
-                if (typeof consentChk.focus === 'function') consentChk.focus();
-                copyTimer = setTimeout(() => {
-                  copyIc.className = iconCls('copy', false);
-                  copyTxt.textContent = 'Скопировать автоустановку';
-                }, 2000);
-                return;
-              }
-              if (copyBusy) return;
-              copyBusy = true;
-              clearTimeout(copyTimer);
-              const cmdText = String(selectedCmd || '');
-              if (!cmdText || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-                copyBusy = false;
-                if (previewDetails) previewDetails.open = true;
-                copyTxt.textContent = 'Не вышло — откройте команду ниже';
-                copyTimer = setTimeout(() => {
-                  copyIc.className = iconCls('copy', false);
-                  copyTxt.textContent = 'Скопировать автоустановку';
-                }, 2400);
-                return;
-              }
-              // Call navigator.clipboard.writeText synchronously inside click handler for Safari activation.
-              Promise.resolve(navigator.clipboard.writeText(cmdText)).then(() => {
-                cfgState.xkeenCopied = true;
-                syncConsentUi();
-                copyLazyBtn.classList.add('is-done');
-                copyIc.className = iconCls('check', false);
-                copyTxt.textContent = 'Скопировано';
-              }, () => {
-                copyLazyBtn.classList.remove('is-done');
-                if (previewDetails) previewDetails.open = true;
-                copyTxt.textContent = 'Не вышло — откройте команду ниже';
-              }).finally(() => {
-                copyBusy = false;
-                copyTimer = setTimeout(() => {
-                  copyLazyBtn.classList.remove('is-done');
-                  copyIc.className = iconCls('copy', false);
-                  copyTxt.textContent = 'Скопировать автоустановку';
-                }, 2000);
-              });
-            });
-
-            const clearIc = icon('xmark', false);
-            const clearTxt = el('span', {}, 'Очистить буфер');
-            const clearClipBtn = el('button', {
-              type: 'button',
-              id: 'cfg-xk-clear-clip',
-              class: 'ga-btn ' + ((cfgState.xkeenConsent || cfgState.xkeenCopied) ? 'ga-btn--tertiary' : 'ga-btn--ghost'),
-            }, clearIc, clearTxt);
-            let clearTimer = 0;
-            clearClipBtn.addEventListener('click', () => {
-              clearTimeout(clearTimer);
-              if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
-                clearTxt.textContent = 'Не удалось очистить';
-                clearTimer = setTimeout(() => {
-                  clearIc.className = iconCls('xmark', false);
-                  clearTxt.textContent = 'Очистить буфер';
-                }, 2000);
-                return;
-              }
-              Promise.resolve(navigator.clipboard.writeText(' ')).then(() => {
-                clearClipBtn.classList.add('is-done');
-                clearIc.className = iconCls('check', false);
-                clearTxt.textContent = 'Буфер очищен';
-              }, () => {
-                clearClipBtn.classList.remove('is-done');
-                clearTxt.textContent = 'Не удалось очистить';
-              }).finally(() => {
-                clearTimer = setTimeout(() => {
-                  clearClipBtn.classList.remove('is-done');
-                  clearIc.className = iconCls('xmark', false);
-                  clearTxt.textContent = 'Очистить буфер';
-                }, 2000);
-              });
-            });
-
-            const consentHint = el('p', {
-              id: 'cfg-xk-consent-hint',
-              class: 'ae-cfg__lazy-note ae-cfg__lazy-note--warn',
-            }, 'Отметьте согласие выше, чтобы скопировать команду.');
-            activeCopyBtn = copyLazyBtn;
-            activeClearClipBtn = clearClipBtn;
-            activeConsentHint = consentHint;
-            syncConsentUi();
-
-            const actsRow = el('div', { class: 'ae-cfg__lazy-acts' }, copyLazyBtn, clearClipBtn);
-            const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Историю буфера ОС (Win+V, Maccy) очистите отдельно');
-            const step1Text = cfgState.xkeenOs === 'win'
-              ? '1. Вставьте команду в PowerShell и введите пароль root от SSH.'
-              : (cfgState.xkeenOs === 'ssh'
-                ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
-                : '1. Вставьте команду в Терминал и введите пароль root от SSH.');
-            const step2Text = cfgState.xkeenOs === 'ssh'
-              ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
-              : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).';
-            const microSteps = el('div', { class: 'ae-cfg__lazy-steps' },
-              el('p', { class: 'ae-cfg__lazy-prereq' },
-                el('b', {}, 'До запуска (1 раз в роутере): '),
-                'включены OPKG, SSH (порт 222) и модули Netfilter.'),
-              el('ul', { class: 'ae-cfg__lazy-list' },
-                el('li', {}, step1Text),
-                el('li', {}, step2Text)));
-
-            blocks.push(actsRow, consentHint, clipNote, microSteps, previewDetails);
-          }
-
-          // Details #2: Offline PC script fallback (auto-opened when st.xray === 'inline').
-          const offName = oneshot.offlineScriptName || 'aegis-xkeen-oneshot.sh';
-          const offStatus = el('div', { class: 'ae-contents' });
-          const offBtn = el('button', {
-            type: 'button',
-            id: 'cfg-xk-offline-dl',
-            class: 'ga-btn ga-btn--tertiary ga-btn--sm',
-          }, icon('download', true), 'Скачать ' + offName);
-          let offBusy = false;
-          const runOfflineDownload = async () => {
-            if (offBusy) return;
-            offBusy = true;
-            offBtn.setAttribute('aria-busy', 'true');
-            offStatus.replaceChildren();
-            try {
-              const r = await fetchWithTimeout(XKEEN_SETUP_REL);
-              if (!r || !r.ok) throw new Error('HTTP ' + (r ? r.status : 'network'));
-              const setupText = await r.text();
-              if (typeof oneshot.buildOfflineScript !== 'function') throw new Error('offline builder unavailable');
-              const offlineScript = oneshot.buildOfflineScript(setupText);
-              if (!offlineScript) throw new Error('SHA-256 mismatch for aegis-xkeen-setup.sh');
-              downloadTextFile(offName, offlineScript, 'text/x-shellscript;charset=utf-8');
-            } catch (e) {
-              if (my !== gen) return;
-              const retry = retryBtn(() => runOfflineDownload());
-              const errMsg = e && /SHA-256/i.test(String(e.message || ''))
-                ? 'Контрольная сумма SHA-256 шаблона ./scripts/aegis-xkeen-setup.sh не совпала (подмена или устаревший кэш). Обновите страницу и повторите.'
-                : 'Не удалось скачать шаблон ./scripts/aegis-xkeen-setup.sh. Проверьте сеть и повторите.';
-              offStatus.replaceChildren(alBtns('plain', 'info', '', [retry], errMsg));
-            } finally {
-              offBtn.removeAttribute('aria-busy');
-              offBusy = false;
-            }
-          };
-          offBtn.addEventListener('click', () => { runOfflineDownload(); });
-
-          const offCmdNodes = [];
-          if (cfgState.xkeenOs === 'win') {
-            if (oneshot.offlineWinCmd) {
-              offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (PowerShell / cmd):'),
-                code(oneshot.offlineWinCmd)));
-            }
-          } else if (cfgState.xkeenOs === 'mac') {
-            if (oneshot.offlineMacCmd) {
-              offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'macOS / Linux:'),
-                code(oneshot.offlineMacCmd)));
-            }
-          } else {
-            if (oneshot.offlineMacCmd) {
-              offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'macOS / Linux (с ПК):'),
-                code(oneshot.offlineMacCmd)));
-            }
-            if (oneshot.offlineWinCmd) {
-              offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (с ПК):'),
-                code(oneshot.offlineWinCmd)));
-            }
-          }
-
-          const offlineDetails = el('details', { class: 'ae-full', open: st.xray === 'inline' ? '' : null },
-            el('summary', {}, 'Если на роутере заблокирован GitHub (офлайн-скрипт для ПК)'),
-            el('div', { class: 'ae-cfg__lazy-det' },
-              offBtn,
-              offStatus,
-              ...offCmdNodes,
-              el('p', { class: 'ae-cfg__lazy-note' }, 'Не оставляйте файл в «Загрузках» iCloud / OneDrive — внутри ваш VPN-ключ (команда выше удаляет его после переноса).')));
-
-          blocks.push(offlineDetails);
-        }
-
-        // Details #3: ChatGPT / routing diagnostics and 1-command rollback (kept mounted while editing host/port).
-        if (extracted.nodes.length > 0) {
-          const diagDetails = el('details', { class: 'ae-full' },
-            el('summary', {}, 'Диагностика ChatGPT / маршрутов и откат'),
-            el('div', { class: 'ae-cfg__lazy-det' },
-              el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'Безопасный отчёт без секретов и IP сервера:'),
-                code('aegis-xkeen-diag')),
-              el('div', { class: 'ae-cfg__lazy-cmd' },
-                el('span', { class: 'ae-cfg__opt-lbl' }, 'Полный откат в 1 команду:'),
-                code('aegis-xkeen-rollback'))));
-          blocks.push(diagDetails);
-        }
-
-        outBox.replaceChildren(...blocks.filter(Boolean));
-      }
-
-      updateXkeenLazy(false);
-      return el('div', { class: 'ae-cfg' }, head, lazyPill, inlineAlert, fieldBlock, barBlock, lazyOpts, outBox);
+      return buildXkeenLazyPanel(cfg, 'xray', head, lists, my);
     }
 
     const inbHints = {
@@ -2479,20 +2554,9 @@ function buildConfiguratorPanel(kind, my) {
           autoStart: true,
           cron: xkeenCron,
           localSetupUrl,
+          localPs1Url,
         });
-        const guidedBoot = guidedRes && typeof guidedRes.guidedBootstrapCmd === 'string' ? guidedRes.guidedBootstrapCmd : '';
-        const guidedBdl = guidedRes && typeof guidedRes.guidedBundle === 'string'
-          ? guidedRes.guidedBundle
-          : (guidedRes && guidedRes.guidedBundle && typeof guidedRes.guidedBundle.text === 'string' ? guidedRes.guidedBundle.text : '');
-        if (guidedRes && guidedRes.ok && guidedBoot && guidedBdl) {
-          guidedDetails = el('details', { class: 'ae-full' },
-            el('summary', {}, 'Пошаговый мастер по SSH (2 кнопки с подтверждением шагов)'),
-            el('div', { class: 'ae-cfg__lazy-det' },
-              el('p', { class: 'ae-cfg__lazy-note' }, 'Шаг 1 — запустите мастер на роутере по SSH; шаг 2 — вставьте скрытый пакет конфига по запросу мастера.'),
-              el('div', { class: 'ae-cfg__lazy-acts' },
-                copyBtn('1. Команда запуска мастера', () => guidedBoot, 'ga-btn ga-btn--tertiary ga-btn--sm'),
-                copyBtn('2. Пакет конфига', () => guidedBdl, 'ga-btn ga-btn--tertiary ga-btn--sm'))));
-        }
+        guidedDetails = buildGuidedWizardDetails(guidedRes);
       }
 
       outBox.replaceChildren(
@@ -2511,17 +2575,41 @@ function buildConfiguratorPanel(kind, my) {
   }
 
   if (kind === 'xkeen-mihomo') {
+    const hasOneshot = typeof cfg.buildXkeenOneshot === 'function';
+    const isXkeenFlavor = st.xkeenMihomo === 'xkeen';
+    const mihomoMode = isXkeenFlavor
+      ? ((cfgState.xkeenMihomoMode === 'lazy' && !hasOneshot) ? 'full' : cfgState.xkeenMihomoMode)
+      : 'full';
+    const xkeenCron = CRON.m + ' ' + CRON.h + ' * * *';
+    const localSetupUrl = getLocalSetupUrl();
+    const localPs1Url = getLocalPs1Url();
     const flavorSeg = cfgSeg('Прошивка роутера для mihomo', [
-      ['xkeen', 'Keenetic · XKeen'],
+      ['xkeen', 'Keenetic\u00a0· XKeen'],
       ['openwrt', 'OpenWrt · Nikki / OpenClash'],
     ], st.xkeenMihomo, (v) => {
       st.xkeenMihomo = v;
       st.routerBrand = 'all';
       render();
     });
+    const modeSeg = (isXkeenFlavor && hasOneshot)
+      ? cfgSeg('Режим сборки XKeen (mihomo)', [
+        ['lazy', 'В 1 клик'],
+        ['full', 'Файл config.yaml'],
+      ], mihomoMode, (v) => {
+        cfgState.xkeenMihomoMode = v;
+        cfgState.activeTab = 0;
+        renderOut();
+      })
+      : null;
     const head = el('div', { class: 'ae-cfg__head' },
-      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, 'Конфигуратор config.yaml (mihomo)')),
-      flavorSeg);
+      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, (isXkeenFlavor && mihomoMode === 'lazy') ? 'Автоустановка XKeen (mihomo)' : 'Конфигуратор config.yaml (mihomo)')),
+      flavorSeg,
+      modeSeg);
+
+    if (isXkeenFlavor && mihomoMode === 'lazy') {
+      return buildXkeenLazyPanel(cfg, 'mihomo', head, lists, my);
+    }
+
     const ta = el('textarea', {
       id: 'cfg-keys',
       class: 'ae-cfg__in' + (cfgState.masked ? ' is-masked' : ''),
@@ -2543,7 +2631,7 @@ function buildConfiguratorPanel(kind, my) {
       updateRouterMihomo();
     });
     let optNode;
-    if (st.xkeenMihomo === 'xkeen') {
+    if (isXkeenFlavor) {
       const markChk = el('input', { type: 'checkbox', id: 'cfg-mark-chk' });
       markChk.checked = Boolean(cfgState.mihomoMark);
       markChk.addEventListener('change', () => {
@@ -2576,7 +2664,7 @@ function buildConfiguratorPanel(kind, my) {
         dns: st.dns,
         dnsProviders: DNS_PROVIDERS,
         ruDns: RU_DNS,
-        entwareMark: st.xkeenMihomo === 'xkeen' ? (cfgState.mihomoMark ? 255 : 0) : 0,
+        entwareMark: isXkeenFlavor ? (cfgState.mihomoMark ? 255 : 0) : 0,
         openwrtTun: st.xkeenMihomo === 'openwrt' ? Boolean(cfgState.openwrtTun) : false,
         pubBase: PUB,
       });
@@ -2590,17 +2678,49 @@ function buildConfiguratorPanel(kind, my) {
       } : null;
       const fname = res.filename || 'config.yaml';
       const pathText = res.path || (st.xkeenMihomo === 'openwrt' ? '/etc/nikki/profiles/aegis.yaml' : '/opt/etc/mihomo/config.yaml');
+      const isEmptyInput = !cfgState.rawKeys.trim();
       const hasConfig = Boolean(res.ok && res.content && (res.hasProxies || !extracted.errors.length));
-      const resWarns = (hasConfig || !extracted.errors.length) ? (res.warnings || []) : [];
-      const emptyHint = !cfgState.rawKeys.trim()
-        ? el('p', { class: 'gx-hint' }, 'Вставьте ключ или подписку https:// для сборки готового config.yaml.')
+      const rawResWarns = (hasConfig || !extracted.errors.length) ? (res.warnings || []) : [];
+      // Suppress configurator's empty-proxy warning when input is empty; emptyHint explains the downloadable template.
+      const resWarns = isEmptyInput
+        ? rawResWarns.filter((w) => !w.startsWith('Ключи и подписки не добавлены'))
+        : rawResWarns;
+      const emptyHint = isEmptyInput
+        ? el('p', { class: 'gx-hint' }, 'Без ключа готов шаблон config.yaml с правилами Aegis; вставьте ключ или подписку https:// для секции прокси.')
         : null;
+      let guidedDetails = null;
+      if (isXkeenFlavor && hasOneshot && res.ok && res.hasProxies) {
+        const guidedRes = cfg.buildXkeenOneshot({
+          core: 'mihomo',
+          nodes: extracted.nodes,
+          subs: extracted.subs,
+          lists,
+          act: st.act,
+          dom: st.dom,
+          ip: st.ip,
+          dns: st.dns,
+          dnsProviders: DNS_PROVIDERS,
+          ruDns: RU_DNS,
+          entwareMark: cfgState.mihomoMark ? 255 : 0,
+          pubBase: PUB,
+          scope: cfgState.xkeenScope,
+          routerHost: '192.168.1.1',
+          routerPort: '222',
+          autoUpdate: true,
+          autoStart: true,
+          cron: xkeenCron,
+          localSetupUrl,
+          localPs1Url,
+        });
+        guidedDetails = buildGuidedWizardDetails(guidedRes);
+      }
       outBox.replaceChildren(
         ...[
           cfgNodeChips(cfg, res.validNodes, res.validSubs),
           emptyHint,
           ...cfgDiagBlocks(extracted.errors, res.errors, [...extracted.warnings, ...resWarns], switchSpec),
           hasConfig ? el('div', { class: 'ae-cfg__dl' }, cfgDownloadBtn(fname, res.content, res.mime || 'text/yaml;charset=utf-8', true)) : null,
+          guidedDetails,
           hasConfig ? cfgPathEl(pathText) : null,
           hasConfig ? el('div', { class: 'ae-cfg__preview' }, code(res.content)) : null,
         ].filter(Boolean),
@@ -3569,13 +3689,17 @@ function renderOut() {
       break;
     }
     case 'xkeen-mihomo': {
+      const hasOneshot = Boolean(cfg && typeof cfg.buildXkeenOneshot === 'function');
+      const isLazy = st.xkeenMihomo === 'xkeen' && hasOneshot && cfgState.xkeenMihomoMode === 'lazy';
       const panel = buildConfiguratorPanel('xkeen-mihomo', my);
       if (panel) {
         pre.push(panel);
       } else {
         pre.push(code(mihomoYaml(direct ? 'DIRECT' : 'REJECT')));
       }
-      if (st.xkeenMihomo === 'openwrt') {
+      if (isLazy) {
+        list = null;
+      } else if (st.xkeenMihomo === 'openwrt') {
         list = steps(
           { t: 'Загрузите config.yaml в Nikki (или OpenClash) на роутере OpenWrt как активный профиль.' },
           { t: 'Включите сервис и проверьте логи: списки Aegis в rule-providers обновляются сами раз в сутки.' },

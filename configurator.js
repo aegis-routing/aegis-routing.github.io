@@ -4,10 +4,12 @@
 
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
-  // Pinned XKeen one-shot setup script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = 'e09b1e882d2028a02b8184f6360caa32a129889b';
-  const AEGIS_XKEEN_SETUP_SHA256 = '518cc0936e1648fb70bcbae66233f7c3150c496f9639067fde16dabb69a3e1c9';
+  // Pinned XKeen one-shot setup & OPKG bootstrap script coordinates (SHA-256 + upstream commit SHA).
+  const AEGIS_XKEEN_SETUP_COMMIT = '1f8ec450e0d73405198faa02de6d3ab8ad510604';
+  const AEGIS_XKEEN_SETUP_SHA256 = 'f47928fd99ca1c54c833993ddf09da6ebfa8c6c82bad4f3a8d8324ff87fa72b8';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
+  const AEGIS_OPKG_PS1_SHA256 = 'd367cfb15fd7adafbe5dbb2296d279444b95ba52469e02dea1f0e0c0238ccd9f';
+  const AEGIS_OPKG_PS1_PAGES_URL = 'https://aegis-routing.github.io/scripts/aegis-opkg-bootstrap.ps1';
 
   function getXkeenSetupPin() {
     return {
@@ -15,6 +17,9 @@
       sha256: AEGIS_XKEEN_SETUP_SHA256,
       rawUrl: 'https://raw.githubusercontent.com/anten-ka/aegis/' + AEGIS_XKEEN_SETUP_COMMIT + '/scripts/aegis-xkeen-setup.sh',
       pagesUrl: AEGIS_PAGES_SETUP_URL,
+      ps1Sha256: AEGIS_OPKG_PS1_SHA256,
+      ps1RawUrl: 'https://raw.githubusercontent.com/anten-ka/aegis/' + AEGIS_XKEEN_SETUP_COMMIT + '/scripts/aegis-opkg-bootstrap.ps1',
+      ps1PagesUrl: AEGIS_OPKG_PS1_PAGES_URL,
     };
   }
   const DEFAULT_DNS_PROVIDERS = {
@@ -1999,97 +2004,241 @@
     const base = normalizePubBase(pubBase) + 'xray';
     return [
       '#!/bin/sh',
-      '# aegis-xkeen-update.sh — автообновление aegis-site.dat и aegis-ip.dat для XKeen (Entware)',
+      '# aegis-xkeen-update.sh — автообновление списков Aegis (.dat для Xray и rule-set для mihomo) в XKeen (Entware)',
       '# Установка: chmod +x /opt/bin/aegis-xkeen-update.sh',
       'set -u',
       '',
       'base="${AEGIS_BASE:-' + base + '}"',
-      'dir="${1:-/opt/etc/xray/dat}"',
+      'if [ -n "${AEGIS_OPT:-}" ]; then',
+      '    dir="${1:-$AEGIS_OPT/etc/xray/dat}"',
+      '    mihomo_dir="$AEGIS_OPT/etc/mihomo"',
+      '    mihomo_cfg="$mihomo_dir/config.yaml"',
+      '    yq_bin="$AEGIS_OPT/sbin/yq"',
+      '    s05_xkeen="$AEGIS_OPT/etc/init.d/S05xkeen"',
+      '    PATH="$PATH:$AEGIS_OPT/bin:$AEGIS_OPT/sbin"',
+      'else',
+      '    dir="${1:-/opt/etc/xray/dat}"',
+      '    mihomo_dir="/opt/etc/mihomo"',
+      '    mihomo_cfg="/opt/etc/mihomo/config.yaml"',
+      '    yq_bin="/opt/sbin/yq"',
+      '    s05_xkeen="/opt/etc/init.d/S05xkeen"',
+      '    PATH="$PATH:/opt/bin:/opt/sbin"',
+      'fi',
+      'export PATH',
       'files="aegis-ip.dat aegis-site.dat"',
       '',
       'die() { echo "aegis-xkeen-update: $*" >&2; exit 1; }',
       '',
-      '[ -d "$dir" ] || die "нет каталога $dir (проверьте установку XKeen)"',
+      'has_mihomo=0',
+      '[ -s "$mihomo_cfg" ] && [ -x "$yq_bin" ] && has_mihomo=1',
+      'run_xray=0',
+      'if [ -n "${1:-}" ]; then',
+      '    [ -d "$dir" ] || die "нет каталога $dir (проверьте установку XKeen)"',
+      '    run_xray=1',
+      'elif [ -d "$dir" ] && { [ "$has_mihomo" -eq 0 ] || [ -f "$dir/aegis-site.dat" ] || [ -f "$dir/aegis-ip.dat" ]; }; then',
+      '    run_xray=1',
+      'fi',
+      '[ "$run_xray" -eq 1 ] || [ "$has_mihomo" -eq 1 ] || die "нет каталога $dir и конфига $mihomo_cfg (проверьте установку XKeen)"',
       'case "$base" in https://*|http://127.0.0.1:*) ;; *) die "AEGIS_BASE должен начинаться с https://" ;; esac',
       'command -v curl >/dev/null 2>&1 || die "не найден curl (установите: opkg install curl)"',
       '',
-      'if command -v sha256sum >/dev/null 2>&1; then',
-      '    sha() { sha256sum "$1" | cut -d" " -f1; }',
-      'elif command -v shasum >/dev/null 2>&1; then',
-      '    sha() { shasum -a 256 "$1" | cut -d" " -f1; }',
-      'else',
-      '    die "не найден sha256sum (установите: opkg install coreutils-sha256sum)"',
-      'fi',
-      '',
       'get() {',
-      '    curl -fsS --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 10 -o "$2" "$1"',
+      '    case "$1" in',
+      '        https://*)',
+      '            curl -fsSL --proto \'=https\' --tlsv1.2 --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 10 -o "$2" "$1"',
+      '            ;;',
+      '        *)',
+      '            curl -fsSL --connect-timeout 20 --max-time 300 --retry 2 --retry-delay 10 -o "$2" "$1"',
+      '            ;;',
+      '    esac',
       '}',
       '',
-      'mark="$dir/.aegis-restart-pending"',
-      'tmp=$(mktemp -d "$dir/.aegis-update.XXXXXX" 2>/dev/null) || {',
-      '    tmp="$dir/.aegis-update.$$"',
-      '    mkdir -p "$tmp" || die "не создать временный каталог в $dir"',
+      'is_mihomo_active() {',
+      '    [ -f "$s05_xkeen" ] && grep -E \'^[[:space:]]*name_client=\' "$s05_xkeen" 2>/dev/null | grep -q \'mihomo\'',
       '}',
-      'trap \'rm -rf "$tmp"\' EXIT',
+      '',
+      'if [ "$run_xray" -eq 1 ]; then',
+      '    tmp_parent="$dir"',
+      'else',
+      '    tmp_parent="$mihomo_dir"',
+      'fi',
+      'mark="$tmp_parent/.aegis-restart-pending"',
+      'tmp=""',
+      'cur_tmp=""',
+      'cleanup() {',
+      '    [ -n "$cur_tmp" ] && rm -f "$cur_tmp"',
+      '    [ -n "$tmp" ] && rm -rf "$tmp"',
+      '}',
+      'tmp=$(mktemp -d "$tmp_parent/.aegis-update.XXXXXX" 2>/dev/null) || {',
+      '    tmp="$tmp_parent/.aegis-update.$$"',
+      '    mkdir -p "$tmp" || die "не создать временный каталог в $tmp_parent"',
+      '}',
+      'trap cleanup EXIT',
       'trap \'exit 129\' HUP',
       'trap \'exit 130\' INT',
       'trap \'exit 143\' TERM',
       '',
-      'todo=""',
-      'for f in $files; do',
-      '    get "$base/$f.sha256" "$tmp/$f.sha256" || die "$f.sha256 не скачался — файлы не тронуты"',
-      '    want=$(tr -d "\\r\\n " < "$tmp/$f.sha256")',
-      '    case "$want" in',
-      '        *[!0-9a-f]*|"") die "$f.sha256: некорректный хеш — файлы не тронуты" ;;',
-      '    esac',
-      '    [ ${#want} -eq 64 ] || die "$f.sha256: длина хеша не 64 символа — файлы не тронуты"',
-      '    if [ -f "$dir/$f" ] && [ "$(sha "$dir/$f")" = "$want" ]; then',
-      '        continue',
-      '    fi',
-      '    get "$base/$f" "$tmp/$f" || die "$f не скачался — файлы не тронуты"',
-      '    [ -s "$tmp/$f" ] || die "$f пустой — файлы не тронуты"',
-      '    [ "$(sha "$tmp/$f")" = "$want" ] || die "$f: SHA-256 не совпал — файлы не тронуты"',
-      '    chmod 644 "$tmp/$f"',
-      '    todo="$todo $f"',
-      'done',
+      'CHANGED=0',
+      'xray_changed=0',
+      'had_mark=0',
+      '[ -f "$mark" ] && had_mark=1',
       '',
-      'if [ -z "$todo" ]; then',
+      'if [ "$run_xray" -eq 1 ]; then',
+      '    if command -v sha256sum >/dev/null 2>&1; then',
+      '        sha() { sha256sum "$1" | cut -d" " -f1; }',
+      '    elif command -v shasum >/dev/null 2>&1; then',
+      '        sha() { shasum -a 256 "$1" | cut -d" " -f1; }',
+      '    else',
+      '        die "не найден sha256sum (установите: opkg install coreutils-sha256sum)"',
+      '    fi',
+      '',
+      '    todo=""',
+      '    for f in $files; do',
+      '        get "$base/$f.sha256" "$tmp/$f.sha256" || die "$f.sha256 не скачался — файлы не тронуты"',
+      '        want=$(tr -d "\\r\\n " < "$tmp/$f.sha256")',
+      '        case "$want" in',
+      '            *[!0-9a-f]*|"") die "$f.sha256: некорректный хеш — файлы не тронуты" ;;',
+      '        esac',
+      '        [ ${#want} -eq 64 ] || die "$f.sha256: длина хеша не 64 символа — файлы не тронуты"',
+      '        if [ -f "$dir/$f" ] && [ "$(sha "$dir/$f")" = "$want" ]; then',
+      '            continue',
+      '        fi',
+      '        get "$base/$f" "$tmp/$f" || die "$f не скачался — файлы не тронуты"',
+      '        [ -s "$tmp/$f" ] || die "$f пустой — файлы не тронуты"',
+      '        [ "$(sha "$tmp/$f")" = "$want" ] || die "$f: SHA-256 не совпал — файлы не тронуты"',
+      '        chmod 644 "$tmp/$f"',
+      '        todo="$todo $f"',
+      '    done',
+      '',
+      '    if [ -n "$todo" ]; then',
+      '        mkdir -p "$tmp/bak" || die "не создать каталог резервной копии"',
+      '        for f in $todo; do',
+      '            [ -f "$dir/$f" ] && cp -p "$dir/$f" "$tmp/bak/$f"',
+      '        done',
+      '        : > "$mark" || die "не создать отметку $mark"',
+      '        for f in $todo; do',
+      '            mv -f "$tmp/$f" "$dir/$f" || die "не удалось обновить $f"',
+      '        done',
+      '        if command -v xkeen >/dev/null 2>&1; then',
+      '            if ! is_mihomo_active; then',
+      '                if ! XKEEN_FOREGROUND=1 xkeen -xtest >/dev/null 2>&1; then',
+      '                    for f in $todo; do',
+      '                        if [ -f "$tmp/bak/$f" ]; then',
+      '                            mv -f "$tmp/bak/$f" "$dir/$f"',
+      '                        else',
+      '                            rm -f "$dir/$f"',
+      '                        fi',
+      '                    done',
+      '                    [ "$had_mark" -eq 0 ] && rm -f "$mark"',
+      '                    die "xkeen -xtest вернул ошибку — прежние файлы восстановлены"',
+      '                fi',
+      '            fi',
+      '        fi',
+      '        CHANGED=1',
+      '        xray_changed=1',
+      '        echo "aegis-xkeen-update: обновлены$todo" >&2',
+      '    fi',
+      'fi',
+      '',
+      'if [ "$has_mihomo" -eq 1 ]; then',
+      '    rp_list="$tmp/mihomo-rp.tsv"',
+      '    "$yq_bin" eval \'(.["rule-providers"] // {}) | to_entries | .[] | select(.value.type == "http") | ((.value.path // "") + "\\t" + (.value.url // ""))\' "$mihomo_cfg" > "$rp_list" 2>/dev/null || : > "$rp_list"',
+      '    TAB=$(printf \'\\t\')',
+      '    CR=$(printf \'\\r\')',
+      '    mihomo_updated=""',
+      '    while IFS="$TAB" read -r rp ru; do',
+      '        rp="${rp%"$CR"}"',
+      '        ru="${ru%"$CR"}"',
+      '        [ -n "$rp" ] && [ -n "$ru" ] || continue',
+      '        rel="${rp#./}"',
+      '        case "$rel" in',
+      '            rule-set/*)',
+      '                base_name="${rel#rule-set/}"',
+      '                case "$base_name" in',
+      '                    ""|"."|".."|*/*|*[!A-Za-z0-9._-]*)',
+      '                        echo "aegis-xkeen-update: пропуск небезопасного пути rule-provider: $rp" >&2',
+      '                        continue',
+      '                        ;;',
+      '                esac',
+      '                ;;',
+      '            *)',
+      '                echo "aegis-xkeen-update: пропуск небезопасного пути rule-provider: $rp" >&2',
+      '                continue',
+      '                ;;',
+      '        esac',
+      '        case "$ru" in',
+      '            *[[:space:]]*)',
+      '                echo "aegis-xkeen-update: пропуск некорректного URL rule-provider" >&2',
+      '                continue',
+      '                ;;',
+      '            https://*|http://127.0.0.1:*) ;;',
+      '            *)',
+      '                echo "aegis-xkeen-update: пропуск небезопасного URL rule-provider: $ru" >&2',
+      '                continue',
+      '                ;;',
+      '        esac',
+      '        mkdir -p "$mihomo_dir/rule-set" || die "не создать каталог $mihomo_dir/rule-set"',
+      '        dst="$mihomo_dir/$rel"',
+      '        dl_tmp="$mihomo_dir/$rel.tmp.$$"',
+      '        cur_tmp="$dl_tmp"',
+      '        rm -f "$dl_tmp"',
+      '        if ! get "$ru" "$dl_tmp"; then',
+      '            rm -f "$dl_tmp"',
+      '            cur_tmp=""',
+      '            die "не удалось скачать rule-provider $rel"',
+      '        fi',
+      '        if [ ! -s "$dl_tmp" ]; then',
+      '            rm -f "$dl_tmp"',
+      '            cur_tmp=""',
+      '            die "rule-provider $rel пустой — файл не тронут"',
+      '        fi',
+      '        chmod 644 "$dl_tmp"',
+      '        if [ -f "$dst" ] && cmp -s "$dl_tmp" "$dst"; then',
+      '            rm -f "$dl_tmp"',
+      '            cur_tmp=""',
+      '            continue',
+      '        fi',
+      '        mkdir -p "$tmp/mh_bak" || { rm -f "$dl_tmp"; cur_tmp=""; die "не создать каталог резервной копии mihomo"; }',
+      '        [ -f "$dst" ] && cp -p "$dst" "$tmp/mh_bak/$base_name"',
+      '        : > "$mark" || { rm -f "$dl_tmp"; cur_tmp=""; die "не создать отметку $mark"; }',
+      '        mv -f "$dl_tmp" "$dst" || { rm -f "$dl_tmp"; cur_tmp=""; die "не удалось обновить $rel"; }',
+      '        cur_tmp=""',
+      '        CHANGED=1',
+      '        mihomo_updated="$mihomo_updated $rel"',
+      '    done < "$rp_list"',
+      '    if [ -n "$mihomo_updated" ]; then',
+      '        if command -v xkeen >/dev/null 2>&1 && is_mihomo_active; then',
+      '            if ! XKEEN_FOREGROUND=1 xkeen -mtest >/dev/null 2>&1; then',
+      '                for rel_u in $mihomo_updated; do',
+      '                    bn_u="${rel_u#rule-set/}"',
+      '                    if [ -f "$tmp/mh_bak/$bn_u" ]; then',
+      '                        mv -f "$tmp/mh_bak/$bn_u" "$mihomo_dir/$rel_u"',
+      '                    else',
+      '                        rm -f "$mihomo_dir/$rel_u"',
+      '                    fi',
+      '                done',
+      '                [ "$had_mark" -eq 0 ] && [ "$xray_changed" -eq 0 ] && rm -f "$mark"',
+      '                die "xkeen -mtest вернул ошибку — прежние rule-set восстановлены"',
+      '            fi',
+      '        fi',
+      '        echo "aegis-xkeen-update: обновлены mihomo$mihomo_updated" >&2',
+      '    fi',
+      'fi',
+      '',
+      'if [ "$CHANGED" -eq 0 ]; then',
       '    if [ -f "$mark" ]; then',
       '        echo "aegis-xkeen-update: файлы актуальны, повторяю перезапуск XKeen" >&2',
       '    else',
       '        echo "aegis-xkeen-update: списки уже актуальны" >&2',
       '        exit 0',
       '    fi',
-      'else',
-      '    mkdir -p "$tmp/bak" || die "не создать каталог резервной копии"',
-      '    for f in $todo; do',
-      '        [ -f "$dir/$f" ] && cp -p "$dir/$f" "$tmp/bak/$f"',
-      '    done',
-      '    : > "$mark" || die "не создать отметку $mark"',
-      '    for f in $todo; do',
-      '        mv -f "$tmp/$f" "$dir/$f" || die "не удалось обновить $f"',
-      '    done',
-      '    if command -v xkeen >/dev/null 2>&1; then',
-      '        if ! xkeen -xtest >/dev/null 2>&1; then',
-      '            for f in $todo; do',
-      '                if [ -f "$tmp/bak/$f" ]; then',
-      '                    mv -f "$tmp/bak/$f" "$dir/$f"',
-      '                else',
-      '                    rm -f "$dir/$f"',
-      '                fi',
-      '            done',
-      '            rm -f "$mark"',
-      '            die "xkeen -xtest вернул ошибку — прежние файлы восстановлены"',
-      '        fi',
-      '    fi',
-      '    echo "aegis-xkeen-update: обновлены$todo" >&2',
       'fi',
       '',
       'if command -v xkeen >/dev/null 2>&1; then',
       '    XKEEN_FOREGROUND=1 xkeen -restart || die "xkeen -restart не удался — следующий запуск повторит"',
       '    rm -f "$mark"',
       'else',
-      '    echo "aegis-xkeen-update: команда xkeen не найдена — перезапустите Xray вручную" >&2',
+      '    echo "aegis-xkeen-update: команда xkeen не найдена — перезапустите XKeen вручную" >&2',
       'fi',
       '',
     ].join('\n');
@@ -2629,37 +2778,152 @@
   }
 
   function buildXkeenOneshot(opts = {}) {
-    const res = buildXkeenFiles(opts);
+    const core = opts.core === 'mihomo' ? 'mihomo' : 'xray';
     const hostRes = normalizeRouterHost(opts.routerHost);
     const portRes = normalizeRouterPort(opts.routerPort);
-    const errors = res.errors.slice();
-    const warnings = res.warnings.slice();
-    if (!hostRes.ok) errors.push(hostRes.error);
-    if (!portRes.ok) errors.push(portRes.error);
-
     const routerHost = hostRes.host;
     const routerPort = portRes.port;
     const scope = (opts.scope === 'all' || opts.scope === 'policy') ? opts.scope : 'device';
     const act = opts.act === 'block' ? 'block' : 'direct';
+    const dom = opts.dom !== false;
+    const ip = opts.ip !== false;
     const lists = Array.isArray(opts.lists) ? opts.lists : [];
     const pubBase = normalizePubBase(opts.pubBase);
     const cronRaw = typeof opts.cron === 'string' ? opts.cron.trim() : '';
     const cron = /^[0-9*,\/-]+\s+[0-9*,\/-]+\s+\*\s+\*\s+\*$/.test(cronRaw)
       ? cronRaw.replace(/\s+/g, ' ')
       : '17 4 * * *';
-    const ok = Boolean(res.ok && hostRes.ok && portRes.ok);
     const offlineScriptName = 'aegis-xkeen-oneshot.sh';
+
+    let errors;
+    let warnings;
+    let suggestCore;
+    let validNodes;
+    let validSubs;
+    let hasProxies;
+    let files;
+    let byName;
+    let inboundMode;
+    let ok;
+    let payload;
+
+    if (core === 'mihomo') {
+      const mihomoRes = buildMihomoConfig({
+        flavor: 'xkeen',
+        nodes: opts.nodes,
+        subs: opts.subs,
+        lists,
+        act,
+        dom,
+        ip,
+        dns: opts.dns,
+        dnsProviders: opts.dnsProviders,
+        ruDns: opts.ruDns,
+        entwareMark: opts.entwareMark,
+        pubBase,
+      });
+      errors = mihomoRes.errors.slice();
+      warnings = mihomoRes.warnings.slice();
+      suggestCore = mihomoRes.suggestCore;
+      validNodes = Array.isArray(mihomoRes.validNodes) ? mihomoRes.validNodes : [];
+      validSubs = Array.isArray(mihomoRes.validSubs) ? mihomoRes.validSubs : [];
+      hasProxies = Boolean(mihomoRes.ok && mihomoRes.hasProxies);
+      if (!hasProxies) {
+        errors.push('Вставьте хотя бы один совместимый ключ VPN или ссылку подписки https:// для автоустановки XKeen (mihomo).');
+      }
+      if (!hostRes.ok) errors.push(hostRes.error);
+      if (!portRes.ok) errors.push(portRes.error);
+      inboundMode = 'hybrid';
+      const updaterContent = buildXkeenUpdaterScript(pubBase);
+      files = hasProxies ? [
+        {
+          filename: 'config.yaml',
+          path: '/opt/etc/mihomo/config.yaml',
+          content: mihomoRes.content,
+          mime: 'application/yaml;charset=utf-8',
+          label: 'Конфигурация mihomo',
+        },
+        {
+          filename: 'aegis-xkeen-update.sh',
+          path: '/opt/bin/aegis-xkeen-update.sh',
+          content: updaterContent,
+          mime: 'text/x-shellscript;charset=utf-8',
+          label: 'Автообновление списков',
+        },
+      ] : [];
+      byName = Object.create(null);
+      for (let i = 0; i < files.length; i++) byName[files[i].filename] = files[i].content;
+      ok = Boolean(mihomoRes.ok && mihomoRes.hasProxies && hostRes.ok && portRes.ok);
+      if (ok) {
+        const filesMap = {
+          'config.yaml': mihomoRes.content,
+          'aegis-xkeen-update.sh': updaterContent,
+        };
+        payload = {
+          v: 1,
+          core: 'mihomo',
+          mode: 'lazy',
+          scope,
+          inbound: 'hybrid',
+          autoUpdate: opts.autoUpdate !== false,
+          autoStart: opts.autoStart !== false,
+          pubBase,
+          needSiteDat: false,
+          needIpDat: false,
+          cron,
+          files: filesMap,
+        };
+      }
+    } else {
+      const res = buildXkeenFiles(opts);
+      errors = res.errors.slice();
+      warnings = res.warnings.slice();
+      if (!hostRes.ok) errors.push(hostRes.error);
+      if (!portRes.ok) errors.push(portRes.error);
+      suggestCore = res.suggestCore;
+      validNodes = res.validNodes;
+      validSubs = [];
+      hasProxies = Boolean(res.ok && Array.isArray(res.validNodes) && res.validNodes.length > 0);
+      files = res.files;
+      byName = res.byName;
+      inboundMode = res.inboundMode;
+      ok = Boolean(res.ok && hostRes.ok && portRes.ok);
+      if (ok) {
+        const filesMap = {};
+        for (let i = 0; i < res.files.length; i++) {
+          filesMap[res.files[i].filename] = res.files[i].content;
+        }
+        const hasInline = Boolean(opts.inlineData);
+        payload = {
+          v: 1,
+          core: 'xray',
+          mode: 'lazy',
+          scope,
+          inbound: res.inboundMode,
+          autoUpdate: hasInline ? false : (opts.autoUpdate !== false),
+          autoStart: opts.autoStart !== false,
+          pubBase,
+          needSiteDat: hasInline ? false : dom,
+          needIpDat: hasInline ? false : ip,
+          cron,
+          files: filesMap,
+        };
+      }
+    }
 
     if (!ok) {
       return {
         ok: false,
+        core,
         errors,
         warnings,
-        suggestCore: res.suggestCore,
-        validNodes: res.validNodes,
-        files: res.files,
-        byName: res.byName,
-        inboundMode: res.inboundMode,
+        suggestCore,
+        validNodes,
+        validSubs,
+        hasProxies,
+        files,
+        byName,
+        inboundMode,
         scope,
         routerHost,
         routerPort,
@@ -2676,31 +2940,13 @@
       };
     }
 
-    const filesMap = {};
-    for (let i = 0; i < res.files.length; i++) {
-      filesMap[res.files[i].filename] = res.files[i].content;
-    }
-
-    const hasInline = Boolean(opts.inlineData);
-    const payload = {
-      v: 1,
-      mode: 'lazy',
-      scope,
-      inbound: res.inboundMode,
-      autoUpdate: hasInline ? false : (opts.autoUpdate !== false),
-      autoStart: opts.autoStart !== false,
-      pubBase,
-      needSiteDat: hasInline ? false : (opts.dom !== false),
-      needIpDat: hasInline ? false : (opts.ip !== false),
-      cron,
-      files: filesMap,
-    };
     const guidedPayload = Object.assign({}, payload, { mode: 'guided' });
 
     const bundle = packXkeenBundle(payload, opts.gzBytes || null);
     const guidedBundle = packXkeenBundle(guidedPayload, opts.gzBytes || null);
     const pin = getXkeenSetupPin();
     const localUrl = normalizeLocalSetupUrl(opts.localSetupUrl);
+    const localPs1Url = normalizeLocalSetupUrl(opts.localPs1Url);
     const bundleBody = bundle.text.replace(/\n$/, '');
 
     const needRuCheck = act === 'direct' && lists.some((item) => {
@@ -2767,6 +3013,7 @@
       '  S_GOT=$(shasum -a 256 "$T/s.sh" | awk \'{print $1}\')',
       'fi',
       '[ "$S_GOT" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+      'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"',
       'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
       'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
       'RC=0',
@@ -2834,86 +3081,83 @@
     );
     const macosLinuxCmd = macLines.join('\n') + '\n';
 
-    // (b) Windows PowerShell 5.1 & 7 single-process SSH command (<3 KB without bundle).
+    // (b) Windows PowerShell 5.1 & 7 single-process SSH command (<3.5 KB without bundle)
+    // with automatic TCP probe + pinned OPKG bootstrap fallback when port $P is closed.
+    const rawBase = 'https://raw.githubusercontent.com/anten-ka/aegis/' + pin.commit + '/scripts/';
+    const pagesBase = pin.pagesUrl.slice(0, pin.pagesUrl.lastIndexOf('/') + 1);
+    const setupFile = pin.pagesUrl.slice(pin.pagesUrl.lastIndexOf('/') + 1);
+    const ps1File = pin.ps1PagesUrl.slice(pin.ps1PagesUrl.lastIndexOf('/') + 1);
+    const tcpCtor = routerHost.includes(':')
+      ? '[Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)'
+      : '[Net.Sockets.TcpClient]::new()';
+    const hasLocal = Boolean(localUrl || localPs1Url);
+    const sharedLocalBase = (localUrl && localPs1Url
+      && localUrl.endsWith('/' + setupFile) && localPs1Url.endsWith('/' + ps1File)
+      && localUrl.slice(0, -setupFile.length) === localPs1Url.slice(0, -ps1File.length))
+      ? localUrl.slice(0, -setupFile.length)
+      : '';
+    const dlBody = sharedLocalBase
+      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){if(Test-Path $d){break}$x=@();if($u -like 'https:*'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
+      : hasLocal
+        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if(!$u){continue}if(Test-Path $d){break}$x=@();if($u -like 'https:*'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}"
+        : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){if(Test-Path $d){break}curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if($LASTEXITCODE){del $d -ea 0}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA-256'}}";
     const psLines = [
-      '& {',
+      '&{',
       "$ErrorActionPreference='Stop'",
-      "$H='" + routerHost + "';$P=" + routerPort,
-      "$S='" + pin.sha256 + "'",
-      "$U1='https://raw.githubusercontent.com/anten-ka/aegis/'+",
-      " '" + pin.commit + "/scripts/aegis-xkeen-setup.sh'",
-      "$U2='" + pin.pagesUrl + "'",
-      "$T=\"$env:TEMP\\aegis-$([guid]::NewGuid().ToString('N'))\"",
-      'md $T -Force|Out-Null;$p=$null',
+      "$H='" + routerHost + "';$P=" + routerPort + ";$S='" + pin.sha256 + "';$PS='" + pin.ps1Sha256 + "'",
+      "$G='" + rawBase + "';$A='" + pagesBase + "'" + (sharedLocalBase ? ";$lb='" + sharedLocalBase + "'" : ''),
+      '$T="$env:TEMP\\ae-$([guid]::NewGuid())";$null=md $T;$pr=$null',
       'try{',
-      ' $sp="$T\\s.sh";$c={try{(& curl.exe -4 -fsSL --max-time 8 @args 2>$null)-join "`n"}catch{\'\'}}',
-    ];
-    if (localUrl) {
-      psLines.push(
-        " $U0='" + localUrl + "'",
-        ' try{& curl.exe -fsSL --max-time 30 -o $sp $U0;if($LASTEXITCODE){del $sp -ea 0}}catch{}',
-      );
-    }
-    psLines.push(
-      ' foreach($u in $U1,$U2){if(Test-Path $sp){break};try{',
-      "  & curl.exe -fsSL --proto '=https' --tlsv1.2 --max-time 30 -o $sp $u",
-      '  if($LASTEXITCODE){del $sp -ea 0}}catch{}}',
-      " if(!(Test-Path $sp)){throw 'Не скачать setup.sh'}",
-      " if((Get-FileHash -a SHA256 $sp).Hash.ToLower() -ne $S){throw 'SHA-256 не совпал'}",
-      ' $isp=(&$c https://icanhazip.com).Trim()',
-      " $B=@'",
+      '$sp="$T\\s.sh";$c={(curl.exe -4 -fsSL -m8 @args 2>$null)-join"`n"}',
+      dlBody,
+      '&$dl $sp $S ' + setupFile + (!sharedLocalBase && localUrl ? " '" + localUrl + "'" : ''),
+      '$tc=' + tcpCtor,
+      'try{if(!$tc.ConnectAsync($H,$P).Wait(2500)){throw}}catch{',
+      '$bp="$T\\b.ps1"',
+      '&$dl $bp $PS ' + ps1File + (!sharedLocalBase && localPs1Url ? " '" + localPs1Url + "'" : ''),
+      'powershell -NoP -Ep Bypass -File $bp -HostName $H -Port $P',
+      "if($LASTEXITCODE){throw 'OPKG'}",
+      '}finally{$tc.Dispose()}',
+      '$isp=(&$c https://icanhazip.com).Trim()',
+      "$B=@'",
       bundleBody,
       "'@",
-      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.aegis-win.$$;mkdir -p $D;'+",
-      "  'trap '': >$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;'+",
-      "  'r(){ while IFS= read -r l;do [ \"$l\" = \"$1\" ]&&break;printf \"%s\\n\" \"$l\";done>\"$2\"; };'+",
-      "  'r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;'+",
-      "  'h(){ sha256sum \"$1\" 2>/dev/null||shasum -a 256 \"$1\" 2>/dev/null; };G=$(h $D/s.sh);'+",
-      "  '[ -n \"$G\" ]||{ O=/opt/bin/opkg;[ -x $O ]||O=opkg;$O update </dev/null >/dev/null&&$O install coreutils-sha256sum </dev/null >/dev/null&&G=$(h $D/s.sh); };'+",
-      "  '[ \"${G%% *}\" = \"'+$S+'\" ]||exit 1;'+",
-      "  'sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
-      ' $u8=[Text.UTF8Encoding]::new($false)',
-      ' $o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
-      ' $o.UseShellExecute=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=$true',
-      ' $o.RedirectStandardError=$false;$o.StandardOutputEncoding=$u8',
-      ' $p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
-      ' $w={param($x)$in.Write($x,0,$x.Length)};$sb=[IO.File]::ReadAllBytes($sp)',
-      " $nl=if($sb[-1] -eq 10){''}else{\"`n\"}",
-      ' try{&$w $sb;&$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n");$in.Flush()}catch [IO.IOException]{}',
-      " $vip='';$wip=''",
-      ' while($null -ne ($ln=$p.StandardOutput.ReadLine())){',
-      "  if($ln -match '^__AEGIS_WAN_IP__=(.+)$'){$wip=$Matches[1].Trim()}",
-      "  elseif($ln -match '^__AEGIS_VPN_IP__=(.+)$'){$vip=$Matches[1].Trim()}",
-      "  elseif($ln -eq '__AEGIS_STAGE1_OK__'){",
-      '   sleep 2;$cf=&$c https://cloudflare.com/cdn-cgi/trace',
-      "   $ip='';if($cf -match '(?m)^ip=(.+)'){$ip=$Matches[1].Trim()};$ok=[bool]$ip",
-    );
+      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.ae$$;mkdir $D;trap '':>$D/b.aegis 2>/dev/null;rm -rf $D'' EXIT;r(){ while IFS= read -r l&&[ \"$l\" != \"$1\" ];do printf \"%s\\n\" \"$l\";done>$2;};r __AEGIS_END_SCRIPT__ $D/s.sh;r __AEGIS_END_BUNDLE__ $D/b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h);[ \"$G\" ]||G=$({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h);[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
+      '$u8=[Text.UTF8Encoding]::new($false)',
+      '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
+      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=$true;$o.StandardOutputEncoding=$u8',
+      '$pr=[Diagnostics.Process]::Start($o);$in=$pr.StandardInput.BaseStream',
+      '$w={param($x)$in.Write($x,0,$x.Length);$in.Flush()};$sb=[IO.File]::ReadAllBytes($sp)',
+      '$nl=if($sb[-1] -ne 10){"`n"}',
+      'try{&$w $sb;&$w $u8.GetBytes($nl+"__AEGIS_END_SCRIPT__`n"+$B.Replace("`r`n","`n")+"`n__AEGIS_END_BUNDLE__`n")}catch [IO.IOException]{}',
+      "$vip=$wip=''",
+      'while($null -ne ($l=$pr.StandardOutput.ReadLine())){',
+      "if($l -match '^__AEGIS_WAN_IP__=(.+)'){$wip=$Matches[1]}",
+      "elseif($l -match '^__AEGIS_VPN_IP__=(.+)'){$vip=$Matches[1]}",
+      "elseif($l -eq '__AEGIS_STAGE1_OK__'){",
+      'sleep 2;$cf=&$c https://cloudflare.com/cdn-cgi/trace',
+      "$ip=if($cf -match '(?m)^ip=(.+)'){$Matches[1].Trim()};$ok=[bool]$ip",
+    ];
     if (scope !== 'policy') {
       psLines.push(
-        "   if($ok){$ok=if($vip -and $ip -in ($vip -split ',')){$true}elseif($wip){$ip -ne $wip}elseif($vip){$false}else{!($isp -and $ip -eq $isp)}}",
+        "if($ok){$ok=if($vip -and $ip -in ($vip -split ',')){1}elseif($wip){$ip -ne $wip}elseif($vip){0}else{!($isp -and $ip -eq $isp)}}",
       );
     }
     if (needRuCheck) {
       psLines.push(
-        '   if($ok){$rb=&$c https://yandex.ru/internet',
-        '    if(!$rb){$ok=$false}',
-        "    elseif($rb -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){if($Matches[1] -eq $ip){$ok=$false}}",
-        "    else{if((&$c -o NUL -w '%{http_code}' https://ya.ru).Trim() -notmatch '^2'){$ok=$false}}}",
+        "if($ok){$rb=&$c https://yandex.ru/internet;$ok=if(!$rb){0}elseif($rb -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){$Matches[1] -ne $ip}else{(&$c -o NUL -w '%{http_code}' https://ya.ru) -match '^2'}}",
       );
     }
     psLines.push(
-      '   try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Flush();$in.Close()}catch [IO.IOException]{}',
-      '   echo $(if($ok){"Готово (IP: $ip)"}else{"Сбой ($isp->$ip), откат"})',
-      "  }elseif($ln -eq '__AEGIS_POLICY_MANUAL__'){",
-      "   echo 'Создайте политику xkeen в веб-интерфейсе роутера';$in.Close()",
-      '  }else{echo $ln}',
-      ' }',
-      ' try{$in.Close()}catch{};$p.WaitForExit()',
-      ' if($p.ExitCode -notin 0,20){throw "Код $($p.ExitCode). См: aegis-xkeen-diag"}',
-      '}finally{',
-      ' if($p){try{$p.Dispose()}catch{}}',
-      ' Remove-Item -Recurse -Force $T -ea 0',
+      'try{&$w $u8.GetBytes($(if($ok){"COMMIT`n"}else{"ABORT`n"}));$in.Close()}catch [IO.IOException]{}',
+      'if($ok){"Готово ($ip)"}else{"Сбой ($isp->$ip), откат"}',
+      "}elseif($l -eq '__AEGIS_POLICY_MANUAL__'){",
+      "'Создайте политику xkeen в веб-панели';$in.Close()",
+      '}else{$l}',
       '}',
+      'try{$in.Close()}catch{};$pr.WaitForExit()',
+      'if($pr.ExitCode -notin 0,20){throw "Код $($pr.ExitCode): aegis-xkeen-diag"}',
+      '}finally{if($pr){$pr.Dispose()};rm -r -fo $T -ea 0}',
       '}',
     );
     const windowsPsCmd = psLines.join('\n') + '\n';
@@ -3000,6 +3244,7 @@
       '}',
       'trap cleanup EXIT',
       '[ -f "$F" ] || { echo "Файл не найден: $F" >&2; exit 1; }',
+      'sh "$F" --pc-bootstrap-opkg --host "$H" --port "$P"',
       'ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
       '  -o "ControlPath=$S" "root@$H" \\',
       '  "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F" \\',
@@ -3089,6 +3334,10 @@
         '  exit 1',
         'fi',
         '[ "$GOT_SHA" = "$EXPECTED_SHA" ] || { echo "Ошибка: SHA-256 встроенного скрипта не совпал" >&2; exit 1; }',
+        'if [ "${1:-}" = "--pc-bootstrap-opkg" ]; then',
+        '  sh "$W/s.sh" "$@"',
+        '  exit $?',
+        'fi',
         "cat <<'AEGIS_BUNDLE_EOF' > \"$W/b.aegis\"",
         bundleBody,
         'AEGIS_BUNDLE_EOF',
@@ -3099,13 +3348,16 @@
 
     return {
       ok: true,
+      core,
       errors,
       warnings,
-      suggestCore: res.suggestCore,
-      validNodes: res.validNodes,
-      files: res.files,
-      byName: res.byName,
-      inboundMode: res.inboundMode,
+      suggestCore,
+      validNodes,
+      validSubs,
+      hasProxies,
+      files,
+      byName,
+      inboundMode,
       scope,
       routerHost,
       routerPort,
@@ -3120,6 +3372,10 @@
       offlineWinCmd,
       buildOfflineScript,
     };
+  }
+
+  function buildXkeenMihomoOneshot(opts = {}) {
+    return buildXkeenOneshot(Object.assign({}, opts, { core: 'mihomo' }));
   }
 
   // ── 6b. OpenWrt / v2rayA Updater & OpenWrt Xray Builder ──────────────────
@@ -3873,6 +4129,7 @@
       config['mixed-port'] = 7890;
       config['allow-lan'] = true;
       config['bind-address'] = '*';
+      config['find-process-mode'] = 'off';
       if (entwareMark > 0) config['routing-mark'] = entwareMark;
     } else if (flavor === 'openwrt') {
       config['tproxy-port'] = 7894;
@@ -4900,6 +5157,7 @@
     normalizeRouterPort,
     getXkeenSetupPin,
     buildXkeenOneshot,
+    buildXkeenMihomoOneshot,
     buildOpenWrtUpdaterScript,
     buildOpenWrtXrayFiles,
     buildV2rayARules,
