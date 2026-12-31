@@ -5,8 +5,8 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup & OPKG bootstrap script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = '8c8a95141f3bb3852cd47ebbb330cef12c8f0c45';
-  const AEGIS_XKEEN_SETUP_SHA256 = '6bbe62fbfb3a564615d26fb2144b2f0c02cb2d994f1f04c41ec42e5edcfcd6ca';
+  const AEGIS_XKEEN_SETUP_COMMIT = 'ae8e1a5e3d3e6dc798a89861735767c5a6c4d22b';
+  const AEGIS_XKEEN_SETUP_SHA256 = '1f41344c4e5daaff80698dd1b5da24c6e1a0b5fa95a46e0d012e71c2a65ac703';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
   const AEGIS_OPKG_PS1_SHA256 = '18a6eacaa532a0a5abe4ffcb4fab49adc7ad46e867192e2d64edc44c88e0515c';
   const AEGIS_OPKG_PS1_PAGES_URL = 'https://aegis-routing.github.io/scripts/aegis-opkg-bootstrap.ps1';
@@ -3056,13 +3056,28 @@
       "U2='" + pin.pagesUrl + "'",
       'T=$(mktemp -d /tmp/aegis-xk.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/ax.XXXXXX")',
       'R="/tmp/.aegis-remote.$$"',
+      'ON_ROUTER=0',
+      'if [ -n "${AEGIS_FORCE_ON_ROUTER:-}" ] || { [ -x /bin/ndmc ] && [ -d /opt/etc ]; }; then',
+      '  ON_ROUTER=1',
+      'fi',
+      'USE_CM=0',
+      'if [ "$ON_ROUTER" -eq 0 ]; then',
+      '  USE_CM=1',
+      '  case "$(ssh -V 2>&1 || true)" in',
+      '    *[Dd]ropbear*) USE_CM=0 ;;',
+      '  esac',
+      'fi',
       'rssh() {',
-      '  ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
-      '    -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
-      '    -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '  if [ "$USE_CM" -eq 1 ]; then',
+      '    ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '      -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '      -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '  else',
+      '    ssh -p "$P" "root@$H" "$@"',
+      '  fi',
       '}',
       'cleanup() {',
-      '  if [ -S "$T/cm" ]; then',
+      '  if [ "$USE_CM" -eq 1 ] && [ -S "$T/cm" ]; then',
       '    ssh -p "$P" -o ControlMaster=no -o BatchMode=yes -o "ControlPath=$T/cm" "root@$H" \\',
       '      "if [ -f \'$R/b.aegis\' ]; then : > \'$R/b.aegis\'; fi; rm -rf \'$R\'" >/dev/null 2>&1 || true',
       '    ssh -O exit -p "$P" -o "ControlPath=$T/cm" "root@$H" >/dev/null 2>&1 || true',
@@ -3079,12 +3094,29 @@
     ].concat(
       act === 'proxy'
         ? []
-        : ['ISP_V4=$(curl -4 -fsS --max-time 5 https://icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)'],
+        : [
+          'ISP_V4=""',
+          'if [ "$ON_ROUTER" -eq 0 ]; then',
+          '  ISP_V4=$(curl -4 -fsS --max-time 5 https://icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
+          'fi',
+        ],
       [
         "cat <<'AEGIS_BUNDLE_EOF' > \"$T/b.aegis\"",
         bundleBody,
         'AEGIS_BUNDLE_EOF',
         'chmod 600 "$T/b.aegis"',
+        'if [ "$ON_ROUTER" -eq 1 ] && command -v opkg >/dev/null 2>&1; then',
+        '  NEED_PKGS=""',
+        '  if ! command -v curl >/dev/null 2>&1 || [ ! -s /opt/etc/ssl/certs/ca-certificates.crt ]; then',
+        '    NEED_PKGS="curl ca-bundle"',
+        '  fi',
+        '  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then',
+        '    NEED_PKGS="${NEED_PKGS:+$NEED_PKGS }coreutils-sha256sum"',
+        '  fi',
+        '  if [ -n "$NEED_PKGS" ]; then',
+        '    opkg update && opkg install $NEED_PKGS',
+        '  fi',
+        'fi',
       ],
       shFetchLines('"$T/s.sh"'),
       [
@@ -3094,11 +3126,21 @@
         '  S_GOT=$(shasum -a 256 "$T/s.sh" | awk \'{print $1}\')',
         'fi',
         '[ "$S_GOT" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+        'if [ "$ON_ROUTER" -eq 1 ]; then',
+        '  echo "[INFO] Команда запущена прямо в SSH роутера — выполняю установку на роутере..."',
+        '  chmod 700 "$T/s.sh"',
+        '  sh "$T/s.sh" --lazy --bundle "$T/b.aegis"',
+        '  exit $?',
+        'fi',
         'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"',
         'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
-        'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
         'RC=0',
-        'S1_OUT=$(rssh "rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; exit \\$rc") || RC=$?',
+        'if [ "$USE_CM" -eq 1 ]; then',
+        '  rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
+        '  S1_OUT=$(rssh "trap \': > $R/b.aegis 2>/dev/null || true; rm -f $R/b.aegis\' EXIT HUP INT TERM; rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; exit \\$rc") || RC=$?',
+        'else',
+        '  S1_OUT=$(rssh "rc=1; trap \': > $R/b.aegis 2>/dev/null || true; rm -f $R/b.aegis; [ \\"\\$rc\\" -eq 0 ] || rm -rf $R\' EXIT HUP INT TERM; umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'; rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' </dev/null || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; [ \\"\\$rc\\" -eq 0 ] || rm -rf \'$R\'; exit \\$rc" < "$T/b.aegis") || RC=$?',
+        'fi',
         'if [ "$RC" -eq 20 ]; then',
         '  echo "Создайте политику xkeen в веб-интерфейсе роутера, добавьте устройство и повторите."',
         '  exit 0',
@@ -3161,10 +3203,10 @@
       }
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
-        '  rssh "sh \'$R/s.sh\' --commit"',
+        '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --commit"; else rssh "rc=0; sh \'$R/s.sh\' --commit || rc=\\$?; rm -rf \'$R\'; exit \\$rc"; fi',
         '  echo "Готово! XKeen настроен (точечный обход, VPN-узел: ${VPN_IP:-OK})."',
         'else',
-        '  rssh "sh \'$R/s.sh\' --abort" || true',
+        '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --abort" || true; else rssh "sh \'$R/s.sh\' --abort; rm -rf \'$R\'" || true; fi',
         hasBypassList
           ? '  echo "Проверка с этого ПК не прошла (обход: ${YT_CODE:-?}/${DC_CODE:-?}, Рунет: ${RU_IP:-?}) — выполнен откат." >&2'
           : '  echo "Проверка с этого ПК не прошла (прямой IP: ${CF_IP:-?}, VPN-узел: ${VPN_IP:-?}) — выполнен откат." >&2',
@@ -3224,12 +3266,12 @@
       }
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
-        '  rssh "sh \'$R/s.sh\' --commit"',
+        '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --commit"; else rssh "rc=0; sh \'$R/s.sh\' --commit || rc=\\$?; rm -rf \'$R\'; exit \\$rc"; fi',
         '  CF_SHOW="$CF_IP"',
         '  if [ -n "$CF_V6" ] && [ "$CF_V6" != "$CF_IP" ]; then CF_SHOW="$CF_IP, IPv6: $CF_V6"; fi',
         '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_SHOW)."',
         'else',
-        '  rssh "sh \'$R/s.sh\' --abort" || true',
+        '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --abort" || true; else rssh "sh \'$R/s.sh\' --abort; rm -rf \'$R\'" || true; fi',
         '  echo "Проверка с этого ПК не прошла (было: ${ISP_V4:-?}, стало: ${CF_IP:-?}) — выполнен откат." >&2',
         '  echo "Для диагностики по SSH выполните: aegis-xkeen-diag" >&2',
         '  exit 1',

@@ -4609,6 +4609,7 @@ _cmd=""
 _ctrl_exit=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    -V) echo "OpenSSH_9.8p1"; exit 0 ;;
     -O) _ctrl_exit=1; shift ;;
     -p|-o) shift ;;
     root@*) shift; _cmd="$*"; break ;;
@@ -9552,8 +9553,27 @@ _cmd=""
 _ctrl_exit=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    -V)
+      if [ "${opts.dropbearSsh ? '1' : '0'}" = "1" ]; then
+        echo "Dropbear SSH client v2024.86" >&2
+      else
+        echo "OpenSSH_9.8p1" >&2
+      fi
+      exit 0
+      ;;
     -O) _ctrl_exit=1; shift ;;
-    -p|-o) shift ;;
+    -o)
+      if [ "${opts.dropbearSsh ? '1' : '0'}" = "1" ]; then
+        case "$2" in
+          ControlMaster*|ControlPersist*|ControlPath*|ServerAliveInterval*|ServerAliveCountMax*)
+            echo "BUG: OpenSSH-only option passed to Dropbear ssh: $2" >&2
+            exit 99
+            ;;
+        esac
+      fi
+      shift
+      ;;
+    -p) shift ;;
     root@*) _target="$1"; shift; _cmd="$*"; break ;;
   esac
   shift
@@ -9564,15 +9584,22 @@ printf 'TARGET=%s CMD=%s\\n' "$_target" "$_cmd" >> "${logFile}"
 _mapped="$(printf '%s' "$_cmd" | sed "s#/tmp/\\.aegis-remote#${remoteRoot}/aegis-remote#g")"
 case "$_mapped" in
   *"--two-phase --stage1"*)
-    # Replace sh '<dir>/s.sh' ... with simulated stage1 output while STILL running the rest of the remote command (b.aegis scrub!)
+    # Replace sh '<dir>/s.sh' ... with simulated stage1 output while STILL running the rest of the remote command (upload/scrub/rm -rf!)
     _dir="$(printf '%s' "$_mapped" | sed -n "s#.*'\\([^']*/aegis-remote[^']*\\)/s\\.sh'.*#\\1#p")"
-    [ -f "$_dir/b.aegis" ] || { echo "BUG: missing b.aegis before stage1" >&2; exit 98; }
-    _sim_cmd="$(printf '%s' "$_mapped" | sed "s#sh '[^']*/s\\.sh' --lazy --two-phase --stage1 --bundle '[^']*'#(printf '__AEGIS_VPN_IP__=%s\\\\n__AEGIS_STAGE1_OK__\\\\n' '${opts.probeVpnIp}'; exit ${opts.stage1Rc ?? 0})#")"
+    case "$_mapped" in
+      *"cat > '"*"/b.aegis'"*) ;;
+      *) [ -f "$_dir/b.aegis" ] || { echo "BUG: missing b.aegis before stage1" >&2; exit 98; } ;;
+    esac
+    _sim_cmd="$(printf '%s' "$_mapped" | sed "s#sh '[^']*/s\\.sh' --lazy --two-phase --stage1 --bundle '[^']*'#( [ -s '$_dir/b.aegis' ] || { echo 'BUG: empty b.aegis at stage1' >&2; exit 98; }; printf '__AEGIS_VPN_IP__=%s\\\\n__AEGIS_STAGE1_OK__\\\\n' '${opts.probeVpnIp}'; exit ${opts.stage1Rc ?? 0})#")"
     sh -c "$_sim_cmd"
     _rc=$?
     if [ -e "$_dir/b.aegis" ]; then
       echo "BUG: b.aegis NOT scrubbed immediately inside --stage1 remote command" >&2
       exit 97
+    fi
+    if [ "${opts.dropbearSsh ? '1' : '0'}" = "1" ] && [ "$_rc" -ne 0 ] && [ -d "$_dir" ]; then
+      echo "BUG: remote dir $_dir NOT removed on Dropbear non-zero stage1 rc=$_rc" >&2
+      exit 96
     fi
     if [ "${opts.dropAfterStage1 ? '1' : '0'}" = "1" ]; then
       # Verify b.aegis is ALREADY gone before returning simulated SSH disconnect
@@ -9583,10 +9610,22 @@ case "$_mapped" in
     ;;
   *"--commit"*)
     printf 'ACTION=COMMIT\\n' >> "${logFile}"
+    case "$_mapped" in
+      *"rm -rf '"*)
+        _dir="$(printf '%s' "$_mapped" | sed -n "s#.*rm -rf '\\([^']*/aegis-remote[^']*\\)'.*#\\1#p")"
+        [ -n "$_dir" ] && rm -rf "$_dir"
+        ;;
+    esac
     exit 0
     ;;
   *"--abort"*)
     printf 'ACTION=ABORT\\n' >> "${logFile}"
+    case "$_mapped" in
+      *"rm -rf '"*)
+        _dir="$(printf '%s' "$_mapped" | sed -n "s#.*rm -rf '\\([^']*/aegis-remote[^']*\\)'.*#\\1#p")"
+        [ -n "$_dir" ] && rm -rf "$_dir"
+        ;;
+    esac
     exit 0
     ;;
   *)
@@ -9602,7 +9641,8 @@ esac
           env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, TMPDIR: tmp },
         });
         const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
-        return { status: res.status, stdout: res.stdout, stderr: res.stderr, log };
+        const remoteDirsLeft = fs.readdirSync(remoteRoot).filter((d) => d.startsWith('aegis-remote'));
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, log, remoteDirsLeft };
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -9696,6 +9736,193 @@ esac
     });
     assert.equal(mDualLeak.status, 1, 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must fail');
     assert.ok(mDualLeak.log.includes('ACTION=ABORT'), 'Dual-stack VPS with yandex.ru leaking over VPN IPv4 must abort');
+
+    // 7i: Pasting macosLinuxCmd directly inside router SSH (AEGIS_FORCE_ON_ROUTER=1) runs s.sh --lazy --bundle directly with 0 ssh calls and 0 client-side IP probes
+    {
+      const tmpRouter = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-onrouter-'));
+      try {
+        const binDir = path.join(tmpRouter, 'bin');
+        const logFile = path.join(tmpRouter, 'router.log');
+        fs.mkdirSync(binDir);
+        const osRouter = AegisCfg.buildXkeenOneshot({
+          nodes: multiEx.nodes.slice(0, 1),
+          lists: ['yandex', 'vk'],
+          act: 'direct',
+          dom: true,
+          ip: true,
+          dns: 'cf',
+          scope: 'all',
+          routerHost: '192.168.1.1',
+          routerPort: 222,
+        });
+        assert.equal(osRouter.ok, true);
+
+        fs.writeFileSync(
+          path.join(binDir, 'curl'),
+          `#!/bin/sh
+_out=""
+_url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift ;;
+    -w|--max-time|--proto) shift ;;
+    http://*|https://*) _url="$1" ;;
+  esac
+  shift
+done
+case "$_url" in
+  *aegis-xkeen-setup.sh)
+    cp "${setupScriptLocalPath}" "$_out"
+    exit 0
+    ;;
+  *)
+    echo "BUG: unexpected client probe URL on router: $_url" >&2
+    exit 98
+    ;;
+esac
+`,
+          { mode: 0o755 },
+        );
+        fs.writeFileSync(
+          path.join(binDir, 'ssh'),
+          '#!/bin/sh\necho "BUG: ssh must NOT be invoked when ON_ROUTER=1" >&2\nexit 99\n',
+          { mode: 0o755 },
+        );
+        fs.writeFileSync(
+          path.join(binDir, 'sh'),
+          `#!/bin/sh
+case "$1" in
+  */s.sh)
+    [ -x "$1" ] || { echo "BUG: s.sh not executable" >&2; exit 96; }
+    [ -s "$4" ] || { echo "BUG: bundle file missing or empty: $4" >&2; exit 95; }
+    printf 'DIRECT_FLAGS=%s %s\\n' "$2" "$3" >> "${logFile}"
+    exit \${MOCK_ON_ROUTER_RC:-0}
+    ;;
+esac
+exec /bin/sh "$@"
+`,
+          { mode: 0o755 },
+        );
+
+        const rRes = cp.spawnSync('/bin/sh', ['-c', osRouter.macosLinuxCmd], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            AEGIS_FORCE_ON_ROUTER: '1',
+            PATH: `${binDir}:${process.env.PATH}`,
+            TMPDIR: tmpRouter,
+          },
+        });
+        assert.equal(rRes.status, 0, `ON_ROUTER direct switch failed: ${rRes.stderr}`);
+        const rLog = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+        assert.ok(rLog.includes('DIRECT_FLAGS=--lazy --bundle'), `Expected direct --lazy --bundle dispatch, got: ${rLog}`);
+        assert.ok(rRes.stdout.includes('SSH роутера'), `Expected router-shell notice on stdout, got: ${rRes.stdout}`);
+        const leftovers = fs.readdirSync(tmpRouter).filter((n) => n.startsWith('aegis-xk.') || n.startsWith('ax.'));
+        assert.deepEqual(leftovers, [], `ON_ROUTER must clean up temp dir $T, found: ${leftovers.join(',')}`);
+
+        // Non-zero exit code from s.sh must propagate cleanly and still scrub $T
+        const rFail = cp.spawnSync('/bin/sh', ['-c', osRouter.macosLinuxCmd], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            AEGIS_FORCE_ON_ROUTER: '1',
+            MOCK_ON_ROUTER_RC: '17',
+            PATH: `${binDir}:${process.env.PATH}`,
+            TMPDIR: tmpRouter,
+          },
+        });
+        assert.equal(rFail.status, 17, `ON_ROUTER must propagate s.sh exit code 17, got ${rFail.status}`);
+        const leftoversFail = fs.readdirSync(tmpRouter).filter((n) => n.startsWith('aegis-xk.') || n.startsWith('ax.'));
+        assert.deepEqual(leftoversFail, [], `ON_ROUTER must clean up $T on non-zero exit, found: ${leftoversFail.join(',')}`);
+
+        // When opkg is present on router without curl & sha256sum, opkg update runs ONCE and installs all missing packages in 1 call
+        const opkgLog = path.join(tmpRouter, 'opkg.log');
+        const opkgBin = path.join(tmpRouter, 'opkgbin');
+        fs.mkdirSync(opkgBin);
+        for (const util of ['mktemp', 'chmod', 'cat', 'rm', 'awk', 'cp', 'ln']) {
+          const found = cp.spawnSync('/bin/sh', ['-c', `command -v ${util}`], { encoding: 'utf8' }).stdout.trim();
+          if (found) fs.symlinkSync(found, path.join(opkgBin, util));
+        }
+        const hostShasum = cp.spawnSync('/bin/sh', ['-c', 'command -v sha256sum || command -v shasum'], { encoding: 'utf8' }).stdout.trim();
+        fs.copyFileSync(path.join(binDir, 'sh'), path.join(opkgBin, 'sh'));
+        fs.chmodSync(path.join(opkgBin, 'sh'), 0o755);
+        fs.writeFileSync(
+          path.join(opkgBin, 'opkg'),
+          `#!/bin/sh
+echo "opkg $*" >> "${opkgLog}"
+if [ "$1" = "install" ]; then
+  cp "${path.join(binDir, 'curl')}" "${opkgBin}/curl"
+  chmod 755 "${opkgBin}/curl"
+  ln -sf "${hostShasum}" "${opkgBin}/shasum"
+fi
+exit 0
+`,
+          { mode: 0o755 },
+        );
+        const rOpkg = cp.spawnSync('/bin/sh', ['-c', osRouter.macosLinuxCmd], {
+          encoding: 'utf8',
+          env: {
+            AEGIS_FORCE_ON_ROUTER: '1',
+            PATH: opkgBin,
+            TMPDIR: tmpRouter,
+          },
+        });
+        assert.equal(rOpkg.status, 0, `ON_ROUTER opkg single-update bootstrap failed: ${rOpkg.stderr}`);
+        const opkgLines = fs.readFileSync(opkgLog, 'utf8').trim().split('\n');
+        assert.equal(opkgLines.filter((l) => l === 'opkg update').length, 1, `Expected exactly 1 opkg update, got: ${opkgLines.join('; ')}`);
+        assert.ok(
+          opkgLines.some((l) => l === 'opkg install curl ca-bundle coreutils-sha256sum'),
+          `Expected single combined opkg install, got: ${opkgLines.join('; ')}`,
+        );
+      } finally {
+        fs.rmSync(tmpRouter, { recursive: true, force: true });
+      }
+    }
+
+    // 7j: Dropbear ssh client on PC (ssh -V -> Dropbear) omits ControlMaster/ControlPersist/ControlPath flags and cleans remote $R on commit, abort, RC=20, and RC=1
+    const mDropbear = runMacMockSsh({
+      dropbearSsh: true,
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mDropbear.status, 0, `Dropbear ssh client commit failed: ${mDropbear.stderr}`);
+    assert.ok(mDropbear.log.includes('ACTION=COMMIT'), 'Dropbear ssh client must complete --commit cleanly');
+    assert.deepEqual(mDropbear.remoteDirsLeft, [], 'Dropbear ssh --commit must leave 0 remote temp dirs');
+
+    const mDropbearAbort = runMacMockSsh({
+      dropbearSsh: true,
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"198.51.100.42"}}</html>',
+    });
+    assert.equal(mDropbearAbort.status, 1, 'Dropbear ssh abort path must exit 1');
+    assert.ok(mDropbearAbort.log.includes('ACTION=ABORT'), 'Dropbear ssh leak must run --abort');
+    assert.deepEqual(mDropbearAbort.remoteDirsLeft, [], 'Dropbear ssh --abort must leave 0 remote temp dirs');
+
+    const mDropbearRc20 = runMacMockSsh({
+      dropbearSsh: true,
+      stage1Rc: 20,
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mDropbearRc20.status, 0, `Dropbear ssh RC=20 must exit 0: ${mDropbearRc20.stderr}`);
+    assert.deepEqual(mDropbearRc20.remoteDirsLeft, [], 'Dropbear ssh RC=20 must leave 0 remote temp dirs');
+
+    const mDropbearRc1 = runMacMockSsh({
+      dropbearSsh: true,
+      stage1Rc: 1,
+      ispV4: '91.100.10.5',
+      probeVpnIp: '198.51.100.42',
+      cfIp: '198.51.100.42',
+      yandexBody: '<html>{"ipv4":{"value":"91.100.10.5"}}</html>',
+    });
+    assert.equal(mDropbearRc1.status, 1, `Dropbear ssh RC=1 must exit 1: ${mDropbearRc1.stderr}`);
+    assert.deepEqual(mDropbearRc1.remoteDirsLeft, [], 'Dropbear ssh RC=1 must leave 0 remote temp dirs');
 
     // 7h: Stale SSH known_hosts handling ([Y/n] default-Yes, Branch A/B1/B2, port-22/IPv6/022/70000, HOME unset & /, symdir escape, Unicode HOME, hashed known_hosts, B2 persistence order, ndmc token, trailing LF, UTF-8 BOM & PS 5.1 Continue guards)
     assert.ok(

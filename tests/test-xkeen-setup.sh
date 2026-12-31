@@ -316,6 +316,14 @@ case "${1:-}" in
         else
             cp -p "${MOCK_STATE}/mock_xray_tpl" "${AEGIS_OPT}/sbin/xray"
             chmod 755 "${AEGIS_OPT}/sbin/xray"
+            if [ ! -f "${AEGIS_OPT}/etc/xray/configs/04_outbounds.json" ]; then
+                mkdir -p "${AEGIS_OPT}/etc/xray/configs"
+                printf '{"log":{"loglevel":"warning"}}\n' > "${AEGIS_OPT}/etc/xray/configs/01_log.json"
+                printf '{"inbounds":[{"tag":"redirect","port":1181,"protocol":"tunnel","settings":{"allowedNetwork":"tcp","followRedirect":true}}]}\n' > "${AEGIS_OPT}/etc/xray/configs/03_inbounds.json"
+                printf '// Создайте файл по ссылке\n{\n}\n' > "${AEGIS_OPT}/etc/xray/configs/04_outbounds.json"
+                printf '// Создайте файл по ссылке\n{\n}\n' > "${AEGIS_OPT}/etc/xray/configs/05_routing.json"
+                chmod 644 "${AEGIS_OPT}/etc/xray/configs/"*.json
+            fi
             _init_client="xray"
         fi
         if [ ! -f "${AEGIS_OPT}/etc/init.d/S05xkeen" ]; then
@@ -3946,4 +3954,162 @@ assert_file_contains "${CASE_DIR}/upd3.err" "пропуск небезопасн
 [ ! -e "${S_OPT}/etc/evil_upd" ] || fail "Scenario 27b: updater must NOT write outside rule-set/"
 pass "Scenario 27: Path-traversal rejection in Mihomo rule-providers & dual-core atomic aegis-xkeen-update.sh passed"
 
-printf '\nALL %d/27 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
+# ===========================================================================
+# Scenario 28: Fresh-install & stock-stub rollback fail-safe passthrough +
+#              --pc-bootstrap-opkg on-router short-circuit
+# ===========================================================================
+# 28a: Fresh install (xkeen absent before stage1; mock xkeen -i seeds empty {}
+#      comment stubs in 04_outbounds.json & 05_routing.json) -> --abort
+setup_sandbox "s28a_fresh_abort_passthrough"
+rm -f "${S_OPT}/sbin/xkeen" "${S_OPT}/sbin/xray" "${S_OPT}/etc/init.d/S05xkeen"
+rm -f "${S_OPT}/etc/xray/configs/"*.json
+make_payload_json "${CASE_DIR}/p28a.json" "all" "hybrid" 0
+make_bundle "${CASE_DIR}/p28a.json" "${CASE_DIR}/b28a.aegis" "V1"
+
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b28a.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28a: fresh --stage1 must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+
+assert_eq "$(jq -r '.was_installed' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "false" \
+    "Scenario 28a: manifest must record was_installed=false"
+assert_eq "$(jq -r '.had_xray_configs' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "false" \
+    "Scenario 28a: manifest must record had_xray_configs=false on fresh install"
+sh -n "${S_OPT}/bin/aegis-xkeen-rollback" || fail "Scenario 28a: generated rollback failed sh -n"
+bash --posix -n "${S_OPT}/bin/aegis-xkeen-rollback" || fail "Scenario 28a: generated rollback failed bash --posix -n"
+
+_rc=0
+run_setup --abort >"${CASE_DIR}/ab.out" 2>"${CASE_DIR}/ab.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28a: --abort must exit 0 (stderr: $(cat "${CASE_DIR}/ab.err"))"
+assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 28a: XKeen must be stopped after rollback"
+[ ! -f "${S_OPT}/etc/xray/dat/aegis-site.dat" ] || fail "Scenario 28a: aegis-site.dat must be removed on fresh-install rollback"
+[ ! -f "${S_OPT}/etc/xray/dat/aegis-ip.dat" ] || fail "Scenario 28a: aegis-ip.dat must be removed on fresh-install rollback"
+[ ! -f "${S_OPT}/etc/xray/configs/00_observatory.json" ] || fail "Scenario 28a: 00_observatory.json must not linger"
+[ ! -f "${S_OPT}/etc/xray/configs/02_dns.json" ] || fail "Scenario 28a: 02_dns.json must not linger"
+
+assert_eq "$(mode_str "${S_OPT}/etc/xray/configs/04_outbounds.json")" "-rw-------" \
+    "Scenario 28a: fail-safe 04_outbounds.json must be 0600"
+for _cf644 in 01_log.json 03_inbounds.json 05_routing.json 06_policy.json; do
+    assert_eq "$(mode_str "${S_OPT}/etc/xray/configs/${_cf644}")" "-rw-r--r--" \
+        "Scenario 28a: fail-safe ${_cf644} must be 0644"
+done
+jq -e '(.outbounds | map(.protocol) | index("freedom")) != null' "${S_OPT}/etc/xray/configs/04_outbounds.json" >/dev/null \
+    || fail "Scenario 28a: fail-safe 04_outbounds.json must contain a freedom (direct) outbound"
+assert_file_not_contains "${S_OPT}/etc/xray/configs/04_outbounds.json" "11111111-2222-3333-4444-555555555555" \
+    "Scenario 28a: fail-safe 04_outbounds.json must contain zero VPN UUID secrets"
+assert_file_not_contains "${S_OPT}/etc/xray/configs/04_outbounds.json" "vpn.example.com" \
+    "Scenario 28a: fail-safe 04_outbounds.json must contain zero VPN host secrets"
+jq -e '(.routing.rules | map(select(.outboundTag == "direct")) | length) >= 1' "${S_OPT}/etc/xray/configs/05_routing.json" >/dev/null \
+    || fail "Scenario 28a: fail-safe 05_routing.json must route traffic to direct"
+assert_file_not_contains "${S_OPT}/etc/xray/configs/05_routing.json" "ext:aegis-" \
+    "Scenario 28a: fail-safe 05_routing.json must have zero ext:aegis-*.dat dependencies"
+for _jf in "${S_OPT}/etc/xray/configs/"*.json; do
+    [ -e "$_jf" ] || continue
+    jq -e . "$_jf" >/dev/null || fail "Scenario 28a: invalid JSON left in ${_jf}"
+done
+
+# 28a-fallback: Running rollback when 01_log.json is missing and 03_inbounds.json is empty {}
+#               must execute the hardcoded 4-inbound & log fallback heredocs and leave no .aegis-rb-xcfg.* dir
+rm -f "${S_OPT}/etc/xray/configs/01_log.json"
+printf '{}\n' > "${S_OPT}/etc/xray/configs/03_inbounds.json"
+PATH="${S_BIN}:${PATH}" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-rollback" >"${CASE_DIR}/rb_fb.out" 2>"${CASE_DIR}/rb_fb.err" \
+    || fail "Scenario 28a-fallback: rollback failed: $(cat "${CASE_DIR}/rb_fb.err")"
+assert_eq "$(jq -r '.inbounds | length' "${S_OPT}/etc/xray/configs/03_inbounds.json")" "4" \
+    "Scenario 28a-fallback: empty {} 03_inbounds.json must trigger 4-inbound fallback"
+assert_eq "$(mode_str "${S_OPT}/etc/xray/configs/03_inbounds.json")" "-rw-r--r--" \
+    "Scenario 28a-fallback: fallback 03_inbounds.json must be 0644"
+assert_eq "$(jq -r '.log.loglevel' "${S_OPT}/etc/xray/configs/01_log.json")" "warning" \
+    "Scenario 28a-fallback: missing 01_log.json must trigger warning log fallback"
+_rb_left="$(find "${S_TMP}" -maxdepth 1 -name '.aegis-rb-xcfg.*' 2>/dev/null || true)"
+assert_eq "$_rb_left" "" "Scenario 28a-fallback: no leftover .aegis-rb-xcfg.* temp dir allowed"
+
+# 28b: Pre-installed XKeen with inline-comment & UTF-8 BOM stock {} stubs -> --abort
+setup_sandbox "s28b_stock_stub_abort"
+printf '\357\273\277// Создайте файл по ссылке\n{ // inline comment\n}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+printf '/* block comment */\n{ // empty routing\n}\n' > "${S_OPT}/etc/xray/configs/05_routing.json"
+make_payload_json "${CASE_DIR}/p28b.json" "all" "hybrid" 0
+make_bundle "${CASE_DIR}/p28b.json" "${CASE_DIR}/b28b.aegis" "V1"
+
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b28b.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28b: stock-stub --stage1 must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_eq "$(jq -r '.was_installed' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "true" \
+    "Scenario 28b: manifest must record was_installed=true"
+assert_eq "$(jq -r '.had_xray_configs' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "false" \
+    "Scenario 28b: BOM/inline-comment/block-comment {} stub must record had_xray_configs=false"
+
+_rc=0
+run_setup --abort >"${CASE_DIR}/ab.out" 2>"${CASE_DIR}/ab.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28b: --abort must exit 0"
+jq -e '(.outbounds | map(.protocol) | index("freedom")) != null' "${S_OPT}/etc/xray/configs/04_outbounds.json" >/dev/null \
+    || fail "Scenario 28b: stock-stub rollback must leave fail-safe freedom outbound instead of empty {}"
+
+# 28d: Split -confdir custom file (empty 04_outbounds.json + custom 04_custom.json) MUST be preserved on rollback!
+setup_sandbox "s28d_split_confdir_preserve"
+printf '// empty stub\n{\n}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+printf '{"outbounds":[{"tag":"custom-split","protocol":"freedom"}]}\n' > "${S_OPT}/etc/xray/configs/04_custom.json"
+ORIG_28D_CUSTOM_SHA="$(sha256_of "${S_OPT}/etc/xray/configs/04_custom.json")"
+make_payload_json "${CASE_DIR}/p28d.json" "all" "hybrid" 0
+make_bundle "${CASE_DIR}/p28d.json" "${CASE_DIR}/b28d.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b28d.aegis" \
+    >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28d: split-confdir --stage1 must exit 0 (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_eq "$(jq -r '.had_xray_configs' "${S_OPT}/backups/aegis-xkeen/latest/manifest.json")" "true" \
+    "Scenario 28d: split-confdir with 04_custom.json must record had_xray_configs=true"
+_rc=0
+run_setup --abort >"${CASE_DIR}/ab.out" 2>"${CASE_DIR}/ab.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28d: --abort must exit 0"
+assert_eq "$(sha256_of "${S_OPT}/etc/xray/configs/04_custom.json")" "$ORIG_28D_CUSTOM_SHA" \
+    "Scenario 28d: custom split file 04_custom.json must be restored byte-for-byte"
+
+# 28e: Legacy manifest (no had_xray_configs key) restores xray_configs; fresh Mihomo rollback (no xray bin) writes 0 xray files
+setup_sandbox "s28e_legacy_and_mihomo_rollback"
+printf '{"sentinel":"legacy-manifest-xray"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+ORIG_28E_SHA="$(sha256_of "${S_OPT}/etc/xray/configs/04_outbounds.json")"
+make_payload_json "${CASE_DIR}/p28e.json" "all" "hybrid" 0
+make_bundle "${CASE_DIR}/p28e.json" "${CASE_DIR}/b28e.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b28e.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 28e: legacy --stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+_mf28e="${S_OPT}/backups/aegis-xkeen/latest/manifest.json"
+jq 'del(.had_xray_configs)' "$_mf28e" > "${_mf28e}.tmp" && mv -f "${_mf28e}.tmp" "$_mf28e" && chmod 600 "$_mf28e"
+run_setup --abort >/dev/null 2>"${CASE_DIR}/ab.err" || fail "Scenario 28e: legacy --abort failed"
+assert_eq "$(sha256_of "${S_OPT}/etc/xray/configs/04_outbounds.json")" "$ORIG_28E_SHA" \
+    "Scenario 28e: legacy manifest without had_xray_configs must still restore xray_configs byte-for-byte"
+
+# Fresh Mihomo install (no xray binary) -> --abort must NOT synthesize Xray configs
+setup_sandbox "s28e_fresh_mihomo_abort"
+rm -f "${S_OPT}/sbin/xkeen" "${S_OPT}/sbin/xray" "${S_OPT}/sbin/mihomo" "${S_OPT}/sbin/yq" "${S_OPT}/etc/init.d/S05xkeen"
+rm -f "${S_OPT}/etc/xray/configs/"*.json "${S_OPT}/etc/mihomo/config.yaml"
+write_sample_mihomo_yaml "${CASE_DIR}/config28m.yaml"
+make_mihomo_payload_json "${CASE_DIR}/p28m.json" "${CASE_DIR}/config28m.yaml" "all" "hybrid"
+make_bundle "${CASE_DIR}/p28m.json" "${CASE_DIR}/b28m.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b28m.aegis" \
+    >"${CASE_DIR}/s1m.out" 2>"${CASE_DIR}/s1m.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28e-mihomo: fresh mihomo --stage1 must exit 0 (stderr: $(cat "${CASE_DIR}/s1m.err"))"
+run_setup --abort >/dev/null 2>"${CASE_DIR}/abm.err" || fail "Scenario 28e-mihomo: --abort failed"
+[ ! -f "${S_OPT}/etc/xray/configs/04_outbounds.json" ] \
+    || fail "Scenario 28e-mihomo: fresh mihomo rollback (xray absent) must NOT fabricate Xray configs"
+
+# 28c: --pc-bootstrap-opkg short-circuits immediately when run on router (AEGIS_FORCE_ON_ROUTER=1)
+_s28c_bin="${CASE_DIR}/bin28c"
+mkdir -p "$_s28c_bin"
+cat > "${_s28c_bin}/ssh" <<'EOF'
+#!/bin/sh
+echo "BUG: ssh must not be invoked when on router" >&2
+exit 99
+EOF
+chmod 755 "${_s28c_bin}/ssh"
+_rc=0
+PATH="${_s28c_bin}:${PATH}" AEGIS_FORCE_ON_ROUTER=1 \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 192.168.1.1 --port 222 \
+    >"${CASE_DIR}/b28c.out" 2>"${CASE_DIR}/b28c.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 28c: --pc-bootstrap-opkg must exit 0 without calling ssh on router (stderr: $(cat "${CASE_DIR}/b28c.err"))"
+
+pass "Scenario 28: Fresh-install & stock-stub rollback write fail-safe direct passthrough configs + --pc-bootstrap-opkg skips on router"
+
+printf '\nALL %d/28 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"

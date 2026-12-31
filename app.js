@@ -2218,9 +2218,9 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
       portInp));
 
   const osSubopt = cfgSubopt('Куда вставите команду', 'xk-os', [
-    ['mac', 'macOS\u00a0/ Linux'],
+    ['mac', 'Терминал Mac\u00a0/ Linux'],
     ['win', 'Windows (PowerShell)'],
-    ['ssh', 'Телефон / уже в SSH'],
+    ['ssh', 'Уже в SSH роутера\u00a0/ телефон'],
   ], cfgState.xkeenOs, null, (v) => {
     cfgState.xkeenOs = v;
     for (const b of osSubopt.querySelectorAll('[data-xk-os]')) {
@@ -2527,7 +2527,7 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
           ? '1. Вставьте команду в PowerShell: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).'
           : (cfgState.xkeenOs === 'ssh'
             ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
-            : '1. Вставьте команду в Терминал: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).');
+            : '1. Вставьте команду в Терминал на ПК (не входя заранее в SSH роутера): введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).');
         const step2Text = cfgState.xkeenOs === 'ssh'
           ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
           : (st.act === 'proxy'
