@@ -1103,6 +1103,12 @@ const DEFAULT_MIHOMO_FILES = {
   'mihomo/vk-ip.txt': '87.240.128.0/18\n2a00:1fa0::/32\n',
   'mihomo/whitelist-domain.txt': '+.tbank.ru\n+.sberbank.ru\n+.vtb.ru\n+.gosuslugi.ru\n+.nalog.ru\n',
   'mihomo/whitelist-ip.txt': '194.54.14.0/24\n2a00:1370::/32\n',
+  'mihomo/geoblock-domain.txt': '+.youtube.com\n+.youtu.be\n+.chatgpt.com\n+.openai.com\n+.claude.ai\n+.discord.com\n+.instagram.com\n',
+  'mihomo/geoblock-ip.txt': '91.108.56.0/22\n149.154.160.0/20\n2001:67c:4e8::/48\n',
+  'mihomo/rkn-domain.txt': '+.youtube.com\n+.discord.com\n+.blocked-rkn.example\n',
+  'mihomo/rkn-ip.txt': '198.51.100.0/24\n',
+  'mihomo/bypass-domain.txt': '+.youtube.com\n+.youtu.be\n+.chatgpt.com\n+.openai.com\n+.claude.ai\n+.discord.com\n+.instagram.com\n+.blocked-rkn.example\n',
+  'mihomo/bypass-ip.txt': '91.108.56.0/22\n149.154.160.0/20\n198.51.100.0/24\n2001:67c:4e8::/48\n',
 };
 
 async function flush(rounds = 8) {
@@ -1324,20 +1330,21 @@ function createSandbox(opts = {}) {
       const isGg = name.endsWith('-gg');
       const isNoDns = name.endsWith('-nodns');
       const baseName = isGg ? name.slice(0, -3) : (isNoDns ? name.slice(0, -6) : name);
+      const isProxy = baseName.endsWith('-proxy');
       const isBlock = baseName.endsWith('-block');
-      const comboName = baseName.replace(/-(?:direct|block)$/, '');
+      const comboName = baseName.replace(/-(?:direct|block|proxy)$/, '');
       const cats = comboName.split('_').filter(Boolean);
       const body = {
         Name: 'Aegis: ' + name,
-        GlobalProxy: 'true',
+        GlobalProxy: isProxy ? 'false' : 'true',
         Geoipurl: RAW_PREFIX + 'xray/aegis-ip.dat',
         Geositeurl: RAW_PREFIX + 'xray/aegis-site.dat',
         LastUpdated: String(Math.floor(Date.now() / 1000)),
         DnsHosts: {},
-        DirectSites: isBlock ? [] : cats.map((c) => 'geosite:' + c),
-        DirectIp: (isBlock ? [] : cats.map((c) => 'geoip:' + c)).concat(['geoip:private']),
-        ProxySites: [],
-        ProxyIp: [],
+        DirectSites: (isBlock || isProxy) ? [] : cats.map((c) => 'geosite:' + c),
+        DirectIp: ((isBlock || isProxy) ? [] : cats.map((c) => 'geoip:' + c)).concat(['geoip:private']),
+        ProxySites: isProxy ? cats.map((c) => 'geosite:' + c) : [],
+        ProxyIp: isProxy ? cats.map((c) => 'geoip:' + c) : [],
         BlockSites: isBlock ? cats.map((c) => 'geosite:' + c) : [],
         BlockIp: isBlock ? cats.map((c) => 'geoip:' + c) : [],
         DomainStrategy: 'IPIfNonMatch',
@@ -1354,10 +1361,28 @@ function createSandbox(opts = {}) {
       return makeResponse(200, body);
     }
     if (rel.startsWith('wireguard/') && rel.endsWith('.txt')) {
+      if (rel.endsWith('-proxy-ips.txt')) {
+        return makeResponse(200, 'AllowedIPs = 91.108.56.0/22, 149.154.160.0/20, 2001:67c:4e8::/48');
+      }
       return makeResponse(200, 'AllowedIPs = 1.0.0.0/8, 2.0.0.0/7, 4.0.0.0/6');
     }
     if ((rel.startsWith('v2raya/') || rel.startsWith('presets/v2raya/')) && rel.endsWith('.txt')) {
+      const isProxy = /proxy/.test(rel);
       const isBlock = /block/.test(rel);
+      if (isProxy) {
+        const lines = [
+          `# Aegis RoutingA (${rel})`,
+          'default: direct',
+          'ip("10.0.0.0/8", "192.168.0.0/16") -> direct',
+          'ip("fc00::/7", "fe80::/10", "::1/128") -> direct',
+          'ip("77.88.8.8/32", "77.88.8.1/32") -> direct',
+          'ip("1.1.1.1/32", "1.0.0.1/32") -> proxy',
+          'domain(domain: youtube.com, domain: chatgpt.com) -> proxy',
+          'ip("91.108.56.0/22", "2001:67c:4e8::/48") -> proxy',
+          '',
+        ];
+        return makeResponse(200, lines.join('\n'));
+      }
       const act = isBlock ? 'block' : 'direct';
       const lines = [
         `# Aegis RoutingA (${rel})`,
@@ -1504,10 +1529,14 @@ function createSandbox(opts = {}) {
 
 function setLists(env, wanted) {
   const wantSet = new Set(wanted);
-  for (const btn of env.$('lists').querySelectorAll('[data-k]')) {
-    const isChecked = btn.getAttribute('aria-checked') === 'true';
-    const shouldBe = wantSet.has(btn.dataset.k);
-    if (isChecked !== shouldBe) btn.click();
+  const btns = env.$('lists').querySelectorAll('[data-k]');
+  // First click any desired list that is unchecked (handles group switching cleanly).
+  for (const btn of btns) {
+    if (wantSet.has(btn.dataset.k) && btn.getAttribute('aria-checked') !== 'true') btn.click();
+  }
+  // Then uncheck any checked list that is not desired.
+  for (const btn of btns) {
+    if (!wantSet.has(btn.dataset.k) && btn.getAttribute('aria-checked') === 'true') btn.click();
   }
 }
 
@@ -1904,6 +1933,14 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
     }
 
     const doc = parseHtmlToDocument(rawHtml);
+    assert.equal(doc.getElementById('mode-bar'), null, '#mode-bar must NOT exist in index.html (lists-first wizard)');
+    const s1El = doc.getElementById('s1');
+    const listsEl = doc.getElementById('lists');
+    assert.ok(s1El && listsEl && listsEl.classList.contains('ae-list-groups'), '#lists must use .ae-list-groups inside #s1');
+    const s3El = doc.getElementById('s3');
+    const actionEl = doc.getElementById('action');
+    assert.ok(s3El && s3El.textContent.includes('направление'), '#s3 must label direction ("направление")');
+    assert.ok(actionEl && actionEl.classList.contains('ae-grid--3'), '#action must use .ae-grid--3 for 3 direction tiles');
     const s2El = doc.getElementById('s2');
     assert.ok(s2El && s2El.contains(doc.getElementById('plat-bar')), '#plat-bar must exist inside #s2');
     assert.ok(s2El && s2El.contains(doc.getElementById('router-bar-wrap')), '#router-bar-wrap must exist inside #s2');
@@ -2058,11 +2095,15 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       '.ae-cfg',
       '.ae-cfg__in',
       '.ae-cfg__subopt',
+      '.ae-list-groups',
+      '.ae-list-grp',
+      '.ae-grid--3',
       '.ae-perm',
       '.ae-hub',
     ]) {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
+    assert.ok(!/\.ae-mode\b/.test(aegisCss), 'aegis.css must remove obsolete .ae-mode rules');
   });
 
   test('Wave-2 (#11): aegis.css masks .ae-cfg__in.is-masked without filter: blur and scopes with :not(:placeholder-shown)', () => {
@@ -4257,6 +4298,468 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.equal(noDnsSb.config.route.default_domain_resolver, undefined);
     assert.ok(!noDnsSb.config.route.rules.some((r) => r.action === 'hijack-dns'));
   });
+
+  test('Mode 2 (act="proxy") & Cross-Direction: AegisCfg across XKeen, Xray, OpenWrt Xray, Mihomo, sing-box, v2rayA, WireGuard & XKeen Oneshot (<3500 + mock-SSH E2E)', () => {
+    const { cfg } = loadAegisCfg();
+    const vlessNode = cfg.parseProxyUri(SAMPLE_VLESS_REALITY_TCP).node;
+    const trojanNode = cfg.parseProxyUri(SAMPLE_TROJAN).node;
+    const hy2Node = cfg.parseProxyUri(SAMPLE_HY2).node;
+
+    // 1. buildXkeenFiles (act: 'proxy', single & multi-key, cf / gg / off)
+    {
+      const xk = cfg.buildXkeenFiles({
+        nodes: [vlessNode],
+        lists: ['geoblock', 'rkn'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        ruDns: ['77.88.8.8', '77.88.8.1'],
+        inboundMode: 'hybrid',
+        pubBase: RAW_PREFIX,
+      });
+      assert.equal(xk.ok, true);
+      const routingFile = xk.files.find((f) => f.filename === '05_routing.json');
+      const dnsFile = xk.files.find((f) => f.filename === '02_dns.json');
+      assert.ok(routingFile && dnsFile, 'XKeen proxy mode must emit 05_routing.json and 02_dns.json');
+      const rules = JSON.parse(routingFile.content).routing.rules;
+      assert.deepEqual(rules[0].inboundTag, ['force-proxy-redirect', 'force-proxy-tproxy']);
+      assert.equal(rules[0].outboundTag, 'proxy');
+      const lanIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('192.168.0.0/16') && r.outboundTag === 'direct');
+      const ruDnsIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('77.88.8.8') && r.outboundTag === 'direct');
+      const remDnsIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('1.1.1.1') && r.outboundTag === 'proxy');
+      const domIdx = rules.findIndex((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:geoblock') && r.domain.includes('ext:aegis-site.dat:rkn') && r.outboundTag === 'proxy');
+      const ipIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('ext:aegis-ip.dat:geoblock') && r.ip.includes('ext:aegis-ip.dat:rkn') && r.outboundTag === 'proxy');
+      const finalRule = rules[rules.length - 1];
+      assert.ok(lanIdx > 0 && ruDnsIdx > lanIdx && remDnsIdx > ruDnsIdx && domIdx > remDnsIdx && ipIdx > domIdx, 'XKeen proxy rule order must be force-proxy -> LAN -> RU_DNS -> remoteDNS -> bypass dom -> bypass IP -> final direct');
+      assert.deepEqual(finalRule.inboundTag, ['redirect', 'tproxy']);
+      assert.equal(finalRule.outboundTag, 'direct', 'XKeen proxy final catch-all must route direct');
+
+      const dnsCfg = JSON.parse(dnsFile.content).dns;
+      assert.equal(dnsCfg.servers[0].address, '1.1.1.1');
+      assert.equal(dnsCfg.servers[0].skipFallback, true);
+      assert.deepEqual(dnsCfg.servers[0].domains, ['ext:aegis-site.dat:geoblock', 'ext:aegis-site.dat:rkn']);
+      assert.equal(dnsCfg.servers[1], '77.88.8.8');
+      assert.equal(dnsCfg.servers[2], '77.88.8.1');
+
+      // Multi-key balancer + dns='off'
+      const xkMulti = cfg.buildXkeenFiles({
+        nodes: [vlessNode, trojanNode],
+        lists: ['geoblock'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'off',
+      });
+      assert.equal(xkMulti.ok, true);
+      assert.equal(xkMulti.files.find((f) => f.filename === '02_dns.json'), undefined);
+      const mRules = JSON.parse(xkMulti.files.find((f) => f.filename === '05_routing.json').content).routing.rules;
+      assert.ok(mRules.some((r) => r.balancerTag === 'proxy-pool' && Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:geoblock')));
+      assert.ok(!mRules.some((r) => Array.isArray(r.ip) && r.ip.includes('1.1.1.1')));
+      assert.equal(mRules[mRules.length - 1].outboundTag, 'direct');
+    }
+
+    // 2. buildXrayClientConfig & buildOpenWrtXrayFiles (act: 'proxy')
+    {
+      const xc = cfg.buildXrayClientConfig({
+        nodes: [vlessNode],
+        lists: ['geoblock'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'gg',
+        dnsProviders: TEST_DNS_PROVIDERS,
+      });
+      assert.equal(xc.ok, true);
+      const c = JSON.parse(xc.content);
+      assert.equal(c.dns.servers[0].address, '8.8.8.8');
+      assert.equal(c.dns.servers[0].skipFallback, true);
+      assert.deepEqual(c.dns.servers[0].domains, ['ext:aegis-site.dat:geoblock']);
+      assert.equal(c.dns.servers[1], '77.88.8.8');
+      assert.ok(c.routing.rules.some((r) => Array.isArray(r.ip) && r.ip.includes('8.8.8.8') && r.outboundTag === 'proxy'));
+      assert.ok(c.routing.rules.some((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:geoblock') && r.outboundTag === 'proxy'));
+      const last = c.routing.rules[c.routing.rules.length - 1];
+      assert.equal(last.network, 'tcp,udp');
+      assert.equal(last.outboundTag, 'direct');
+
+      const ow = cfg.buildOpenWrtXrayFiles({
+        nodes: [vlessNode],
+        lists: ['geoblock', 'rkn'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        inboundMode: 'tproxy',
+      });
+      assert.equal(ow.ok, true);
+      const owCfg = JSON.parse(ow.files.find((f) => f.filename === 'config.json').content);
+      assert.equal(owCfg.dns.servers[0].address, '1.1.1.1');
+      assert.equal(owCfg.dns.servers[1], '77.88.8.8');
+      assert.equal(owCfg.routing.rules[owCfg.routing.rules.length - 1].outboundTag, 'direct');
+    }
+
+    // 3. buildMihomoConfig & buildSingBoxConfig combined slug collapsing (runet / ru-core / bypass) across ALL 3 acts
+    for (const actVal of ['direct', 'proxy', 'block']) {
+      for (const [listsIn, slugOut] of [
+        [['yandex', 'ru-services', 'vk', 'whitelist'], 'runet'],
+        [['yandex', 'ru-services', 'vk'], 'ru-core'],
+        [['geoblock', 'rkn'], 'bypass'],
+      ]) {
+        const mh = cfg.buildMihomoConfig({
+          flavor: 'xkeen',
+          nodes: [hy2Node],
+          lists: listsIn,
+          act: actVal,
+          dom: true,
+          ip: true,
+          dns: 'cf',
+          dnsProviders: TEST_DNS_PROVIDERS,
+          pubBase: RAW_PREFIX,
+        });
+        assert.equal(mh.ok, true);
+        assert.ok(mh.content.includes(`${RAW_PREFIX}mihomo/${slugOut}-domain.txt`), `Mihomo (${actVal}/${slugOut}) must collapse to ${slugOut}-domain.txt`);
+        assert.ok(mh.content.includes(`${RAW_PREFIX}mihomo/${slugOut}-ip.txt`), `Mihomo (${actVal}/${slugOut}) must collapse to ${slugOut}-ip.txt`);
+        const sb = cfg.buildSingBoxConfig({
+          flavor: 'openwrt',
+          nodes: [hy2Node],
+          lists: listsIn,
+          act: actVal,
+          dom: true,
+          ip: true,
+          dns: 'cf',
+          dnsProviders: TEST_DNS_PROVIDERS,
+          pubBase: RAW_PREFIX,
+        });
+        assert.equal(sb.ok, true);
+        const sc = JSON.parse(sb.content);
+        assert.deepEqual(
+          sc.route.rule_set.map((rs) => rs.url),
+          [`${RAW_PREFIX}sing-box/geosite-aegis-${slugOut}.srs`, `${RAW_PREFIX}sing-box/geoip-aegis-${slugOut}.srs`],
+          `sing-box (${actVal}/${slugOut}) must collapse to ${slugOut}.srs`,
+        );
+      }
+    }
+    for (const flavor of ['client', 'xkeen', 'openwrt']) {
+      const mhBoth = cfg.buildMihomoConfig({
+        flavor,
+        nodes: [hy2Node],
+        lists: ['geoblock', 'rkn'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        pubBase: RAW_PREFIX,
+      });
+      assert.equal(mhBoth.ok, true);
+      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-domain.txt'), `Mihomo (${flavor}) must collapse geoblock+rkn to bypass-domain.txt`);
+      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-ip.txt'), `Mihomo (${flavor}) must collapse geoblock+rkn to bypass-ip.txt`);
+      assert.ok(mhBoth.content.includes('respect-rules: true'));
+      assert.ok(mhBoth.content.includes('https://cloudflare-dns.com/dns-query'));
+      assert.ok(mhBoth.content.includes('77.88.8.8'));
+      assert.ok(mhBoth.content.includes('IP-CIDR,1.1.1.1/32,PROXY,no-resolve'));
+      assert.ok(mhBoth.content.includes('DOMAIN,cloudflare-dns.com,PROXY'));
+      assert.ok(mhBoth.content.includes('RULE-SET,aegis-bypass-domain,PROXY'));
+      assert.ok(mhBoth.content.includes('RULE-SET,aegis-bypass-ip,PROXY,no-resolve'));
+      assert.ok(mhBoth.content.includes('MATCH,DIRECT'), `Mihomo (${flavor}) proxy mode must end with MATCH,DIRECT`);
+    }
+
+    // 4. buildSingBoxConfig (act: 'proxy', geoblock & bypass)
+    {
+      const sb = cfg.buildSingBoxConfig({
+        flavor: 'openwrt',
+        nodes: [hy2Node],
+        lists: ['geoblock', 'rkn'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        pubBase: RAW_PREFIX,
+      });
+      assert.equal(sb.ok, true);
+      const c = JSON.parse(sb.content);
+      assert.deepEqual(
+        c.route.rule_set.map((rs) => rs.url),
+        [RAW_PREFIX + 'sing-box/geosite-aegis-bypass.srs', RAW_PREFIX + 'sing-box/geoip-aegis-bypass.srs'],
+      );
+      assert.equal(c.dns.final, 'dns-direct');
+      assert.ok(c.dns.rules.some((r) => r.server === 'dns-remote' && r.rule_set.includes('aegis-bypass-domain')));
+      assert.ok(c.route.rules.some((r) => r.outbound === 'proxy' && r.rule_set.includes('aegis-bypass-domain') && r.rule_set.includes('aegis-bypass-ip')));
+      assert.equal(c.route.final, 'direct');
+    }
+
+    // 5. buildV2rayARules (act: 'proxy', ext mode)
+    {
+      const v2 = cfg.buildV2rayARules({
+        lists: ['geoblock', 'rkn'],
+        act: 'proxy',
+        dom: true,
+        ip: true,
+        dns: 'cf',
+        dnsProviders: TEST_DNS_PROVIDERS,
+        mode: 'ext',
+        platform: 'openwrt',
+        pubBase: RAW_PREFIX,
+      });
+      assert.equal(v2.ok, true);
+      assert.ok(v2.content.includes('default: direct'));
+      assert.ok(v2.content.includes('ip("77.88.8.8/32", "77.88.8.1/32") -> direct'));
+      assert.ok(v2.content.includes('ip("1.1.1.1/32", "1.0.0.1/32") -> proxy'));
+      assert.ok(v2.content.includes('ext:"aegis-site.dat:geoblock"'));
+      assert.ok(v2.content.includes('ext:"aegis-site.dat:rkn"'));
+      assert.ok(v2.content.includes('-> proxy'));
+    }
+
+    // 6. mergeWireGuardConf & buildWireGuardSkeleton (act: 'proxy', cf / gg / off + AWG preservation)
+    {
+      const awgSample = '[Interface]\nPrivateKey = SecretAwgKey==\nAddress = 10.8.1.2/32\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 12\nS2 = 24\nH1 = 111\n\n[Peer]\nPublicKey = PeerPub==\nEndpoint = 203.0.113.5:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n';
+      const mgCf = cfg.mergeWireGuardConf(awgSample, 'AllowedIPs = 91.108.56.0/22, 1.1.1.1/32, 2001:67c:4e8::/48', { act: 'proxy', dns: 'cf' });
+      assert.equal(mgCf.ok, true);
+      assert.equal(mgCf.isAmneziaWG, true);
+      assert.ok(mgCf.content.includes('Jc = 4') && mgCf.content.includes('H1 = 111'));
+      assert.ok(mgCf.content.includes('DNS = 1.1.1.1, 1.0.0.1'));
+      const allowLine = mgCf.content.split('\n').find((l) => l.startsWith('AllowedIPs = '));
+      assert.ok(allowLine && allowLine.includes('1.1.1.1/32') && allowLine.includes('1.0.0.1/32') && allowLine.includes('91.108.56.0/22'));
+      assert.equal(allowLine.match(/1\.1\.1\.1\/32/g).length, 1, 'Remote DNS /32 must be deduplicated in AllowedIPs');
+
+      const mgOff = cfg.mergeWireGuardConf(awgSample, 'AllowedIPs = 91.108.56.0/22', { act: 'proxy', dns: 'off' });
+      assert.equal(mgOff.ok, true);
+      assert.ok(!mgOff.content.includes('1.1.1.1/32'));
+      assert.ok(!mgOff.content.includes('DNS = '));
+
+      const skelGg = cfg.buildWireGuardSkeleton('AllowedIPs = 91.108.56.0/22', { act: 'proxy', dns: 'gg' });
+      assert.equal(skelGg.ok, true);
+      assert.ok(skelGg.content.includes('DNS = 8.8.8.8, 8.8.4.4'));
+      assert.ok(skelGg.content.includes('8.8.8.8/32') && skelGg.content.includes('8.8.4.4/32'));
+    }
+
+    // 7. buildXkeenOneshot & buildXkeenMihomoOneshot: winWithoutBundle < 3500 across ALL 48 variants (direct, proxy-bypass, proxy-runet, block) + live mock-SSH E2E
+    {
+      const winSizeMatrix = [
+        ['ipv4-prod', '192.168.1.1', '', ''],
+        ['ipv6-prod', 'fd00::1', '', ''],
+        ['ipv4-sharedLocal', '192.168.1.1', 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh', ''],
+        ['ipv6-sharedLocal', 'fd00::1', 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh', ''],
+        ['ipv4-distinctLocal', '192.168.1.1', 'http://127.0.0.1:8791/a/setup.sh', 'http://127.0.0.1:8792/b/opkg.ps1'],
+        ['ipv6-distinctLocal', 'fd00::1', 'http://127.0.0.1:8791/a/setup.sh', 'http://127.0.0.1:8792/b/opkg.ps1'],
+      ];
+      const actCombos = [
+        ['direct', ['yandex', 'ru-services', 'vk', 'whitelist']],
+        ['proxy-bypass', ['geoblock', 'rkn']],
+        ['proxy-runet', ['yandex', 'ru-services', 'vk', 'whitelist']],
+        ['block', ['vk']],
+      ];
+      for (const core of ['xray', 'mihomo']) {
+        const nodes = core === 'mihomo' ? [hy2Node] : [vlessNode];
+        for (const [modeLabel, listsVal] of actCombos) {
+          const actVal = modeLabel.startsWith('proxy') ? 'proxy' : modeLabel;
+          for (const [label, routerHost, localSetupUrl, localPs1Url] of winSizeMatrix) {
+            const res = cfg.buildXkeenOneshot({
+              core,
+              nodes,
+              lists: listsVal,
+              act: actVal,
+              dns: 'cf',
+              dnsProviders: TEST_DNS_PROVIDERS,
+              routerHost,
+              routerPort: '222',
+              localSetupUrl,
+              localPs1Url,
+              pubBase: RAW_PREFIX,
+            });
+            assert.equal(res.ok, true, `Oneshot (${core}/${modeLabel}/${label}) must succeed`);
+            const stripped = res.windowsPsCmd.replace(res.bundle.text.replace(/\n$/, ''), '');
+            assert.ok(stripped.length < 3500, `winWithoutBundle (${core}/${modeLabel}/${label}) must be < 3500 chars, got ${stripped.length}`);
+            if (modeLabel === 'proxy-bypass') {
+              assert.ok(!res.macosLinuxCmd.includes('cloudflare.com') && !res.macosLinuxCmd.includes('icanhazip.com'), `macosLinuxCmd (${core}, proxy-bypass) must not abort on direct Cloudflare/icanhazip`);
+              assert.ok(!res.windowsPsCmd.includes('cloudflare.com') && !res.windowsPsCmd.includes('icanhazip.com'), `windowsPsCmd (${core}, proxy-bypass) must not abort on direct Cloudflare/icanhazip`);
+            } else if (modeLabel === 'proxy-runet') {
+              assert.ok(res.macosLinuxCmd.includes('cloudflare.com/cdn-cgi/trace') && res.macosLinuxCmd.includes('https://ya.ru'), `macosLinuxCmd (${core}, proxy-runet) must verify direct Cloudflare + reachable ya.ru`);
+              assert.ok(res.windowsPsCmd.includes('cloudflare.com/cdn-cgi/trace') && res.windowsPsCmd.includes('https://ya.ru'), `windowsPsCmd (${core}, proxy-runet) must verify direct Cloudflare + reachable ya.ru`);
+            }
+            assert.equal(cp.spawnSync('/bin/sh', ['-n'], { input: res.macosLinuxCmd, encoding: 'utf8' }).status, 0);
+            assert.equal(cp.spawnSync('bash', ['--posix', '-n'], { input: res.macosLinuxCmd, encoding: 'utf8' }).status, 0);
+          }
+        }
+      }
+
+      // Live mock-SSH E2E for act: 'proxy' (both proxy-bypass and proxy-runet branches)
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-proxy-e2e-'));
+      try {
+        const binDir = path.join(tmpDir, 'bin');
+        const remoteRoot = path.join(tmpDir, 'remote');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(remoteRoot);
+        const verdictLog = path.join(tmpDir, 'verdict.log');
+        const setupSrc = readText('scripts', 'aegis-xkeen-setup.sh');
+        const fakeSh = path.join(tmpDir, 'setup.sh');
+        fs.writeFileSync(fakeSh, setupSrc, 'utf8');
+        fs.chmodSync(fakeSh, 0o755);
+
+        fs.writeFileSync(path.join(binDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(binDir, 'ssh'), `#!/bin/sh
+_cmd=""
+_ctrl_exit=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) _ctrl_exit=1; shift ;;
+    -p|-o) shift ;;
+    root@*) shift; _cmd="$*"; break ;;
+  esac
+  shift
+done
+[ "$_ctrl_exit" -eq 1 ] && exit 0
+_mapped="$(printf '%s' "$_cmd" | sed "s#/tmp/\\.aegis-remote#${remoteRoot}/aegis-remote#g")"
+case "$_mapped" in
+  *"--two-phase --stage1"*)
+    _dir="$(printf '%s' "$_mapped" | sed -n "s#.*'\\([^']*/aegis-remote[^']*\\)/s\\.sh'.*#\\1#p")"
+    [ -f "$_dir/b.aegis" ] || { echo "BUG: missing b.aegis before stage1" >&2; exit 98; }
+    _sim_cmd="$(printf '%s' "$_mapped" | sed "s#sh '[^']*/s\\.sh' --lazy --two-phase --stage1 --bundle '[^']*'#(printf '__AEGIS_VPN_IP__=198.51.100.77\\\\n__AEGIS_STAGE1_OK__\\\\n'; exit 0)#")"
+    sh -c "$_sim_cmd"
+    _rc=$?
+    if [ -e "$_dir/b.aegis" ]; then
+      echo "BUG: b.aegis NOT scrubbed inside stage1" >&2
+      exit 97
+    fi
+    exit $_rc
+    ;;
+  *"--commit"*)
+    printf 'AEGIS_COMMIT\\n' > "${verdictLog}"
+    exit 0
+    ;;
+  *"--abort"*)
+    printf 'AEGIS_ABORT\\n' > "${verdictLog}"
+    exit 0
+    ;;
+  *)
+    sh -c "$_mapped"
+    ;;
+esac
+`, { mode: 0o755 });
+        fs.writeFileSync(path.join(binDir, 'curl'), `#!/bin/sh
+out=""
+fmt=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -w) fmt="$2"; shift 2 ;;
+    --max-time|--connect-timeout|--proto) shift 2 ;;
+    http://*|https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  *aegis-xkeen-setup.sh*)
+    if [ -n "$out" ]; then cp "${fakeSh}" "$out"; else cat "${fakeSh}"; fi
+    exit 0
+    ;;
+  *yandex.ru/internet*)
+    if [ "\${MOCK_YANDEX_LEAK:-0}" = "1" ]; then
+      printf '<html>{"ipv4":{"value":"198.51.100.77"}}</html>\\n'
+    else
+      printf '<html>{"ipv4":{"value":"93.158.1.2"}}</html>\\n'
+    fi
+    exit 0
+    ;;
+  *youtube.com/generate_204*)
+    if [ "\${MOCK_YT_CODE:-204}" = "000" ]; then exit 28; fi
+    [ -n "$fmt" ] && printf '%s' "\${MOCK_YT_CODE:-204}"
+    exit 0
+    ;;
+  *discord.com/api/v9/experiments*)
+    if [ "\${MOCK_DC_CODE:-403}" = "000" ]; then exit 28; fi
+    [ -n "$fmt" ] && printf '%s' "\${MOCK_DC_CODE:-403}"
+    exit 0
+    ;;
+  *cloudflare.com/cdn-cgi/trace*)
+    if [ "\${MOCK_ALLOW_CF:-0}" != "1" ]; then
+      printf 'UNEXPECTED_DIRECT_CHECK_CALLED\\n' >&2
+      exit 99
+    fi
+    printf 'fl=mock\\nip=%s\\nwarp=off\\n' "\${MOCK_CF_IP:-93.158.1.2}"
+    exit 0
+    ;;
+  *ya.ru*)
+    if [ "\${MOCK_YARU_FAIL:-0}" = "1" ]; then exit 28; fi
+    exit 0
+    ;;
+  *icanhazip.com*)
+    printf 'UNEXPECTED_ICANHAZIP_CALLED\\n' >&2
+    exit 99
+    ;;
+esac
+exit 0
+`, { mode: 0o755 });
+
+        const builtProxy = cfg.buildXkeenOneshot({
+          core: 'xray',
+          nodes: [vlessNode],
+          lists: ['geoblock'],
+          act: 'proxy',
+          dns: 'cf',
+          dnsProviders: TEST_DNS_PROVIDERS,
+          routerHost: '192.168.1.1',
+          routerPort: '222',
+          pubBase: RAW_PREFIX,
+        });
+        const builtProxyRunet = cfg.buildXkeenOneshot({
+          core: 'xray',
+          nodes: [vlessNode],
+          lists: ['yandex'],
+          act: 'proxy',
+          dns: 'cf',
+          dnsProviders: TEST_DNS_PROVIDERS,
+          routerHost: '192.168.1.1',
+          routerPort: '222',
+          pubBase: RAW_PREFIX,
+        });
+        const runScenario = (cmd, extraEnv) => {
+          fs.rmSync(verdictLog, { force: true });
+          const r = cp.spawnSync('/bin/sh', ['-c', cmd], {
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ''}`, TMPDIR: tmpDir, ...extraEnv },
+            encoding: 'utf8',
+          });
+          const verdict = fs.existsSync(verdictLog) ? fs.readFileSync(verdictLog, 'utf8').trim() : '';
+          return { ...r, verdict };
+        };
+
+        // Scenario A (proxy-bypass): direct Yandex + YouTube 204 -> COMMIT (Cloudflare & icanhazip never called)
+        const sOk = runScenario(builtProxy.macosLinuxCmd, { MOCK_YANDEX_LEAK: '0', MOCK_YT_CODE: '204', MOCK_DC_CODE: '403' });
+        assert.equal(sOk.status, 0, `Proxy E2E commit failed: ${sOk.stderr}`);
+        assert.equal(sOk.verdict, 'AEGIS_COMMIT');
+        assert.ok(!sOk.stderr.includes('UNEXPECTED_DIRECT_CHECK_CALLED'));
+        assert.ok(!sOk.stderr.includes('UNEXPECTED_ICANHAZIP_CALLED'));
+
+        // Scenario B (proxy-bypass): YouTube timeout + Discord 403 fallback -> COMMIT
+        const sFallback = runScenario(builtProxy.macosLinuxCmd, { MOCK_YANDEX_LEAK: '0', MOCK_YT_CODE: '000', MOCK_DC_CODE: '403' });
+        assert.equal(sFallback.status, 0, `Proxy fallback commit failed: ${sFallback.stderr}`);
+        assert.equal(sFallback.verdict, 'AEGIS_COMMIT');
+
+        // Scenario C (proxy-bypass): Yandex returns VPN_IP (leak) -> ABORT
+        const sLeak = runScenario(builtProxy.macosLinuxCmd, { MOCK_YANDEX_LEAK: '1', MOCK_YT_CODE: '204' });
+        assert.equal(sLeak.verdict, 'AEGIS_ABORT');
+
+        // Scenario D (proxy-bypass): Both YouTube and Discord unreachable -> ABORT
+        const sDown = runScenario(builtProxy.macosLinuxCmd, { MOCK_YANDEX_LEAK: '0', MOCK_YT_CODE: '000', MOCK_DC_CODE: '000' });
+        assert.equal(sDown.verdict, 'AEGIS_ABORT');
+
+        // Scenario E (proxy-runet / expat): direct Cloudflare + reachable ya.ru -> COMMIT
+        const sExpatOk = runScenario(builtProxyRunet.macosLinuxCmd, { MOCK_ALLOW_CF: '1', MOCK_CF_IP: '93.158.1.2', MOCK_YARU_FAIL: '0' });
+        assert.equal(sExpatOk.status, 0, `Proxy-runet commit failed: ${sExpatOk.stderr}`);
+        assert.equal(sExpatOk.verdict, 'AEGIS_COMMIT');
+
+        // Scenario F (proxy-runet / expat): Cloudflare returns VPN_IP (leak) -> ABORT
+        const sExpatLeak = runScenario(builtProxyRunet.macosLinuxCmd, { MOCK_ALLOW_CF: '1', MOCK_CF_IP: '198.51.100.77', MOCK_YARU_FAIL: '0' });
+        assert.equal(sExpatLeak.verdict, 'AEGIS_ABORT');
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4274,12 +4777,14 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.ok(dogQrSvg, 'Club dog must render an <svg> QR code inside #dog-qr');
       assert.ok(dogQrSvg.querySelector('path'), 'Club dog QR <svg> must contain a <path>');
 
-      // All 4 lists mounted in Step 1 including whitelist.
+      // All 6 lists mounted in Step 1 in 2 labeled sub-groups (Runet + Bypass).
+      const listGroups = env.$('lists').querySelectorAll('.ae-list-grp');
+      assert.equal(listGroups.length, 2, 'Step 1 must mount 2 labeled list sub-groups');
       const listBtns = env.$('lists').querySelectorAll('[data-k]');
       assert.deepEqual(
         listBtns.map((b) => b.dataset.k),
-        ALL_LIST_KEYS,
-        'Step 1 must mount all 4 lists in canonical order',
+        [...ALL_LIST_KEYS, 'geoblock', 'rkn'],
+        'Step 1 must mount all 6 lists (4 Runet + 2 Bypass) in canonical order',
       );
       const wlBtn = env.$('lists').querySelector('[data-k="whitelist"]');
       assert.ok(wlBtn && wlBtn.textContent.includes('RoscomVPN (рунет и банки)'), '4th list must be «RoscomVPN (рунет и банки)»');
@@ -4999,10 +5504,16 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       });
 
       // Single-action apps: ArrowRight/ArrowLeft on active action must NOT rebuild #out or fetch.
-      for (const [appKey, onlyAct] of [['3xui', 'block'], ['wg', 'direct'], ['amnezia', 'direct']]) {
+      for (const [appKey, onlyAct, listSet] of [
+        ['3xui', 'block', ['yandex']],
+        ['xray-s', 'block', ['yandex']],
+        ['wg', 'proxy', ['geoblock']],
+      ]) {
+        setLists(env, listSet);
         selectApp(env, appKey);
         await flush();
         const activeActBtn = env.$('action').querySelector(`[data-k="${onlyAct}"]`);
+        assert.equal(activeActBtn.getAttribute('aria-checked'), 'true', `Expected ${appKey} active action ${onlyAct}`);
         const snapNodes = [...env.$('out').childNodes];
         const snapFetches = env.fetchCalls.length;
 
@@ -5016,6 +5527,20 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         snapNodes.forEach((node, idx) => {
           assert.strictEqual(env.$('out').childNodes[idx], node, `Arrow keys on ${appKey} replaced #out child node`);
         });
+      }
+      // Two-action apps on Runet (wg, amnezia): ArrowRight moves direct -> proxy and skips disabled block.
+      setLists(env, ['yandex']);
+      for (const appKey of ['wg', 'amnezia']) {
+        selectApp(env, appKey);
+        selectAction(env, 'direct');
+        await flush();
+        const directBtn = env.$('action').querySelector('[data-k="direct"]');
+        directBtn.dispatchEvent(new MockEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+        await flush();
+        assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true', `ArrowRight on ${appKey} must move direct -> proxy`);
+        env.$('action').querySelector('[data-k="proxy"]').dispatchEvent(new MockEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+        await flush();
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true', `ArrowRight on ${appKey} must skip disabled block and wrap to direct`);
       }
     } finally {
       env.cleanup();
@@ -6557,8 +7082,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Quick Presets Strip (7 chips incl. fe), Incoming Preset Banner & Share QR Sheet', async () => {
-    // 1. Quick Presets Strip: 7 chips (fe, fh, fi, fx, fm, fw, 43) and clicking fe / fh / 43.
+  test('Quick Presets Strip (8 chips incl. fe & p1x), Incoming Preset Banner & Share QR Sheet', async () => {
+    // 1. Quick Presets Strip: 8 chips (fe, p1x, fh, fi, fx, fm, fw, 43) and clicking fe / p1x / fh / 43.
     {
       const env = createSandbox();
       try {
@@ -6566,11 +7091,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         const presetsBox = env.$('presets');
         assert.ok(presetsBox, '#presets container must exist');
         const chips = presetsBox.querySelectorAll('[data-preset]');
-        const expectedCodes = ['fe', 'fh', 'fi', 'fx', 'fm', 'fw', '43'];
+        const expectedCodes = ['fe', 'p1x', 'fh', 'fi', 'fx', 'fm', 'fw', '43'];
         assert.deepEqual(
           chips.map((c) => c.dataset.preset),
           expectedCodes,
-          'Expected 7 Wave-1 quick preset chips in exact order',
+          'Expected 8 quick preset chips (incl. p1x) in exact order',
         );
         for (const c of chips) {
           assert.equal(c.getAttribute('aria-pressed'), 'false', `Chip ${c.dataset.preset} should start unpressed on default 1x`);
@@ -6587,9 +7112,24 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assert.equal(env.window.location.hash, '#fe');
         assert.equal(chipFe.getAttribute('aria-pressed'), 'true');
 
+        const chipP1x = chips.find((c) => c.dataset.preset === 'p1x');
+        assert.equal(chipP1x.textContent.trim(), 'Только обход в VPN');
+        chipP1x.click();
+        await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+        assertSelectedPlat(env, 'windows');
+        assertSelectedApp(env, 'xray');
+        assert.equal(env.window.location.hash, '#p1x');
+        assert.equal(chipP1x.getAttribute('aria-pressed'), 'true');
+
         const chipFh = chips.find((c) => c.dataset.preset === 'fh');
         chipFh.click();
         await flush();
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'false');
         assertSelectedPlat(env, 'ios');
         assertSelectedApp(env, 'happ');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
@@ -7454,7 +7994,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Wave-4: .ae-perm permanent URLs, #presets-hub 7-category drawer & Zero Secret Leaks across all Wave-2 surfaces', async () => {
+  test('Wave-4: .ae-perm permanent URLs, #presets-hub 8-category drawer (incl. Только обход) & Zero Secret Leaks across all Wave-2 surfaces', async () => {
     const SECRET_UUID = '99998888-7777-6666-5555-444433332222';
     const SECRET_PBK = 'ZeroLeakHubPermPbkSecret777';
     const SECRET_KEY = `vless://${SECRET_UUID}@secret.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=1234&fp=chrome&sni=gateway.icloud.com#TopSecretNode`;
@@ -7463,7 +8003,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     try {
       await flush();
 
-      // 1. #presets-hub mounted in #presets-hub-slot with exact 7 category tabs
+      // 1. #presets-hub mounted in #presets-hub-slot with exact 8 category tabs
       const hub = env.$('presets-hub');
       assert.ok(hub && env.$('presets-hub-slot').contains(hub), '#presets-hub must be mounted inside #presets-hub-slot');
       assert.equal(hub.open, false, '#presets-hub must start collapsed');
@@ -7471,13 +8011,13 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       const hubTabs = hub.querySelectorAll('.ae-hub__tabs [role="tab"]');
       assert.deepEqual(
         hubTabs.map((t) => t.textContent.trim()),
-        ['XKeen', 'OpenWrt / Sing-box', 'v2rayA', 'Mihomo', 'Happ / INCY', 'Xray', 'WireGuard'],
-        '#presets-hub must have exact 7 category tabs',
+        ['XKeen', 'OpenWrt / Sing-box', 'v2rayA', 'Mihomo', 'Happ / INCY', 'Xray', 'WireGuard', 'Только обход'],
+        '#presets-hub must have exact 8 category tabs',
       );
       const panel = env.$('presets-hub-panel');
       assert.ok(panel, '#presets-hub-panel must exist');
 
-      // Click each of the 7 tabs and verify non-empty RAW_PREFIX copyable URLs + ARIA linkage
+      // Click each of the 8 tabs and verify non-empty RAW_PREFIX copyable URLs + ARIA linkage
       for (let i = 0; i < hubTabs.length; i++) {
         hubTabs[i].click();
         await flush();
@@ -7492,8 +8032,8 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       }
 
       // Keyboard navigation (Home / ArrowRight / End) on #presets-hub tabs
-      hubTabs[6].focus();
-      hubTabs[6].dispatchEvent(new MockEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      hubTabs[7].focus();
+      hubTabs[7].dispatchEvent(new MockEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
       await flush();
       assert.equal(hubTabs[0].getAttribute('aria-selected'), 'true');
       hubTabs[0].dispatchEvent(new MockEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
@@ -7501,7 +8041,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(hubTabs[1].getAttribute('aria-selected'), 'true');
       hubTabs[1].dispatchEvent(new MockEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
       await flush();
-      assert.equal(hubTabs[6].getAttribute('aria-selected'), 'true');
+      assert.equal(hubTabs[7].getAttribute('aria-selected'), 'true');
 
       // 2. Paste secret key on #fe and verify .ae-perm exists across every app except goinst, with ZERO secret leaks
       env.$('cfg-keys').value = SECRET_KEY;
@@ -7539,6 +8079,360 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       env.$('share-btn').click();
       await flush();
       assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, 'TopSecretNode', 'secret.example.com', 'vless://'], 'Zero-Leak Final');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('Lists-First 3-Direction Wizard DOM Suite: 2 List Sub-Groups, Zero Mixing, All 3 Directions, Anti-Inversion Guardrails, All 17 Apps, #v/#p<0..3>[b|e] Bijection, Cross-Group #lookup & Zero Secret Leaks', async () => {
+    const stats6 = makeStatsFixture();
+    stats6.lists.geoblock = {
+      title: 'Популярные сервисы и ИИ',
+      kind: 'bypass',
+      whole: 0,
+      point: 589,
+      v4: 923,
+      v6: 4,
+      domains: 1442,
+      sites: [],
+      outside: [],
+    };
+    stats6.lists.rkn = {
+      title: 'Реестр РКН (Re:filter)',
+      kind: 'bypass',
+      whole: 0,
+      point: 20908,
+      v4: 25274,
+      v6: 0,
+      domains: 74996,
+      sites: [],
+      outside: [],
+    };
+
+    const env = createSandbox({ stats: stats6 });
+    try {
+      await flush();
+
+      // 1. Zero #mode-bar; all 6 lists mounted inside #lists in 2 labeled sub-groups; all 3 directions mounted in #action
+      assert.equal(env.$('mode-bar'), null, '#mode-bar must not exist');
+      const groups = env.$('lists').querySelectorAll('.ae-list-grp');
+      assert.equal(groups.length, 2);
+      assert.ok(groups[0].textContent.includes('Списки Рунета'));
+      assert.ok(groups[1].textContent.includes('Заблокированные сервисы и ИИ'));
+      assert.deepEqual(
+        env.$('action').querySelectorAll('[data-k]').map((b) => b.dataset.k),
+        ['direct', 'proxy', 'block'],
+        '#action must always mount all 3 direction tiles (direct, proxy, block)',
+      );
+
+      // Stats table & Explorer render all 6 lists cleanly
+      assert.equal(env.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 6);
+      assert.deepEqual(
+        env.$('explorer').querySelectorAll('[data-exp-list]').map((b) => b.dataset.expList),
+        ['all', 'yandex', 'ru-services', 'vk', 'whitelist', 'geoblock', 'rkn'],
+      );
+
+      // 2. Group switching in Step 1: clicking inside same group multi-selects; clicking other group clears previous group (zero mixing!) and sets safe default direction
+      env.$('lists').querySelector('[data-k="vk"]').click();
+      await flush();
+      assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="vk"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+
+      // Click geoblock (other group!) -> clears yandex/vk, selects [geoblock], auto-sets direction to proxy!
+      env.$('lists').querySelector('[data-k="geoblock"]').click();
+      await flush();
+      assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+      for (const rk of ALL_LIST_KEYS) {
+        assert.equal(env.$('lists').querySelector(`[data-k="${rk}"]`).getAttribute('aria-checked'), 'false', `Switching to bypass must uncheck Runet list ${rk}`);
+      }
+      assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.window.location.hash, '#p1x');
+      assert.ok(env.$('lists-note-t').textContent.includes('исключены'));
+
+      // Multi-select rkn inside bypass group -> [geoblock, rkn]
+      env.$('lists').querySelector('[data-k="rkn"]').click();
+      await flush();
+      assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.window.location.hash, '#p3x');
+
+      // Click yandex (back to runet group!) -> clears geoblock/rkn, selects [yandex], auto-sets direction to direct!
+      env.$('lists').querySelector('[data-k="yandex"]').click();
+      await flush();
+      assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'false');
+      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+      assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+
+      // 3. Anti-Inversion Guardrail Banners at top of #out
+      // 3a) Runet + proxy (expat mode): shows warning with 1-click #guard-runet-direct & #guard-switch-bypass
+      selectAction(env, 'proxy');
+      await flush();
+      assert.equal(env.window.location.hash, '#1xv');
+      assert.ok(env.$('out').textContent.includes('Списки Рунета выбраны с направлением «Через VPN»'));
+      assert.ok(env.$('guard-runet-direct') && env.$('guard-switch-bypass'));
+      // Clicking #guard-runet-direct flips back to direct cleanly
+      env.$('guard-runet-direct').click();
+      await flush();
+      assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('guard-runet-direct'), null);
+      // Switch to proxy again, then click #guard-switch-bypass -> switches to geoblock + proxy
+      selectAction(env, 'proxy');
+      await flush();
+      env.$('guard-switch-bypass').click();
+      await flush();
+      assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
+      assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.window.location.hash, '#p1x');
+      assert.equal(env.$('guard-bypass-proxy'), null);
+
+      // 3b) Bypass + direct: shows warning with 1-click #guard-bypass-proxy
+      selectAction(env, 'direct');
+      await flush();
+      assert.equal(env.window.location.hash, '#p1xe');
+      assert.ok(env.$('out').textContent.includes('Заблокированные сервисы выбраны с направлением «Напрямую»'));
+      assert.ok(env.$('guard-bypass-proxy'));
+      env.$('guard-bypass-proxy').click();
+      await flush();
+      assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.window.location.hash, '#p1x');
+      assert.equal(env.$('guard-bypass-proxy'), null);
+
+      // 4. App support matrix across all 17 apps (including Server block on bypass lists, WG proxy-only on bypass, Amnezia direct/proxy)
+      // Server apps validly BLOCK geoblock/rkn (direct & proxy disabled)
+      for (const srvApp of ['3xui', 'xray-s']) {
+        selectApp(env, srvApp);
+        await flush();
+        assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-disabled'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-disabled'), 'true');
+        assert.ok(env.$('out').textContent.includes('ext:aegis-site.dat:geoblock'), `${srvApp} must validly block geoblock`);
+        assert.equal(env.$('flow').hidden, false, `${srvApp} blocking geoblock must display #flow`);
+      }
+
+      // WireGuard: on bypass -> only proxy enabled (direct & block disabled, compact/full hidden); on runet -> direct & proxy enabled (compact/full hidden only on proxy!)
+      selectApp(env, 'wg', { plat: 'router' });
+      await flush();
+      assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-disabled'), 'true');
+      assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-disabled'), 'true');
+      assert.ok(env.$('whys').textContent.includes('только в направлении «Через VPN»'));
+      assert.equal(env.$('extra').querySelector('[aria-labelledby="seg-wg"]').parentElement.hidden, true);
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'wireguard/geoblock-proxy-ips.txt'));
+      const wgIn = env.$('cfg-wg-in');
+      wgIn.value = '[Interface]\nPrivateKey = Mode2WgKey==\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = Pub==\nEndpoint = 198.51.100.2:51820\nAllowedIPs = 0.0.0.0/0\n';
+      wgIn.dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      const wgOut = env.$('out').querySelector('.ae-cfg__preview code').textContent;
+      assert.ok(wgOut.includes('DNS = 1.1.1.1, 1.0.0.1') && wgOut.includes('1.1.1.1/32') && wgOut.includes('91.108.56.0/22'));
+
+      // Switch WG to Runet -> direct enabled & compact/full shown; switch WG Runet to proxy -> compact/full hidden & fetches yandex-proxy-ips.txt!
+      env.$('lists').querySelector('[data-k="yandex"]').click();
+      await flush();
+      assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-disabled'), null);
+      assert.equal(env.$('extra').querySelector('[aria-labelledby="seg-wg"]').parentElement.hidden, false);
+      selectAction(env, 'proxy');
+      await flush();
+      assert.equal(env.$('extra').querySelector('[aria-labelledby="seg-wg"]').parentElement.hidden, true);
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'wireguard/yandex-proxy-ips.txt'));
+
+      // Happ & INCY work across all 3 directions for BOTH Runet & Bypass
+      selectApp(env, 'happ');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/yandex-proxy.json'));
+      env.$('lists').querySelector('[data-k="geoblock"]').click();
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/geoblock-proxy.json'));
+      const happLink = env.$('out').querySelector('a[href^="happ://routing/onadd/"]');
+      const happJson = JSON.parse(Buffer.from(happLink.getAttribute('href').slice('happ://routing/onadd/'.length), 'base64').toString('utf8'));
+      assert.equal(happJson.GlobalProxy, 'false');
+      assert.deepEqual(happJson.ProxySites, ['geosite:geoblock']);
+      selectAction(env, 'block');
+      await flush();
+      assert.ok(env.fetchCalls.some((c) => c.rel === 'happ/geoblock-block.json'));
+      selectAction(env, 'proxy');
+      selectApp(env, 'incy');
+      await flush();
+      assert.ok(env.$('out').querySelector(`a[href="incy://autorouting/onadd/${RAW_PREFIX}happ/geoblock-proxy.json"]`));
+
+      // Shadowrocket & Amnezia in proxy mode
+      selectApp(env, 'shadowrocket');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('shadowrocket/geoblock.list,PROXY') && env.$('out').textContent.includes('FINAL,DIRECT'));
+      selectApp(env, 'amnezia');
+      await flush();
+      assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-disabled'), 'true');
+      assert.ok(env.$('out').textContent.includes('Только адреса из списка должны открываться через VPN'));
+
+      // v2rayA: geoblock URL works for proxy/direct/block; rkn forces .dat across ALL directions!
+      selectApp(env, 'v2raya', { plat: 'router' });
+      selectXrayMode(env, 'inline');
+      await flush();
+      assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/geoblock-proxy.txt'));
+      selectAction(env, 'direct');
+      await flush();
+      assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/geoblock-direct.txt'));
+      selectAction(env, 'block');
+      await flush();
+      assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/geoblock-block.txt'));
+      // Add rkn in block direction -> forces .dat ext: mode (not URL!)
+      env.$('lists').querySelector('[data-k="rkn"]').click();
+      await flush();
+      assert.ok(env.$('out').textContent.includes('80 тыс. доменов'));
+      assert.ok(!env.$('out').textContent.includes('ext-proxy.txt'), 'v2rayA block+rkn must not link to ext-proxy.txt');
+      selectAction(env, 'proxy');
+      await flush();
+      assert.ok(env.$('out').textContent.includes('presets/v2raya/bypass-ext-proxy.txt'));
+
+      // Podkop, Hiddify, Karing with geoblock+rkn -> bypass.srs
+      for (const sbApp of ['podkop', 'hiddify', 'karing']) {
+        selectApp(env, sbApp);
+        await flush();
+        assert.ok(env.$('out').textContent.includes('geosite-aegis-bypass.srs') && env.$('out').textContent.includes('geoip-aegis-bypass.srs'));
+      }
+
+      // 5. Cross-group #lookup & #flow verdicts driven purely by st.act
+      selectApp(env, 'xray', { plat: 'windows' });
+      env.$('lists').querySelector('[data-k="rkn"]').click(); // leaves only [geoblock]
+      selectAction(env, 'proxy');
+      selectDns(env, 'cf');
+      await flush();
+      assert.deepEqual(
+        env.$('lookup').querySelectorAll('.ae-lookup__try button').map((b) => b.textContent.trim()),
+        ['youtube.com', 'chatgpt.com', 'discord.com', 'ya.ru', 'gosuslugi.ru'],
+      );
+      const ytProxy = await runLookupQuery(env, 'youtube.com');
+      assert.ok(env.$('flow').querySelector('.ae-nd--vpn.is-active') && env.$('flow').querySelector('.ae-nd--direct.is-dim'));
+      assert.match(ytProxy.querySelector('.ae-verdict').textContent, /через[\s\u00a0]+VPN.*1\.1\.1\.1/i);
+
+      const yaProxy = await runLookupQuery(env, 'ya.ru');
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct.is-active') && env.$('flow').querySelector('.ae-nd--vpn.is-dim'));
+      assert.match(yaProxy.querySelector('.ae-verdict').textContent, /напрямую.*77\.88\.8\.8/i);
+      // Cross-group hit card for ya.ru (Яндекс) appears even while in bypass group!
+      assert.ok(yaProxy.textContent.includes('Яндекс'), 'Cross-group lookup in bypass mode must show Runet list match for ya.ru');
+
+      // Switch direction to direct on bypass -> youtube.com now goes direct (matching st.act === 'direct'!)
+      selectAction(env, 'direct');
+      await flush();
+      const ytDirect = await runLookupQuery(env, 'youtube.com');
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct.is-active') && env.$('flow').querySelector('.ae-nd--vpn.is-dim'));
+      assert.match(ytDirect.querySelector('.ae-verdict').textContent, /напрямую.*77\.88\.8\.8/i);
+
+      // Runet + proxy (expat mode): ya.ru -> VPN + 1.1.1.1, youtube.com -> direct + 77.88.8.8!
+      env.$('lists').querySelector('[data-k="yandex"]').click();
+      selectAction(env, 'proxy');
+      await flush();
+      const yaExpat = await runLookupQuery(env, 'ya.ru');
+      assert.ok(env.$('flow').querySelector('.ae-nd--vpn.is-active'));
+      assert.match(yaExpat.querySelector('.ae-verdict').textContent, /через[\s\u00a0]+VPN.*1\.1\.1\.1/i);
+      const ytExpat = await runLookupQuery(env, 'youtube.com');
+      assert.ok(env.$('flow').querySelector('.ae-nd--direct.is-active'));
+      assert.match(ytExpat.querySelector('.ae-verdict').textContent, /напрямую.*77\.88\.8\.8/i);
+      assert.ok(ytExpat.textContent.includes('Популярные сервисы и ИИ'), 'Cross-group lookup in runet mode must show geoblock match for youtube.com');
+
+      // 6. Bijective Short Presets (#<0..f><app>v & #p<0..3><app>[b|e][mods]), 5 Aliases & Legacy Params
+      const BYPASS_ALIASES = [
+        ['bypass', 'p1x', 'xray', 'windows'],
+        ['obhod', 'p1h', 'happ', 'ios'],
+        ['xkeen-bypass', 'p1e', 'xkeen', 'router'],
+        ['mihomo-bypass', 'p1m', 'mihomo', 'windows'],
+        ['happ-bypass', 'p1h', 'happ', 'ios'],
+      ];
+      for (const [alias, expectedCode, expectedApp, expectedPlat] of BYPASS_ALIASES) {
+        env.window.location.hash = '#' + alias;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+        await flush(2);
+        assertSelectedApp(env, expectedApp);
+        assertSelectedPlat(env, expectedPlat);
+        assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
+        assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+        env.$('share-btn').click();
+        await flush(2);
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#' + expectedCode);
+      }
+
+      for (const [tok, expCode] of [
+        ['#mode=bypass&lists=geoblock', 'p1x'],
+        ['#mode=bypass&lists=geoblock&act=direct', 'p1xe'],
+        ['#mode=bypass&lists=geoblock&act=block', 'p1xb'],
+        ['#mode=bypass&lists=geoblock,rkn&app=xkeen&dns=gg', 'p3eg'],
+        ['#mode=bypass&lists=yandex,geoblock&app=mihomo', 'p1m'],
+        ['#lists=geoblock&app=happ', 'p1h'],
+        ['#lists=yandex&app=xray&act=proxy', '1xv'],
+        ['#lists=yandex&app=wg&act=proxy', '1wv'],
+      ]) {
+        env.window.location.hash = tok;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+        await flush(2);
+        env.$('share-btn').click();
+        await flush(2);
+        assert.equal(env.clipboardWriteTextCalls.at(-1), 'https://aegis-routing.github.io/#' + expCode, `Legacy token ${tok} must canonicalize to #${expCode}`);
+      }
+
+      const validNewCodes = [
+        // Runet + proxy ('v' mod)
+        '0xv', '1xv', 'fxv', '1mv', 'fhv', '1iv', '1dv', '1kv', '1rv', '1av', '1wv', '1wvt',
+        'fev', 'fevy', 'fevr', 'fcv', 'fcfv', 'fuv', 'fvv', 'fpv', '1xvdg', 'fxvno', '1xvig',
+        // Bypass (#p<0..3><app>[b|e][mods])
+        'p0x', 'p1x', 'p2x', 'p3x', 'p1xe', 'p1xb', 'p3xeg', 'p2xbo',
+        'p1e', 'p3ey', 'p1er', 'p1eb', 'p1ee', 'p1eg', 'p3eo',
+        'p1c', 'p3cf', 'p1cb', 'p1ce', 'p1u', 'p2ui', 'p1ub', 'p1ue',
+        'p1v', 'p1vi', 'p1vl', 'p1vb', 'p1ve', 'p3p', 'p1pb', 'p1pe',
+        'p1h', 'p3hg', 'p2ho', 'p1hb', 'p1he', 'p1i', 'p1d', 'p1k', 'p1r',
+        'p1a', 'p1ae', 'p1w', 'p3wt', 'p1xdi', 'p3xno', 'p1x0g', 'p1xm', 'p1ml',
+        'p13', 'p33', 'p1s', 'p1g',
+      ];
+      const seenNew = new Set();
+      for (const code of validNewCodes) {
+        env.window.location.hash = '#1x';
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+        env.window.location.hash = '#' + code;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+        assert.equal(env.window.location.hash, '#' + code, `Round-trip #${code} must stay canonical`);
+        assert.ok(!seenNew.has(code));
+        seenNew.add(code);
+      }
+
+      // Invalid combinations MUST be rejected (leave current state #1x untouched!)
+      const invalidCodes = [
+        '#13v', '#1sv', '#1gv', '#1wvf', '#1xbv', '#fxvb',
+        '#p13b', '#p13e', '#p1sb', '#p1se', '#p1gb', '#p1ge',
+        '#p1wb', '#p1we', '#p1wf', '#p1ab', '#p1xbe', '#p1xeb', '#p4x',
+      ];
+      env.window.location.hash = '#1x';
+      env.window.dispatchEvent(new MockEvent('hashchange'));
+      for (const bad of invalidCodes) {
+        env.window.location.hash = bad;
+        env.window.dispatchEvent(new MockEvent('hashchange'));
+        assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true', `Invalid hash ${bad} must be ignored`);
+        assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true', `Invalid hash ${bad} must not alter action`);
+      }
+
+      // 7. Share QR modal + Zero Secret Leaks in Mode 2 (#p1e with secret key)
+      const SECRET_UUID = 'aaaa1111-bbbb-2222-cccc-3333dddd4444';
+      const SECRET_PBK = 'Mode2SecretPbkZeroLeak999';
+      const SECRET_KEY = `vless://${SECRET_UUID}@bypass-secret.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=ab12&fp=chrome&sni=example.com#BypassSecret`;
+      env.window.location.hash = '#p1e';
+      env.window.dispatchEvent(new MockEvent('hashchange'));
+      await flush();
+      env.$('cfg-keys').value = SECRET_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      env.$('qr-btn').click();
+      await flush();
+      assert.equal(env.$('share-back').hidden, false);
+      assert.equal(env.$('share-code').textContent, '#p1e');
+      assert.equal(env.$('share-url').textContent, 'https://aegis-routing.github.io/#p1e');
+      assert.ok(env.$('share-qr').querySelector('svg path'));
+      env.$('share-copy').click();
+      await flush();
+      env.$('share-close').click();
+      await flush();
+      assertNoSecretLeak(env, [SECRET_UUID, SECRET_PBK, 'BypassSecret', 'bypass-secret.example.com', 'vless://'], 'Bypass/#p1e');
     } finally {
       env.cleanup();
     }
@@ -7698,13 +8592,13 @@ describe('5. Optional Local Upstream Contract Check', () => {
       }
     }
 
-    // 4. All 41 presets/** files referenced by presets/index.json exist on disk
+    // 4. All presets/** files referenced by presets/index.json exist on disk (6 Runet + 2 Bypass presets)
     const indexPath = path.join(UPSTREAM_ROOT, 'presets', 'index.json');
     assert.ok(fs.existsSync(indexPath), 'Missing upstream presets/index.json');
     const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
     assert.equal(idx.format, 1, 'presets/index.json format must be 1');
     assert.ok(idx.shared && typeof idx.shared === 'object', 'presets/index.json must have shared map');
-    assert.ok(Array.isArray(idx.presets) && idx.presets.length === 6, 'presets/index.json must list 6 canonical presets');
+    assert.ok(Array.isArray(idx.presets) && idx.presets.length === 8, `presets/index.json must list 8 canonical presets (6 Runet + 2 Bypass), got ${idx.presets && idx.presets.length}`);
 
     const referencedAll = new Set(['presets/index.json']);
     for (const rel of Object.values(idx.shared)) referencedAll.add(rel);
@@ -7720,7 +8614,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
     }
 
     const referencedPresetsOnly = [...referencedAll].filter((rel) => rel.startsWith('presets/')).sort();
-    assert.equal(referencedPresetsOnly.length, 41, `Expected 41 presets/** files referenced by presets/index.json, got ${referencedPresetsOnly.length}`);
+    assert.ok(referencedPresetsOnly.length >= 60, `Expected >= 60 presets/** files referenced by presets/index.json (Runet + Bypass), got ${referencedPresetsOnly.length}`);
 
     const walkFiles = (dir, base) => {
       const out = [];
@@ -7733,7 +8627,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
       return out;
     };
     const diskPresets = walkFiles(path.join(UPSTREAM_ROOT, 'presets'), 'presets').sort();
-    assert.deepEqual(diskPresets, referencedPresetsOnly, 'All 41 files under presets/** on disk must match presets/index.json');
+    assert.deepEqual(diskPresets, referencedPresetsOnly, 'All files under presets/** on disk must match presets/index.json');
 
     // 5. Upstream presets/xkeen/xkeen.json must enforce root "xkeen" wrapper schema (#128 B1)
     const upstreamXkeenPath = path.join(UPSTREAM_ROOT, 'presets', 'xkeen', 'xkeen.json');
@@ -7760,10 +8654,141 @@ describe('5. Optional Local Upstream Contract Check', () => {
     assert.ok(hubStart > 0 && hubEnd > hubStart, 'Expected PRESETS_HUB_CATS in app.js');
     const hubBlock = appJs.slice(hubStart, hubEnd);
     const hubPaths = [...hubBlock.matchAll(/\[\s*'[^']+'\s*,\s*'([^']+)'\s*\]/g)].map((m) => m[1]);
-    assert.ok(hubPaths.length >= 45, `Expected >= 45 permanent hub links in app.js, got ${hubPaths.length}`);
+    assert.ok(hubPaths.length >= 65, `Expected >= 65 permanent hub links in app.js (Runet + Bypass), got ${hubPaths.length}`);
     for (const rel of hubPaths) {
       const fullPath = path.join(UPSTREAM_ROOT, rel);
       assert.ok(fs.existsSync(fullPath), `app.js PRESETS_HUB_CATS references missing upstream file: ${rel}`);
+    }
+  });
+
+  test('Mode 2 upstream bypass contract: geoblock/rkn/bypass files, SRS v2 magic, Happ proxy JSON, WireGuard proxy IPs, v2rayA & strict Runet anti-overlap', (t) => {
+    if (!fs.existsSync(UPSTREAM_STATS_PATH)) {
+      t.skip(`Local upstream repo not found at ${UPSTREAM_ROOT}`);
+      return;
+    }
+    const SRS_V2_MAGIC = Buffer.from([0x53, 0x52, 0x53, 0x02]);
+    const upstream = JSON.parse(fs.readFileSync(UPSTREAM_STATS_PATH, 'utf8'));
+
+    // 1. stats.json has geoblock & rkn entries
+    assert.equal(upstream.lists.geoblock && upstream.lists.geoblock.title, 'Популярные сервисы и ИИ');
+    assert.equal(upstream.lists.rkn && upstream.lists.rkn.title, 'Реестр РКН (Re:filter)');
+    assert.ok(upstream.lists.geoblock.domains > 500 && upstream.lists.geoblock.v4 > 100);
+    assert.ok(upstream.lists.rkn.domains > 10000 && upstream.lists.rkn.v4 > 1000);
+
+    // 2. All bypass .srs files carry SRS v2 magic 53525302
+    for (const slug of ['geoblock', 'rkn', 'bypass']) {
+      for (const kind of ['geosite', 'geoip']) {
+        const rel = `sing-box/${kind}-aegis-${slug}.srs`;
+        const full = path.join(UPSTREAM_ROOT, rel);
+        assert.ok(fs.existsSync(full), `Missing bypass SRS file: ${rel}`);
+        const buf = fs.readFileSync(full);
+        assert.ok(buf.length > 4 && buf.subarray(0, 4).equals(SRS_V2_MAGIC), `${rel} must start with SRS v2 magic 53525302`);
+      }
+      for (const kind of ['domain', 'ip']) {
+        const rel = `mihomo/${slug}-${kind}.txt`;
+        assert.ok(fs.existsSync(path.join(UPSTREAM_ROOT, rel)), `Missing bypass mihomo file: ${rel}`);
+      }
+    }
+
+    // 3. Full direction matrix in upstream: all 162 happ/* files (15 Runet + 3 Bypass x 3 acts x 3 DNS), all 48 wireguard/* files, all 48 v2raya/* files
+    for (const c of ['geoblock', 'rkn', 'geoblock_rkn']) {
+      for (const act of ['proxy', 'direct', 'block']) {
+        for (const suf of HAPP_DNS_SUFFIXES) {
+          const rel = `happ/${c}-${act}${suf}.json`;
+          const full = path.join(UPSTREAM_ROOT, rel);
+          assert.ok(fs.existsSync(full), `Missing Happ bypass profile: ${rel}`);
+          const j = JSON.parse(fs.readFileSync(full, 'utf8'));
+          assert.equal(j.GlobalProxy, act === 'proxy' ? 'false' : 'true', `${rel} GlobalProxy mismatch`);
+          if (act === 'proxy') {
+            assert.ok(Array.isArray(j.ProxySites) && j.ProxySites.length >= 1, `${rel} must populate ProxySites`);
+            assert.ok(Array.isArray(j.ProxyIp) && j.ProxyIp.length >= 1, `${rel} must populate ProxyIp`);
+            assert.deepEqual(j.DirectSites, []);
+            assert.deepEqual(j.BlockSites, []);
+          } else if (act === 'direct') {
+            assert.ok(Array.isArray(j.DirectSites) && j.DirectSites.length >= 1);
+            assert.deepEqual(j.ProxySites, []);
+          } else {
+            assert.ok(Array.isArray(j.BlockSites) && j.BlockSites.length >= 1);
+            assert.deepEqual(j.ProxySites, []);
+          }
+          if (suf === '-nodns') {
+            assert.equal(j.RemoteDNSIP, undefined);
+            assert.equal(j.DomesticDNSIP, undefined);
+          } else {
+            assert.equal(j.RemoteDNSIP, suf === '-gg' ? '8.8.8.8' : '1.1.1.1');
+            assert.equal(j.DomesticDNSIP, '77.88.8.8');
+          }
+        }
+      }
+      // WireGuard proxy-ips.txt for bypass combos
+      const wgRel = `wireguard/${c}-proxy-ips.txt`;
+      const wgFull = path.join(UPSTREAM_ROOT, wgRel);
+      assert.ok(fs.existsSync(wgFull), `Missing WireGuard proxy file: ${wgRel}`);
+      const wgTxt = fs.readFileSync(wgFull, 'utf8').trim();
+      assert.ok(wgTxt.startsWith('AllowedIPs = ') && !wgTxt.includes('0.0.0.0/0'), `${wgRel} must list selective CIDRs, not 0.0.0.0/0`);
+    }
+    // All 15 Runet combos: happ/*-proxy*.json, wireguard/*-proxy-ips.txt, v2raya/*-proxy.txt
+    for (const c of ALL_LIST_COMBOS) {
+      for (const suf of HAPP_DNS_SUFFIXES) {
+        const rel = `happ/${c}-proxy${suf}.json`;
+        const full = path.join(UPSTREAM_ROOT, rel);
+        assert.ok(fs.existsSync(full), `Missing Runet Happ proxy profile: ${rel}`);
+        const j = JSON.parse(fs.readFileSync(full, 'utf8'));
+        assert.equal(j.GlobalProxy, 'false', `${rel} must set GlobalProxy="false"`);
+        assert.ok(Array.isArray(j.ProxySites) && j.ProxySites.length >= 1);
+      }
+      const wgRel = `wireguard/${c}-proxy-ips.txt`;
+      assert.ok(fs.existsSync(path.join(UPSTREAM_ROOT, wgRel)), `Missing Runet WireGuard proxy file: ${wgRel}`);
+      const v2Rel = `v2raya/${c}-proxy.txt`;
+      const v2Full = path.join(UPSTREAM_ROOT, v2Rel);
+      assert.ok(fs.existsSync(v2Full), `Missing Runet v2rayA proxy file: ${v2Rel}`);
+      const v2Buf = fs.readFileSync(v2Full);
+      assert.ok(v2Buf.length > 0 && v2Buf.length < 512 * 1024 && v2Buf.toString('utf8').includes('default: direct'));
+    }
+
+    // 4. v2raya/geoblock-{proxy,direct,block}.txt (<512 KiB) + presets/v2raya/{geoblock,rkn,bypass}-ext-proxy.txt (<1 KiB)
+    for (const act of ['proxy', 'direct', 'block']) {
+      const v2Geo = path.join(UPSTREAM_ROOT, 'v2raya', `geoblock-${act}.txt`);
+      assert.ok(fs.existsSync(v2Geo), `Missing v2raya/geoblock-${act}.txt`);
+      const v2GeoBuf = fs.readFileSync(v2Geo);
+      assert.ok(v2GeoBuf.length > 0 && v2GeoBuf.length < 512 * 1024);
+      assert.ok(v2GeoBuf.toString('utf8').includes(act === 'proxy' ? 'default: direct' : 'default: proxy'));
+    }
+    for (const slug of ['geoblock', 'rkn', 'bypass']) {
+      const extPath = path.join(UPSTREAM_ROOT, 'presets', 'v2raya', `${slug}-ext-proxy.txt`);
+      assert.ok(fs.existsSync(extPath), `Missing presets/v2raya/${slug}-ext-proxy.txt`);
+      const buf = fs.readFileSync(extPath);
+      assert.ok(buf.length > 0 && buf.length < 1024, `presets/v2raya/${slug}-ext-proxy.txt must be < 1 KiB`);
+      assert.ok(buf.toString('utf8').includes('default: direct'));
+    }
+
+    // 5. No huge inline v2raya/rkn-* files (rkn stays .dat-only)
+    for (const bad of ['v2raya/rkn-proxy.txt', 'v2raya/rkn-direct.txt', 'v2raya/rkn-block.txt']) {
+      assert.equal(fs.existsSync(path.join(UPSTREAM_ROOT, bad)), false, `Huge inline RKN v2rayA file must not exist: ${bad}`);
+    }
+
+    // 6. STRICT ANTI-OVERLAP & ESSENTIAL COVERAGE ASSERTION
+    const loadDomainSet = (rel) => {
+      const lines = fs.readFileSync(path.join(UPSTREAM_ROOT, rel), 'utf8').split(/\r?\n/).map((l) => l.trim().replace(/^\+\./, '').toLowerCase()).filter(Boolean);
+      return new Set(lines);
+    };
+    const matchesDomainSet = (domSet, host) => {
+      const parts = host.toLowerCase().split('.');
+      for (let i = 0; i < parts.length; i++) {
+        if (domSet.has(parts.slice(i).join('.'))) return true;
+      }
+      return false;
+    };
+    const geoSet = loadDomainSet('mihomo/geoblock-domain.txt');
+    const rknSet = loadDomainSet('mihomo/rkn-domain.txt');
+
+    for (const essential of ['youtube.com', 'chatgpt.com', 'discord.com', 'claude.ai']) {
+      assert.equal(matchesDomainSet(geoSet, essential), true, `Essential bypass domain ${essential} must be in geoblock`);
+    }
+    const FORBIDDEN_RUNET = ['ya.ru', 'yandex.ru', 'sberbank.ru', 'vtb.ru', 'tbank.ru', 'gosuslugi.ru', 'nalog.ru', 'vk.com', 'mail.ru', 'icanhazip.com'];
+    for (const ru of FORBIDDEN_RUNET) {
+      assert.equal(matchesDomainSet(geoSet, ru), false, `Runet/checker domain ${ru} must NEVER be in geoblock`);
+      assert.equal(matchesDomainSet(rknSet, ru), false, `Runet/checker domain ${ru} must NEVER be in rkn`);
     }
   });
 });

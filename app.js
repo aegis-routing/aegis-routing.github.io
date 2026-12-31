@@ -11,6 +11,23 @@ const IS_LOCAL = typeof location !== 'undefined' && (location.hostname === '127.
 const LISTS = { yandex: 'Яндекс', 'ru-services': 'Другие сервисы рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунет и банки)' };
 const NOM = { yandex: 'Яндекс', 'ru-services': 'другие сервисы рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунет и банки)' };
 const GEN = { yandex: 'Яндекса', 'ru-services': 'других сервисов рунета', vk: 'ВК', whitelist: 'RoscomVPN (рунета и банков)' };
+// Режим 2 («Только обход в VPN»): только выбранные списки через VPN, остальное и весь рунет — напрямую.
+const BYPASS_LISTS = {
+  geoblock: 'Популярные сервисы и ИИ',
+  rkn: 'Реестр РКН (Re:filter)',
+};
+const BYPASS_HINTS = {
+  geoblock: 'YouTube, Discord, Telegram, ChatGPT/Claude/Gemini, соцсети, игры',
+  rkn: 'Полная база блокировок РКН (~80 тыс. доменов; для слабых роутеров лучше первый список)',
+};
+const BYPASS_NOM = {
+  geoblock: 'популярные сервисы и ИИ',
+  rkn: 'реестр РКН (Re:filter)',
+};
+const BYPASS_GEN = {
+  geoblock: 'популярных сервисов и ИИ',
+  rkn: 'реестра РКН (Re:filter)',
+};
 const DNS_PROVIDERS = {
   cf: { label: 'Cloudflare', v4: ['1.1.1.1', '1.0.0.1'], doh: 'https://cloudflare-dns.com/dns-query' },
   gg: { label: 'Google', v4: ['8.8.8.8', '8.8.4.4'], doh: 'https://dns.google/dns-query' },
@@ -20,10 +37,14 @@ const SPLIT_DNS_APPS = ['xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', '
 const hasSplitDns = () => SPLIT_DNS_APPS.includes(st.app) && (!DOMIP.includes(st.app) || st.dom);
 const STATIC_ANCHORS = new Set(['page', 'head', 'left', 'right', 's1', 's2', 's3', 'res', 'out', 'stats', 'flow', 'lookup', 'dog', 'jump', 'action', 'extra', 'presets-hub', 'presets-hub-slot']);
 const LOOKUP_SAMPLES = ['ya.ru', 'gosuslugi.ru', 'tbank.ru', 'vk.com', 'youtube.com'];
+const LOOKUP_SAMPLES_BYPASS = ['youtube.com', 'chatgpt.com', 'discord.com', 'ya.ru', 'gosuslugi.ru'];
 const ACTS = {
-  direct: { label: 'Напрямую', hint: 'мимо VPN' },
+  direct: { label: 'Напрямую', hint: 'мимо VPN, остальное в VPN' },
+  proxy: { label: 'Через VPN', hint: 'в обход, остальное напрямую' },
   block: { label: 'Блокировать', hint: 'не открывать' },
 };
+const WG_BYPASS_DIRECT_WHY = 'В WireGuard списки обхода работают только в направлении «Через VPN» (AllowedIPs из подсетей списка); чтобы пускать мимо VPN списки Рунета, выберите их в шаге 1.';
+const SRV_WHY_PROXY = 'Точечный обход настраивается на роутере или устройстве: VPN-сервер получает уже направленный в него трафик. На сервере доступна только блокировка списков.';
 // Где официальной документации нет, ссылаемся на код приложения на закреплённом коммите.
 const SRC = {
   v2rayNBin: 'https://github.com/2dust/v2rayN/blob/e3457fa4b4776d380d3bac271e63eeb42847ebaa/v2rayN/ServiceLib/Manager/CoreInfoManager.cs#L168',
@@ -208,9 +229,15 @@ const FRIENDLY_ALIASES = {
   mihomo: 'fm',
   wg: 'fw',
   '3xui': '43',
+  bypass: 'p1x',
+  obhod: 'p1h',
+  'xkeen-bypass': 'p1e',
+  'mihomo-bypass': 'p1m',
+  'happ-bypass': 'p1h',
 };
 const QUICK_PRESETS = [
   { code: 'fe', label: 'Keenetic · XKeen' },
+  { code: 'p1x', label: 'Только обход в VPN' },
   { code: 'fh', label: 'Happ · весь рунет' },
   { code: 'fi', label: 'INCY · весь рунет' },
   { code: 'fx', label: 'Xray · весь рунет' },
@@ -218,12 +245,13 @@ const QUICK_PRESETS = [
   { code: 'fw', label: 'WireGuard · весь рунет' },
   { code: '43', label: '3X-UI · закрыть ВК' },
 ];
-const LEGACY_KEYS = ['lists', 'app', 'act', 'dom', 'ip', 'xray', 'wg', 'dns', 'plat', 'flavor', 'inb'];
+const LEGACY_KEYS = ['mode', 'lists', 'app', 'act', 'dom', 'ip', 'xray', 'wg', 'dns', 'plat', 'flavor', 'inb'];
 // Club dog: the cat stickers (ch-*) link to the hosting partner, the dog-only sticker (fi-top) to the club.
 const CLUB = 'https://boosty.to/anten-ka/purchase/3134076?ssource=DIRECT&share=subscription_link';
 const HOST = 'https://my.adminvps.ru/aff.php?aff=27997';
 const STICKERS = ['fi-top', 'ch-letaet', 'ch-tashchit', 'ch-sladka', 'ch-stabilna', 'ch-online', 'ch-tochna', 'ch-na_stile'];
 const defaultState = () => ({
+  mode: 'runet',
   lists: ['yandex'],
   plat: 'windows',
   routerBrand: 'all',
@@ -238,6 +266,7 @@ const defaultState = () => ({
   dns: 'cf',
 });
 const st = defaultState();
+let renderedLookupMode = '';
 // Pure userAgent check for Lazy Mode target terminal (safe fallback: 'mac').
 function detectLazyOs() {
   try {
@@ -312,6 +341,11 @@ function appFlowLabel() {
 // серверы шли за файлами в одну минуту.
 const CRON = { m: Math.floor(Math.random() * 60), h: 4 + Math.floor(Math.random() * 3) };
 const LIST_KEYS = Object.keys(LISTS);
+const BYPASS_LIST_KEYS = Object.keys(BYPASS_LISTS);
+const ALL_LISTS = { ...LISTS, ...BYPASS_LISTS };
+const ALL_NOM = { ...NOM, ...BYPASS_NOM };
+const ALL_GEN = { ...GEN, ...BYPASS_GEN };
+const ALL_LIST_KEYS = [...LIST_KEYS, ...BYPASS_LIST_KEYS];
 const APP_KEYS = Object.keys(APPS);
 const SITE_RE = /^[a-z0-9@._*-]{1,80}$/;
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
@@ -324,7 +358,10 @@ let statsLoading = false;
 let gen = 0;  // номер отрисовки: ответ от прежней не должен лечь в новую
 let resEmpty = false, resBelow = false;  // for the phone bar «Правила готовы»
 let incomingCode = null, loadedFromSearch = false;
-let lookupIdx = null, lookupIdxPromise = null, lookupGen = 0, lookupTimer = 0;
+const listIdxCache = new Map();
+const listIdxPending = new Map();
+let lookupGen = 0, lookupTimer = 0;
+let explorerKeysSig = '';
 
 const $ = (id) => document.getElementById(id);
 const MQ = {
@@ -624,29 +661,99 @@ const protoNote = (app) => {
 };
 const count = (f) => (stats && stats.files && stats.files[f] && Number.isFinite(Number(stats.files[f].count))) ? Number(stats.files[f].count) : null;
 const n = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : Number(x).toLocaleString('ru-RU'));
-const sel = () => LIST_KEYS.filter((k) => st.lists.includes(k));
-const combo = () => sel().join('_');
+const isBypass = (state = st) => state.mode === 'bypass';
+const activeListKeys = (mode = st.mode) => (mode === 'bypass' ? BYPASS_LIST_KEYS : LIST_KEYS);
+const sel = (state = st) => activeListKeys(state.mode).filter((k) => state.lists.includes(k));
+const combo = (state = st) => sel(state).join('_');
+const bypassBundleSlug = (lists = sel()) => {
+  const clean = BYPASS_LIST_KEYS.filter((k) => lists.includes(k));
+  return clean.length === 2 ? 'bypass' : (clean[0] || '');
+};
 const joinRu = (a) => (a.length < 3 ? a.join(' и ') : a.slice(0, -1).join(', ') + ' и ' + a[a.length - 1]);
 const plural = (x, one, few, many) => {
   const m10 = x % 10, m100 = x % 100;
   return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many;
 };
+function appSupportedActs(appKey, listGroup = st.mode) {
+  const app = APPS[appKey];
+  if (!app) return ['direct'];
+  if (app.side === 's') return ['block'];
+  if (appKey === 'amnezia') return ['direct', 'proxy'];
+  if (appKey === 'wg') return listGroup === 'bypass' ? ['proxy'] : ['direct', 'proxy'];
+  return ['direct', 'proxy', 'block'];
+}
+function appWhyDisabled(appKey, actKey, listGroup = st.mode) {
+  const app = APPS[appKey];
+  if (!app) return '';
+  if (appKey === 'wg' && actKey === 'direct' && listGroup === 'bypass') return WG_BYPASS_DIRECT_WHY;
+  if (app.side === 's' && actKey === 'proxy') return SRV_WHY_PROXY;
+  return (app.why && app.why[actKey]) || '';
+}
+function defaultActFor(appKey, listGroup = st.mode) {
+  const acts = appSupportedActs(appKey, listGroup);
+  if (APPS[appKey] && APPS[appKey].side === 's') return 'block';
+  if (listGroup === 'bypass' && acts.includes('proxy')) return 'proxy';
+  if (listGroup === 'runet' && acts.includes('direct')) return 'direct';
+  return acts[0];
+}
+function applyState(next) {
+  const mode = next && next.mode === 'bypass' ? 'bypass' : 'runet';
+  const validKeys = activeListKeys(mode);
+  const cleanLists = validKeys.filter((k) => Array.isArray(next.lists) && next.lists.includes(k));
+  const app = APP_KEYS.includes(next.app) ? next.app : 'xray';
+  const supported = appSupportedActs(app, mode);
+  const act = supported.includes(next.act) ? next.act : defaultActFor(app, mode);
+  const wg = (app === 'wg' && act === 'proxy') ? 'compact' : (next.wg === 'full' ? 'full' : 'compact');
+  Object.assign(st, next, { mode, lists: cleanLists, app, act, wg });
+}
 
-// ── Ultra-short bijective preset keys (#<0..f><app>[<mods>]), legacy hash fallback & Share QR ──
+// ── Ultra-short bijective preset keys (#<0..f><app>[<mods>] & #p<0..3><app>[<mods>]), legacy hash fallback & Share QR ──
 function encodePreset(state = st) {
+  if (state.mode === 'bypass') {
+    let mask = 0;
+    BYPASS_LIST_KEYS.forEach((k, idx) => {
+      if (state.lists.includes(k)) mask |= (1 << idx);
+    });
+    let mods = '';
+    const defAct = defaultActFor(state.app, 'bypass');
+    const sup = appSupportedActs(state.app, 'bypass');
+    if (state.act === 'block' && defAct !== 'block' && sup.includes('block')) mods += 'b';
+    else if (state.act === 'direct' && defAct !== 'direct' && sup.includes('direct')) mods += 'e';
+    if (DOMIP.includes(state.app)) {
+      if (state.dom && !state.ip) mods += 'd';
+      else if (!state.dom && state.ip) mods += 'n';
+      else if (!state.dom && !state.ip) mods += '0';
+    }
+    if ((state.app === 'xray' || state.app === 'xkeen' || state.app === 'openwrt-xray' || state.app === 'v2raya') && state.xray === 'inline') mods += 'i';
+    else if (state.app === 'xkeen-mihomo' && state.xkeenMihomo === 'openwrt') mods += 'f';
+    if (state.app !== 'goinst') {
+      if (state.dns === 'gg') mods += 'g';
+      else if (state.dns === 'off') mods += 'o';
+    }
+    if (state.app === 'xkeen') {
+      if (state.xkeenInbound === 'tproxy') mods += 'y';
+      else if (state.xkeenInbound === 'redirect') mods += 'r';
+    }
+    if (state.plat && state.plat !== DEFAULT_PLAT[state.app] && PLAT_SHORT[state.plat] && platHasApp(state.plat, state.app)) {
+      mods += PLAT_SHORT[state.plat];
+    }
+    return 'p' + mask.toString(16) + APP_SHORT[state.app] + mods;
+  }
   let mask = 0;
   LIST_KEYS.forEach((k, idx) => {
     if (state.lists.includes(k)) mask |= (1 << idx);
   });
   let mods = '';
+  const sup = appSupportedActs(state.app, 'runet');
   if (APPS[state.app].acts.length > 1 && state.act === 'block') mods += 'b';
+  else if (state.act === 'proxy' && sup.includes('proxy')) mods += 'v';
   if (DOMIP.includes(state.app)) {
     if (state.dom && !state.ip) mods += 'd';
     else if (!state.dom && state.ip) mods += 'n';
     else if (!state.dom && !state.ip) mods += '0';
   }
   if ((state.app === 'xray' || state.app === 'xkeen' || state.app === 'openwrt-xray' || state.app === 'v2raya') && state.xray === 'inline') mods += 'i';
-  else if ((state.app === 'wg' && state.wg === 'full') || (state.app === 'xkeen-mihomo' && state.xkeenMihomo === 'openwrt')) mods += 'f';
+  else if ((state.app === 'wg' && state.act !== 'proxy' && state.wg === 'full') || (state.app === 'xkeen-mihomo' && state.xkeenMihomo === 'openwrt')) mods += 'f';
   if (state.app !== 'goinst') {
     if (state.dns === 'gg') mods += 'g';
     else if (state.dns === 'off') mods += 'o';
@@ -664,13 +771,64 @@ function decodeShortPreset(raw) {
   if (typeof raw !== 'string') return null;
   const s = raw.toLowerCase();
   if (STATIC_ANCHORS.has(s)) return null;
-  const m = s.match(/^([0-9a-f])([xmhidkrawec3sguvp])([bdn0ifgoyrpawmlt]{0,6})$/);
+  const pm = s.match(/^p([0-3])([xmhidkrawec3sguvp])([bedn0ifgoyrpawmlt]{0,6})$/);
+  if (pm) {
+    const mask = parseInt(pm[1], 16);
+    const app = SHORT_APP[pm[2]];
+    const mods = pm[3];
+    if (!app) return null;
+    if (new Set(mods).size !== mods.length) return null;
+    let actCount = 0;
+    let domIpCount = 0;
+    let modeCount = 0;
+    let dnsCount = 0;
+    let inboundCount = 0;
+    let platCount = 0;
+    let platMod = null;
+    for (const ch of mods) {
+      if (ch === 'b' || ch === 'e') actCount++;
+      else if (ch === 'd' || ch === 'n' || ch === '0') domIpCount++;
+      else if (ch === 'i' || ch === 'f') modeCount++;
+      else if (ch === 'g' || ch === 'o') dnsCount++;
+      else if (ch === 'y' || ch === 'r') inboundCount++;
+      else if (SHORT_PLAT[ch]) { platCount++; platMod = SHORT_PLAT[ch]; }
+    }
+    if (actCount > 1 || domIpCount > 1 || modeCount > 1 || dnsCount > 1 || inboundCount > 1 || platCount > 1) return null;
+    const sup = appSupportedActs(app, 'bypass');
+    const defAct = defaultActFor(app, 'bypass');
+    if (mods.includes('b') && (defAct === 'block' || !sup.includes('block'))) return null;
+    if (mods.includes('e') && (defAct === 'direct' || !sup.includes('direct'))) return null;
+    if (inboundCount > 0 && app !== 'xkeen') return null;
+    if (domIpCount > 0 && !DOMIP.includes(app)) return null;
+    if (mods.includes('i') && !(app === 'xray' || app === 'xkeen' || app === 'openwrt-xray' || app === 'v2raya')) return null;
+    if (mods.includes('f') && app !== 'xkeen-mihomo') return null;
+    if (dnsCount > 0 && app === 'goinst') return null;
+    let plat = DEFAULT_PLAT[app];
+    if (platMod) {
+      if (!platHasApp(platMod, app) || platMod === DEFAULT_PLAT[app]) return null;
+      plat = platMod;
+    }
+    const lists = BYPASS_LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
+    const act = mods.includes('b') ? 'block' : (mods.includes('e') ? 'direct' : defAct);
+    const isDomIp = DOMIP.includes(app);
+    const dom = isDomIp ? (mods.includes('d') ? true : (mods.includes('n') || mods.includes('0') ? false : true)) : true;
+    const ip = isDomIp ? (mods.includes('n') ? true : (mods.includes('d') || mods.includes('0') ? false : true)) : true;
+    const xray = ((app === 'xray' || app === 'xkeen' || app === 'openwrt-xray' || app === 'v2raya') && mods.includes('i')) ? 'inline' : 'ext';
+    const xkeenMihomo = (app === 'xkeen-mihomo' && mods.includes('f')) ? 'openwrt' : 'xkeen';
+    const xkeenInbound = app === 'xkeen'
+      ? (mods.includes('y') ? 'tproxy' : mods.includes('r') ? 'redirect' : 'hybrid')
+      : 'hybrid';
+    const dns = app === 'goinst' ? 'cf' : (mods.includes('g') ? 'gg' : mods.includes('o') ? 'off' : 'cf');
+    return { mode: 'bypass', lists, plat, routerBrand: 'all', app, act, dom, ip, wg: 'compact', xray, xkeenMihomo, xkeenInbound, dns };
+  }
+  const m = s.match(/^([0-9a-f])([xmhidkrawec3sguvp])([bvdn0ifgoyrpawmlt]{0,6})$/);
   if (!m) return null;
   const mask = parseInt(m[1], 16);
   const app = SHORT_APP[m[2]];
   const mods = m[3];
   if (!app) return null;
   if (new Set(mods).size !== mods.length) return null;
+  let actCount = 0;
   let domIpCount = 0;
   let modeCount = 0;
   let dnsCount = 0;
@@ -678,13 +836,17 @@ function decodeShortPreset(raw) {
   let platCount = 0;
   let platMod = null;
   for (const ch of mods) {
-    if (ch === 'd' || ch === 'n' || ch === '0') domIpCount++;
+    if (ch === 'b' || ch === 'v') actCount++;
+    else if (ch === 'd' || ch === 'n' || ch === '0') domIpCount++;
     else if (ch === 'i' || ch === 'f') modeCount++;
     else if (ch === 'g' || ch === 'o') dnsCount++;
     else if (ch === 'y' || ch === 'r') inboundCount++;
     else if (SHORT_PLAT[ch]) { platCount++; platMod = SHORT_PLAT[ch]; }
   }
-  if (domIpCount > 1 || modeCount > 1 || dnsCount > 1 || inboundCount > 1 || platCount > 1) return null;
+  if (actCount > 1 || domIpCount > 1 || modeCount > 1 || dnsCount > 1 || inboundCount > 1 || platCount > 1) return null;
+  const supRunet = appSupportedActs(app, 'runet');
+  if (mods.includes('v') && !supRunet.includes('proxy')) return null;
+  if (mods.includes('v') && app === 'wg' && mods.includes('f')) return null;
   if (inboundCount > 0 && app !== 'xkeen') return null;
   let plat = DEFAULT_PLAT[app];
   if (platMod) {
@@ -692,18 +854,20 @@ function decodeShortPreset(raw) {
     plat = platMod;
   }
   const lists = LIST_KEYS.filter((_, idx) => (mask >> idx) & 1);
-  const act = (mods.includes('b') && APPS[app].acts.includes('block')) ? 'block' : APPS[app].acts[0];
+  const act = mods.includes('v')
+    ? 'proxy'
+    : ((mods.includes('b') && APPS[app].acts.includes('block')) ? 'block' : APPS[app].acts[0]);
   const isDomIp = DOMIP.includes(app);
   const dom = isDomIp ? (mods.includes('d') ? true : (mods.includes('n') || mods.includes('0') ? false : true)) : true;
   const ip = isDomIp ? (mods.includes('n') ? true : (mods.includes('d') || mods.includes('0') ? false : true)) : true;
   const xray = ((app === 'xray' || app === 'xkeen' || app === 'openwrt-xray' || app === 'v2raya') && mods.includes('i')) ? 'inline' : 'ext';
-  const wg = (app === 'wg' && mods.includes('f')) ? 'full' : 'compact';
+  const wg = (app === 'wg' && act !== 'proxy' && mods.includes('f')) ? 'full' : 'compact';
   const xkeenMihomo = (app === 'xkeen-mihomo' && mods.includes('f')) ? 'openwrt' : 'xkeen';
   const xkeenInbound = app === 'xkeen'
     ? (mods.includes('y') ? 'tproxy' : mods.includes('r') ? 'redirect' : 'hybrid')
     : 'hybrid';
   const dns = app === 'goinst' ? 'cf' : (mods.includes('g') ? 'gg' : mods.includes('o') ? 'off' : 'cf');
-  return { lists, plat, routerBrand: 'all', app, act, dom, ip, wg, xray, xkeenMihomo, xkeenInbound, dns };
+  return { mode: 'runet', lists, plat, routerBrand: 'all', app, act, dom, ip, wg, xray, xkeenMihomo, xkeenInbound, dns };
 }
 function decodeFriendlyAlias(raw) {
   if (typeof raw !== 'string') return null;
@@ -728,14 +892,30 @@ function parsePresetToken(raw) {
   }
   if (!LEGACY_KEYS.some((k) => p.has(k))) return null;
   const next = defaultState();
+  const rawMode = (p.get('mode') || '').trim().toLowerCase();
+  if (rawMode === 'bypass') {
+    next.mode = 'bypass';
+    next.lists = ['geoblock'];
+    next.act = 'proxy';
+  }
   if (p.has('lists')) {
     const lv = p.get('lists').trim();
     if (lv === 'none') {
       next.lists = [];
     } else {
+      const items = lv.split(',').map((item) => item.trim()).filter(Boolean);
+      if (rawMode !== 'runet' && next.mode !== 'bypass') {
+        const hasBypass = items.some((item) => BYPASS_LIST_KEYS.includes(item));
+        const hasRunet = items.some((item) => LIST_KEYS.includes(item));
+        if (hasBypass && !hasRunet) {
+          next.mode = 'bypass';
+          next.act = 'proxy';
+        }
+      }
+      const allowed = activeListKeys(next.mode);
       const picked = [];
-      for (const item of lv.split(',')) {
-        if (LIST_KEYS.includes(item) && !picked.includes(item)) picked.push(item);
+      for (const item of items) {
+        if (allowed.includes(item) && !picked.includes(item)) picked.push(item);
       }
       if (picked.length) next.lists = picked;
     }
@@ -757,9 +937,9 @@ function parsePresetToken(raw) {
     const inb = p.get('inb');
     if (inb === 'hybrid' || inb === 'tproxy' || inb === 'redirect') next.xkeenInbound = inb;
   }
-  const acts = APPS[next.app].acts;
+  const acts = appSupportedActs(next.app, next.mode);
   if (p.has('act') && acts.includes(p.get('act'))) next.act = p.get('act');
-  else if (!acts.includes(next.act)) next.act = acts[0];
+  else next.act = defaultActFor(next.app, next.mode);
   if (p.has('dom')) {
     const d = p.get('dom');
     if (d === '0' || d === '1') next.dom = d === '1';
@@ -772,7 +952,7 @@ function parsePresetToken(raw) {
     const x = p.get('xray');
     if (x === 'ext' || x === 'inline') next.xray = x;
   }
-  if (p.has('wg')) {
+  if (p.has('wg') && !(next.app === 'wg' && next.act === 'proxy')) {
     const w = p.get('wg');
     if (w === 'compact' || w === 'full') next.wg = w;
   }
@@ -806,14 +986,14 @@ function readHash(fromEvent = false) {
   const hash = (typeof location !== 'undefined' && location.hash) ? location.hash : '';
   if (!hash.replace(/^#/, '').trim()) {
     if (fromEvent) {
-      Object.assign(st, defaultState());
+      applyState(defaultState());
       incomingCode = null;
       return true;
     }
   } else {
     const fromHash = parsePresetToken(hash);
     if (fromHash) {
-      Object.assign(st, fromHash);
+      applyState(fromHash);
       incomingCode = fromEvent ? null : encodePreset();
       return true;
     }
@@ -822,7 +1002,7 @@ function readHash(fromEvent = false) {
     const search = (typeof location !== 'undefined' && location.search) ? location.search : '';
     const fromSearch = parsePresetToken(search);
     if (fromSearch) {
-      Object.assign(st, fromSearch);
+      applyState(fromSearch);
       incomingCode = encodePreset();
       loadedFromSearch = true;
       return true;
@@ -860,7 +1040,7 @@ function buildPresets() {
         const hadIncoming = incomingCode !== null;
         incomingCode = null;
         if (changed) {
-          Object.assign(st, next);
+          applyState(next);
           render();
         } else if (hadIncoming) {
           renderPresetBanner();
@@ -1047,17 +1227,77 @@ function buildShare() {
 }
 
 // ── Step tiles & Kaskad K-3 Platform -> App Catalog: built cleanly without focus jumps. ───
-function buildTiles() {
-  $('lists').replaceChildren(...Object.entries(LISTS).map(([k, v]) => {
-    const b = el('button', { type: 'button', class: 'ae-pick ae-pick--list', role: 'checkbox', 'data-k': k },
-      el('span', { class: 'ae-pick__box', 'aria-hidden': 'true' }, icon('check', true)),
-      el('span', { class: 'ae-pick__txt' }, el('span', { class: 'ae-pick__t' }, v), el('span', { class: 'ae-pick__h', hidden: '' })));
-    b.addEventListener('click', () => {
-      st.lists = st.lists.includes(k) ? st.lists.filter((x) => x !== k) : [...st.lists, k];
-      render();
-    });
+function toggleListKey(k, group) {
+  if (st.mode !== group) {
+    st.mode = group;
+    st.lists = [k];
+    st.act = defaultActFor(st.app, group);
+    if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
+    render();
+    return;
+  }
+  const cur = sel();
+  st.lists = cur.includes(k)
+    ? cur.filter((x) => x !== k)
+    : activeListKeys(group).filter((x) => cur.includes(x) || x === k);
+  render();
+}
+function renderLists() {
+  const box = $('lists');
+  if (!box) return;
+  for (const b of box.querySelectorAll('[data-k]')) {
+    b.setAttribute('aria-checked', String(b.dataset.group === st.mode && st.lists.includes(b.dataset.k)));
+  }
+}
+function renderAction() {
+  const box = $('action');
+  if (!box) return;
+  const supported = appSupportedActs(st.app, st.mode);
+  if (!supported.includes(st.act)) st.act = defaultActFor(st.app, st.mode);
+  for (const b of box.querySelectorAll('[data-k]')) {
+    const k = b.dataset.k, ok = supported.includes(k), on = st.act === k;
+    b.setAttribute('aria-checked', String(on));
+    b.tabIndex = on ? 0 : -1;
+    if (ok) { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-describedby'); }
+    else { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-describedby', 'why-' + k); }
+    b.querySelector('.ae-pick__h').textContent = ok ? ACTS[k].hint : 'недоступно';
+  }
+  const off = Object.keys(ACTS).filter((k) => !supported.includes(k));
+  $('whys').hidden = !off.length;
+  $('whys').replaceChildren(...off.map((k) => el('p', { class: 'ae-why', id: 'why-' + k }, icon('info', true),
+    el('span', {}, el('b', {}, ACTS[k].label + ' недоступно.'), ' ', appWhyDisabled(st.app, k, st.mode)))));
+}
+function buildListGroup(group, heading, entries, hints) {
+  const tiles = Object.entries(entries).map(([k, v]) => {
+    const desc = hints && hints[k] ? el('span', { class: 'ae-pick__desc' }, hints[k]) : null;
+    const b = el('button', {
+      type: 'button',
+      class: 'ae-pick ae-pick--list' + (desc ? ' ae-pick--desc' : ''),
+      role: 'checkbox',
+      'data-k': k,
+      'data-group': group,
+      'aria-checked': String(st.mode === group && st.lists.includes(k)),
+    },
+    el('span', { class: 'ae-pick__box', 'aria-hidden': 'true' }, icon('check', true)),
+    el('span', { class: 'ae-pick__txt' },
+      el('span', { class: 'ae-pick__t' }, v),
+      desc,
+      el('span', { class: 'ae-pick__h', hidden: '' })));
+    b.addEventListener('click', () => toggleListKey(k, group));
     return b;
-  }));
+  });
+  return el('div', { class: 'ae-list-grp', 'data-list-group': group },
+    el('span', { class: 'ae-list-grp__h' }, heading),
+    el('div', { class: 'ae-grid ae-grid--lists' }, tiles));
+}
+function buildTiles() {
+  const listsBox = $('lists');
+  if (listsBox) {
+    listsBox.replaceChildren(
+      buildListGroup('runet', 'Списки Рунета', LISTS, null),
+      buildListGroup('bypass', 'Заблокированные сервисы и ИИ', BYPASS_LISTS, BYPASS_HINTS),
+    );
+  }
   const platBar = $('plat-bar');
   if (platBar) {
     platBar.replaceChildren(...PLAT_KEYS.map((p) => {
@@ -1086,6 +1326,7 @@ function buildTiles() {
     b.addEventListener('click', () => chooseAct(k));
     return b;
   }));
+  renderAction();
   radioKeys($('action'), (b) => chooseAct(b.dataset.k));
 }
 function isCatalogEntryActive(entry) {
@@ -1107,7 +1348,8 @@ function choosePlat(plat) {
       if (pick.flavor) st.xkeenMihomo = pick.flavor;
     }
   }
-  if (!APPS[st.app].acts.includes(st.act)) st.act = APPS[st.app].acts[0];
+  if (!appSupportedActs(st.app, st.mode).includes(st.act)) st.act = defaultActFor(st.app, st.mode);
+  if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
   render();
 }
 function chooseRouterBrand(brand) {
@@ -1121,7 +1363,8 @@ function chooseRouterBrand(brand) {
       if (match) {
         st.app = match.app;
         if (match.flavor) st.xkeenMihomo = match.flavor;
-        if (!APPS[st.app].acts.includes(st.act)) st.act = APPS[st.app].acts[0];
+        if (!appSupportedActs(st.app, st.mode).includes(st.act)) st.act = defaultActFor(st.app, st.mode);
+        if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
       }
     }
   }
@@ -1134,7 +1377,8 @@ function chooseCatalogRow(appKey, flavor) {
   if (sameApp && sameFlavor) return;
   st.app = appKey;
   if (flavor) st.xkeenMihomo = flavor;
-  if (!APPS[appKey].acts.includes(st.act)) st.act = APPS[appKey].acts[0];
+  if (!appSupportedActs(st.app, st.mode).includes(st.act)) st.act = defaultActFor(st.app, st.mode);
+  if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
   render();
 }
 function renderCatalog() {
@@ -1228,8 +1472,9 @@ function renderCatalog() {
   }
 }
 function chooseAct(k) {
-  if (!APPS[st.app].acts.includes(k) || st.act === k) return;
+  if (!appSupportedActs(st.app, st.mode).includes(k) || st.act === k) return;
   st.act = k;
+  if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
   render();
 }
 // Radio groups behave like native radios: arrows move and select, disabled tiles are skipped.
@@ -1288,26 +1533,17 @@ function render(opts = {}) {
   const announce = opts.announce !== false;
   if (incomingCode !== null && encodePreset() !== incomingCode) incomingCode = null;
   const app = APPS[st.app];
-  for (const b of $('lists').querySelectorAll('[data-k]')) b.setAttribute('aria-checked', String(st.lists.includes(b.dataset.k)));
+  renderLists();
+  renderListsNote();
   renderCatalog();
-  for (const b of $('action').querySelectorAll('[data-k]')) {
-    const k = b.dataset.k, ok = app.acts.includes(k), on = st.act === k;
-    b.setAttribute('aria-checked', String(on));
-    b.tabIndex = on ? 0 : -1;
-    if (ok) { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-describedby'); }
-    else { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-describedby', 'why-' + k); }
-    b.querySelector('.ae-pick__h').textContent = ok ? ACTS[k].hint : 'недоступно';
-  }
-  const off = Object.keys(ACTS).filter((k) => !app.acts.includes(k));
-  $('whys').hidden = !off.length;
-  $('whys').replaceChildren(...off.map((k) => el('p', { class: 'ae-why', id: 'why-' + k }, icon('info', true),
-    el('span', {}, el('b', {}, ACTS[k].label + ' недоступно.'), ' ', (app.why && app.why[k]) || ''))));
+  renderAction();
 
+  const proxy = st.act === 'proxy';
   const domip = DOMIP.includes(st.app);
   X.domip.hidden = !domip;
   const hasXrayMode = st.app === 'xray' || st.app === 'xkeen' || st.app === 'openwrt-xray';
   X.xrayBox.hidden = !hasXrayMode;
-  X.wgBox.hidden = st.app !== 'wg';
+  X.wgBox.hidden = st.app !== 'wg' || proxy;
   X.dnsBox.hidden = st.app === 'goinst';
   $('extra').hidden = st.app === 'goinst';
   X.dom.checked = st.dom;
@@ -1319,12 +1555,17 @@ function render(opts = {}) {
   for (const b of X.dns.btns) b.setAttribute('aria-pressed', String(b.dataset.v === st.dns));
   X.dns.hint.textContent = st.dns === 'off'
     ? 'оставить текущие настройки DNS'
-    : (hasSplitDns() && st.act === 'direct')
-      ? 'списки → Яндекс 77.88.8.8, остальное → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
-      : app.side === 's'
-        ? 'исходящий DNS сервера → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
-        : 'через VPN → ' + DNS_PROVIDERS[st.dns].v4.join(' и ');
+    : proxy
+      ? (hasSplitDns()
+        ? 'выбранные списки → ' + DNS_PROVIDERS[st.dns].v4.join(' и ') + ' (через VPN), остальное → Яндекс 77.88.8.8'
+        : 'через VPN → ' + DNS_PROVIDERS[st.dns].v4.join(' и '))
+      : (hasSplitDns() && st.act === 'direct')
+        ? 'списки → Яндекс 77.88.8.8, остальное → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
+        : app.side === 's'
+          ? 'исходящий DNS сервера → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
+          : 'через VPN → ' + DNS_PROVIDERS[st.dns].v4.join(' и ');
   syncPresets();
+  syncLookupChrome();
   renderOut();
   renderFlow(null, null);
   renderPresetBanner();
@@ -1358,9 +1599,17 @@ function xrayRules(outbound) {
   if (st.ip) r.push({ type: 'field', ip: sel().map((t) => 'ext:aegis-ip.dat:' + t), outboundTag: outbound });
   return r.map((o) => JSON.stringify(o)).join(',\n');
 }
-function xrayDnsJson(direct) {
+function xrayDnsJson(direct, proxy = false) {
   const d = dnsInfo();
   if (!d) return '';
+  if (proxy) {
+    const servers = [];
+    if (st.dom && st.xray === 'ext' && sel().length) {
+      servers.push({ address: d.v4[0], domains: sel().map((t) => 'ext:aegis-site.dat:' + t), skipFallback: true });
+    }
+    servers.push(...RU_DNS);
+    return JSON.stringify({ dns: { servers } }, null, 2);
+  }
   const servers = [];
   if (direct && st.dom && st.xray === 'ext') {
     servers.push({ address: RU_DNS[0], domains: sel().map((t) => 'ext:aegis-site.dat:' + t) });
@@ -1370,25 +1619,56 @@ function xrayDnsJson(direct) {
 }
 function mihomoYaml(action) {
   const direct = action === 'DIRECT';
+  const proxy = action === 'PROXY';
   const d = dnsInfo();
   const blocks = [];
+  const cur = sel();
+  const slugs = (cur.length === 2 && cur.includes('geoblock') && cur.includes('rkn')) ? ['bypass'] : cur;
   if (d) {
-    const dnsLines = [
-      'dns:',
-      '  enable: true',
-      '  nameserver:',
-      ...d.v4.map((ip) => '    - ' + ip),
-    ];
-    if (direct && st.dom) {
-      dnsLines.push('  nameserver-policy:');
-      for (const t of sel()) {
-        dnsLines.push("    'rule-set:aegis-" + t + "-domain': [" + RU_DNS.join(', ') + ']');
+    if (proxy) {
+      const dnsLines = [
+        'dns:',
+        '  enable: true',
+        '  respect-rules: true',
+        '  default-nameserver:',
+        ...RU_DNS.map((ip) => '    - ' + ip),
+        '  proxy-server-nameserver:',
+        ...RU_DNS.map((ip) => '    - ' + ip),
+        '  nameserver:',
+        ...RU_DNS.map((ip) => '    - ' + ip),
+      ];
+      if (st.dom && slugs.length) {
+        dnsLines.push('  nameserver-policy:');
+        for (const t of slugs) {
+          dnsLines.push("    'rule-set:aegis-" + t + "-domain': [" + d.doh + ']');
+        }
       }
+      blocks.push(dnsLines.join('\n'));
+    } else {
+      const dnsLines = [
+        'dns:',
+        '  enable: true',
+        '  nameserver:',
+        ...d.v4.map((ip) => '    - ' + ip),
+      ];
+      if (direct && st.dom) {
+        dnsLines.push('  nameserver-policy:');
+        for (const t of slugs) {
+          dnsLines.push("    'rule-set:aegis-" + t + "-domain': [" + RU_DNS.join(', ') + ']');
+        }
+      }
+      blocks.push(dnsLines.join('\n'));
     }
-    blocks.push(dnsLines.join('\n'));
   }
   const prov = [], rules = [];
-  for (const t of sel()) {
+  if (proxy && d) {
+    for (const ip of d.v4) rules.push('  - IP-CIDR,' + ip + '/32,PROXY,no-resolve');
+    try {
+      const dohHost = new URL(d.doh).hostname;
+      if (dohHost) rules.push('  - DOMAIN,' + dohHost + ',PROXY');
+    } catch (e) { /* ignore */ }
+  }
+  for (const t of slugs) {
     for (const [kind, beh] of [['domain', 'domain'], ['ip', 'ipcidr']]) {
       if ((kind === 'domain' && !st.dom) || (kind === 'ip' && !st.ip)) continue;
       const name = 'aegis-' + t + '-' + kind;
@@ -1398,7 +1678,7 @@ function mihomoYaml(action) {
     }
   }
   blocks.push('rule-providers:\n' + prov.join('\n'));
-  blocks.push('rules:\n' + rules.join('\n') + '\n  # ...дальше ваши правила');
+  blocks.push('rules:\n' + rules.join('\n') + (proxy ? '\n  - MATCH,DIRECT' : '\n  # ...дальше ваши правила'));
   return blocks.join('\n\n');
 }
 // Async parts go into a display:contents box, so they line up in the step like its other parts.
@@ -1733,7 +2013,8 @@ function switchCorePreserveKeys(targetPlat, targetApp, targetFlavor, targetModeK
   }
   else if (targetModeKey === 'openwrt-xray') cfgState.openwrtXrayMode = 'full';
   else if (targetModeKey === 'podkop') cfgState.podkopMode = 'full';
-  if (!APPS[st.app].acts.includes(st.act)) st.act = APPS[st.app].acts[0];
+  if (!appSupportedActs(st.app, st.mode).includes(st.act)) st.act = defaultActFor(st.app, st.mode);
+  if (st.app === 'wg' && st.act === 'proxy') st.wg = 'compact';
   cfgState.activeTab = 0;
   render();
 }
@@ -2231,7 +2512,9 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
             : '1. Вставьте команду в Терминал: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).');
         const step2Text = cfgState.xkeenOs === 'ssh'
           ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
-          : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).';
+          : (st.act === 'proxy'
+            ? '2. Скрипт проверит ключ, настроит роутер и сверит прямой канал + обход с этого ПК (автооткат за 180 сек).'
+            : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).');
         const microSteps = el('div', { class: 'ae-cfg__lazy-steps' },
           el('p', { class: 'ae-cfg__lazy-prereq' },
             el('b', {}, prereqLead),
@@ -3139,7 +3422,10 @@ function buildConfiguratorPanel(kind, my) {
   }
 
   if (kind === 'wg') {
-    const f = 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
+    const proxy = st.act === 'proxy';
+    const f = proxy
+      ? 'wireguard/' + combo() + '-proxy-ips.txt'
+      : 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
     const isLinuxRouter = st.plat === 'router' || st.plat === 'linux';
     let allowedLine = null;
     let fetchFailed = false;
@@ -3241,7 +3527,9 @@ function buildConfiguratorPanel(kind, my) {
       const dnsList = d ? d.v4 : [];
       const extras = fileErr ? [al('warning', 'warn', 'Ошибка чтения файла:', fileErr)] : [];
       if (cfgState.wgConf.trim()) {
-        const merged = cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, dnsList, isLinuxRouter);
+        const merged = proxy
+          ? cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, { act: 'proxy', dns: st.dns, dnsProviders: DNS_PROVIDERS, isLinuxRouter })
+          : cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, dnsList, isLinuxRouter);
         if (!merged.ok) {
           outBox.replaceChildren(
             ...extras,
@@ -3266,14 +3554,18 @@ function buildConfiguratorPanel(kind, my) {
           ].filter(Boolean),
         );
       } else {
-        const skel = cfg.buildWireGuardSkeleton(allowedLine, dnsList, isLinuxRouter);
+        const skel = proxy
+          ? cfg.buildWireGuardSkeleton(allowedLine, { act: 'proxy', dns: st.dns, dnsProviders: DNS_PROVIDERS, isLinuxRouter: false })
+          : cfg.buildWireGuardSkeleton(allowedLine, dnsList, isLinuxRouter);
         const fname = skel.filename || 'aegis-wg-template.conf';
         const dlSkel = el('button', { type: 'button', class: 'ga-btn ga-btn--primary' }, icon('download'), 'Скачать шаблон .conf');
         dlSkel.addEventListener('click', () => downloadTextFile(fname, skel.content, skel.mime || 'text/plain;charset=utf-8'));
         outBox.replaceChildren(
           ...[
             ...extras,
-            el('p', { class: 'gx-hint' }, 'Вставьте или загрузите свой .conf — заменим только AllowedIPs и DNS.'),
+            el('p', { class: 'gx-hint' }, proxy
+              ? 'Вставьте или загрузите свой .conf — подставим в AllowedIPs только подсети обхода и DNS.'
+              : 'Вставьте или загрузите свой .conf — заменим только AllowedIPs и DNS.'),
             el('div', { class: 'ae-cfg__dl' }, dlSkel, dl(f)),
             el('div', { class: 'ae-cfg__preview' }, code(skel.content)),
           ].filter(Boolean),
@@ -3289,11 +3581,16 @@ function buildConfiguratorPanel(kind, my) {
 }
 
 function singBoxSrsUrls(lists, dom = true, ip = true) {
-  const clean = LIST_KEYS.filter((k) => lists.includes(k));
-  const key = clean.join('_');
-  const slugs = key === 'yandex_ru-services_vk_whitelist'
-    ? ['runet']
-    : (key === 'yandex_ru-services_vk' ? ['ru-core'] : clean);
+  const bypassLists = BYPASS_LIST_KEYS.filter((k) => lists.includes(k));
+  const slugs = bypassLists.length
+    ? (bypassLists.length === 2 ? ['bypass'] : bypassLists)
+    : (() => {
+      const clean = LIST_KEYS.filter((k) => lists.includes(k));
+      const key = clean.join('_');
+      return key === 'yandex_ru-services_vk_whitelist'
+        ? ['runet']
+        : (key === 'yandex_ru-services_vk' ? ['ru-core'] : clean);
+    })();
   const urls = [];
   for (const slug of slugs) {
     if (dom) urls.push(PUB + 'sing-box/geosite-aegis-' + slug + '.srs');
@@ -3302,6 +3599,15 @@ function singBoxSrsUrls(lists, dom = true, ip = true) {
   return urls;
 }
 function matchCanonicalPreset(lists = sel(), act = st.act) {
+  const isBypassLists = lists.some((k) => BYPASS_LIST_KEYS.includes(k));
+  if (isBypassLists) {
+    if (act !== 'proxy') return null;
+    const key = BYPASS_LIST_KEYS.filter((k) => lists.includes(k)).join('_');
+    if (key === 'geoblock') return 'geoblock';
+    if (key === 'geoblock_rkn') return 'bypass';
+    if (key === 'rkn') return 'rkn';
+    return null;
+  }
   const key = LIST_KEYS.filter((k) => lists.includes(k)).join('_');
   if (act === 'direct') {
     if (key === 'yandex_ru-services_vk_whitelist') return 'runet';
@@ -3315,6 +3621,14 @@ function matchCanonicalPreset(lists = sel(), act = st.act) {
   return null;
 }
 function v2rayaRelPath(lists = sel(), act = st.act) {
+  const isBypassLists = lists.some((k) => BYPASS_LIST_KEYS.includes(k));
+  if (isBypassLists) {
+    const clean = BYPASS_LIST_KEYS.filter((k) => lists.includes(k));
+    if (clean.includes('rkn')) {
+      return 'presets/v2raya/' + (clean.length === 2 ? 'bypass' : 'rkn') + '-ext-proxy.txt';
+    }
+    return 'v2raya/geoblock-' + act + '.txt';
+  }
   const slug = matchCanonicalPreset(lists, act);
   if (slug === 'runet') return 'presets/v2raya/runet-direct.txt';
   if (slug === 'ru-core') return 'presets/v2raya/ru-core-direct.txt';
@@ -3326,6 +3640,8 @@ function v2rayaRelPath(lists = sel(), act = st.act) {
 }
 function permanentUrlsForCurrentState() {
   const lists = sel();
+  const proxy = st.act === 'proxy';
+  const isBpGroup = st.mode === 'bypass';
   if (!lists.length || st.app === 'goinst') return [];
   const slug = matchCanonicalPreset(lists, st.act);
   const rows = [];
@@ -3342,16 +3658,26 @@ function permanentUrlsForCurrentState() {
 
   switch (st.app) {
     case 'xkeen':
-      if (slug && slug !== 'block-ru') push('05_routing.json (' + slug + ')', PUB + 'presets/xkeen/' + slug + '-05_routing.json');
-      push('03_inbounds.json (' + st.xkeenInbound + ')', PUB + 'presets/xkeen/03_inbounds-' + st.xkeenInbound + '.json');
-      if (slug === 'runet' && st.dns === 'cf') push('02_dns.json (Cloudflare)', PUB + 'presets/xkeen/runet-02_dns-cf.json');
-      else if (slug === 'runet' && st.dns === 'gg') push('02_dns.json (Google)', PUB + 'presets/xkeen/runet-02_dns-gg.json');
-      if (st.xray === 'ext') push('xkeen.json', PUB + 'presets/xkeen/xkeen.json');
-      pushDat();
+      if (isBpGroup && proxy) {
+        if (slug === 'geoblock' || slug === 'bypass') push('05_routing.json (' + slug + ')', PUB + 'presets/xkeen/' + slug + '-05_routing.json');
+        push('03_inbounds.json (' + st.xkeenInbound + ')', PUB + 'presets/xkeen/03_inbounds-' + st.xkeenInbound + '.json');
+        if (st.dns === 'cf') push('02_dns.json (Cloudflare · обход)', PUB + 'presets/xkeen/bypass-02_dns-cf.json');
+        else if (st.dns === 'gg') push('02_dns.json (Google · обход)', PUB + 'presets/xkeen/bypass-02_dns-gg.json');
+        if (st.xray === 'ext') push('xkeen.json', PUB + 'presets/xkeen/xkeen.json');
+        pushDat();
+      } else {
+        if (slug && slug !== 'block-ru') push('05_routing.json (' + slug + ')', PUB + 'presets/xkeen/' + slug + '-05_routing.json');
+        push('03_inbounds.json (' + st.xkeenInbound + ')', PUB + 'presets/xkeen/03_inbounds-' + st.xkeenInbound + '.json');
+        if (slug === 'runet' && st.dns === 'cf') push('02_dns.json (Cloudflare)', PUB + 'presets/xkeen/runet-02_dns-cf.json');
+        else if (slug === 'runet' && st.dns === 'gg') push('02_dns.json (Google)', PUB + 'presets/xkeen/runet-02_dns-gg.json');
+        if (st.xray === 'ext') push('xkeen.json', PUB + 'presets/xkeen/xkeen.json');
+        pushDat();
+      }
       break;
     case 'openwrt-xray':
     case 'xray':
-      if (slug === 'runet') push('routing.json (runet)', PUB + 'presets/xray/runet-routing.json');
+      if (slug === 'geoblock' || slug === 'bypass') push('routing.json (' + slug + ')', PUB + 'presets/xray/' + slug + '-routing.json');
+      else if (slug === 'runet') push('routing.json (runet)', PUB + 'presets/xray/runet-routing.json');
       else if (slug === 'whitelist') push('routing.json (whitelist)', PUB + 'presets/xray/whitelist-routing.json');
       pushDat();
       break;
@@ -3363,14 +3689,21 @@ function permanentUrlsForCurrentState() {
       push('aegis-update.sh', PUB + 'scripts/aegis-update.sh');
       break;
     case 'v2raya':
-      push('RoutingA (URL 24 ч)', PUB + v2rayaRelPath(lists, st.act));
-      if (slug === 'runet') push('RoutingA (ext: .dat)', PUB + 'presets/v2raya/runet-ext-direct.txt');
+      if (lists.includes('rkn')) {
+        if (proxy && (slug === 'rkn' || slug === 'bypass')) {
+          push('RoutingA (ext: .dat)', PUB + 'presets/v2raya/' + slug + '-ext-proxy.txt');
+        }
+      } else {
+        push('RoutingA (URL 24 ч)', PUB + v2rayaRelPath(lists, st.act));
+        if (slug === 'geoblock') push('RoutingA (ext: .dat)', PUB + 'presets/v2raya/geoblock-ext-proxy.txt');
+        else if (slug === 'runet') push('RoutingA (ext: .dat)', PUB + 'presets/v2raya/runet-ext-direct.txt');
+      }
       pushDat();
       break;
     case 'podkop':
     case 'hiddify':
     case 'karing': {
-      if (slug && ['runet', 'ru-core', 'whitelist', 'block-vk'].includes(slug)) {
+      if (slug && ['runet', 'ru-core', 'whitelist', 'block-vk', 'geoblock', 'bypass'].includes(slug)) {
         push('sing-box rules (' + slug + ')', PUB + 'presets/sing-box/' + slug + '-rules.json');
       }
       const useDom = DOMIP.includes(st.app) ? st.dom : true;
@@ -3382,26 +3715,38 @@ function permanentUrlsForCurrentState() {
     }
     case 'mihomo':
     case 'xkeen-mihomo':
-      if (slug && ['runet', 'ru-core', 'whitelist', 'block-vk'].includes(slug)) {
+      if (slug && ['runet', 'ru-core', 'whitelist', 'block-vk', 'geoblock', 'bypass'].includes(slug)) {
         push('mihomo rules (' + slug + ')', PUB + 'presets/mihomo/' + slug + '-rules.yaml');
       }
-      if (slug === 'runet') {
-        if (st.dom) push('runet-domain.txt', PUB + 'mihomo/runet-domain.txt');
-        if (st.ip) push('runet-ip.txt', PUB + 'mihomo/runet-ip.txt');
-      } else if (slug === 'ru-core') {
-        if (st.dom) push('ru-core-domain.txt', PUB + 'mihomo/ru-core-domain.txt');
-        if (st.ip) push('ru-core-ip.txt', PUB + 'mihomo/ru-core-ip.txt');
+      if (isBpGroup) {
+        const mSlug = bypassBundleSlug(lists);
+        if (mSlug) {
+          if (st.dom) push(mSlug + '-domain.txt', PUB + 'mihomo/' + mSlug + '-domain.txt');
+          if (st.ip) push(mSlug + '-ip.txt', PUB + 'mihomo/' + mSlug + '-ip.txt');
+        }
       } else {
-        for (const t of lists) {
-          if (st.dom) push(t + '-domain.txt', PUB + 'mihomo/' + t + '-domain.txt');
-          if (st.ip) push(t + '-ip.txt', PUB + 'mihomo/' + t + '-ip.txt');
+        const key = LIST_KEYS.filter((k) => lists.includes(k)).join('_');
+        if (key === 'yandex_ru-services_vk_whitelist') {
+          if (st.dom) push('runet-domain.txt', PUB + 'mihomo/runet-domain.txt');
+          if (st.ip) push('runet-ip.txt', PUB + 'mihomo/runet-ip.txt');
+        } else if (key === 'yandex_ru-services_vk') {
+          if (st.dom) push('ru-core-domain.txt', PUB + 'mihomo/ru-core-domain.txt');
+          if (st.ip) push('ru-core-ip.txt', PUB + 'mihomo/ru-core-ip.txt');
+        } else {
+          for (const t of lists) {
+            if (st.dom) push(t + '-domain.txt', PUB + 'mihomo/' + t + '-domain.txt');
+            if (st.ip) push(t + '-ip.txt', PUB + 'mihomo/' + t + '-ip.txt');
+          }
         }
       }
       break;
     case 'happ':
     case 'incy': {
       let presetFile = null;
-      if (slug === 'runet' && st.dns === 'cf') presetFile = 'presets/happ/runet-direct.json';
+      if (slug === 'geoblock' && st.dns === 'cf') presetFile = 'presets/happ/geoblock-proxy.json';
+      else if (slug === 'geoblock' && st.dns === 'gg') presetFile = 'presets/happ/geoblock-proxy-gg.json';
+      else if (slug === 'bypass' && st.dns === 'cf') presetFile = 'presets/happ/bypass-proxy.json';
+      else if (slug === 'runet' && st.dns === 'cf') presetFile = 'presets/happ/runet-direct.json';
       else if (slug === 'runet' && st.dns === 'gg') presetFile = 'presets/happ/runet-direct-gg.json';
       else if (slug === 'ru-core' && st.dns === 'cf') presetFile = 'presets/happ/ru-core-direct.json';
       else if (slug === 'whitelist' && st.dns === 'cf') presetFile = 'presets/happ/whitelist-direct.json';
@@ -3419,13 +3764,18 @@ function permanentUrlsForCurrentState() {
       for (const t of lists) push(t + '.json', PUB + 'amnezia/' + t + '.json');
       break;
     case 'wg': {
-      let presetWg = null;
-      if (slug === 'runet') presetWg = st.wg === 'full' ? 'presets/wireguard/runet-allowedips-full.txt' : 'presets/wireguard/runet-allowedips.txt';
-      else if (slug === 'ru-core' && st.wg === 'compact') presetWg = 'presets/wireguard/ru-core-allowedips.txt';
-      else if (slug === 'whitelist' && st.wg === 'compact') presetWg = 'presets/wireguard/whitelist-allowedips.txt';
-      const dynWg = 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
-      if (presetWg) push('AllowedIPs (' + slug + ')', PUB + presetWg);
-      push('AllowedIPs (' + st.wg + ')', PUB + dynWg);
+      if (proxy) {
+        if (slug === 'geoblock' || slug === 'bypass') push('AllowedIPs (' + slug + ')', PUB + 'presets/wireguard/' + slug + '-proxy-ips.txt');
+        push('AllowedIPs (через VPN)', PUB + 'wireguard/' + combo() + '-proxy-ips.txt');
+      } else {
+        let presetWg = null;
+        if (slug === 'runet') presetWg = st.wg === 'full' ? 'presets/wireguard/runet-allowedips-full.txt' : 'presets/wireguard/runet-allowedips.txt';
+        else if (slug === 'ru-core' && st.wg === 'compact') presetWg = 'presets/wireguard/ru-core-allowedips.txt';
+        else if (slug === 'whitelist' && st.wg === 'compact') presetWg = 'presets/wireguard/whitelist-allowedips.txt';
+        const dynWg = 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
+        if (presetWg) push('AllowedIPs (' + slug + ')', PUB + presetWg);
+        push('AllowedIPs (' + st.wg + ')', PUB + dynWg);
+      }
       break;
     }
   }
@@ -3534,6 +3884,34 @@ const PRESETS_HUB_CATS = [
       ['RoscomVPN · короткий', 'presets/wireguard/whitelist-allowedips.txt'],
     ],
   },
+  {
+    id: 'bypass',
+    label: 'Только обход',
+    desc: 'Постоянные ссылки для режима «Только обход в VPN» (популярные сервисы, ИИ и реестр РКН — всё остальное и рунет напрямую).',
+    rows: [
+      ['XKeen · 05_routing (популярные и ИИ)', 'presets/xkeen/geoblock-05_routing.json'],
+      ['XKeen · 05_routing (всё + РКН)', 'presets/xkeen/bypass-05_routing.json'],
+      ['XKeen · 02_dns (Cloudflare · обход)', 'presets/xkeen/bypass-02_dns-cf.json'],
+      ['XKeen · 02_dns (Google · обход)', 'presets/xkeen/bypass-02_dns-gg.json'],
+      ['Mihomo · популярные и ИИ (.yaml)', 'presets/mihomo/geoblock-rules.yaml'],
+      ['Mihomo · всё + РКН (.yaml)', 'presets/mihomo/bypass-rules.yaml'],
+      ['Mihomo · домены обхода (.txt)', 'mihomo/bypass-domain.txt'],
+      ['Mihomo · IP обхода (.txt)', 'mihomo/bypass-ip.txt'],
+      ['Sing-box · geosite обхода (.srs)', 'sing-box/geosite-aegis-bypass.srs'],
+      ['Sing-box · geoip обхода (.srs)', 'sing-box/geoip-aegis-bypass.srs'],
+      ['Sing-box · популярные и ИИ (.json)', 'presets/sing-box/geoblock-rules.json'],
+      ['Sing-box · всё + РКН (.json)', 'presets/sing-box/bypass-rules.json'],
+      ['Happ / INCY · популярные и ИИ', 'presets/happ/geoblock-proxy.json'],
+      ['Happ / INCY · популярные (Google DNS)', 'presets/happ/geoblock-proxy-gg.json'],
+      ['Happ / INCY · всё + РКН', 'presets/happ/bypass-proxy.json'],
+      ['Xray · популярные и ИИ (.json)', 'presets/xray/geoblock-routing.json'],
+      ['Xray · всё + РКН (.json)', 'presets/xray/bypass-routing.json'],
+      ['v2rayA · популярные и ИИ (URL)', 'v2raya/geoblock-proxy.txt'],
+      ['v2rayA · всё + РКН (ext: .dat)', 'presets/v2raya/bypass-ext-proxy.txt'],
+      ['WireGuard · популярные и ИИ', 'presets/wireguard/geoblock-proxy-ips.txt'],
+      ['WireGuard · всё + РКН', 'presets/wireguard/bypass-proxy-ips.txt'],
+    ],
+  },
 ];
 let hubActiveCat = 0;
 function buildPresetsHub() {
@@ -3600,40 +3978,49 @@ function renderOut() {
   const my = ++gen;
   const o = $('out');
   const app = APPS[st.app];
+  const proxy = st.act === 'proxy';
   const direct = st.act === 'direct';
   const d = dnsInfo();
-  const names = joinRu(sel().map((t) => NOM[t]));
-  const namesGen = joinRu(sel().map((t) => GEN[t]));
-  const Names = names.charAt(0).toUpperCase() + names.slice(1);
+  const curLists = sel();
+  const names = joinRu(curLists.map((t) => ALL_NOM[t]));
+  const namesGen = joinRu(curLists.map((t) => ALL_GEN[t]));
+  const Names = names ? names.charAt(0).toUpperCase() + names.slice(1) : '';
   const dnsTag = st.app === 'goinst' ? '' : (d ? ' · DNS ' + d.label : ' · без смены DNS');
   const headLbl = appHeadingLabel();
+  const actSub = proxy ? 'через VPN, остальное напрямую' : (direct ? 'напрямую, мимо VPN' : 'блокировать');
+  const actJump = proxy ? 'через VPN' : (direct ? 'напрямую' : 'блокировать');
   $('res-h').textContent = 'Правила для ' + headLbl;
   $('res-ic').className = iconCls(st.plat === 'router' ? 'nodes' : (app.side === 's' ? 'server' : 'phone'), true);
-  $('res-sub').textContent = (sel().length ? Names : 'Списки не выбраны') + ' · ' + (direct ? 'напрямую, мимо VPN' : 'блокировать') + dnsTag;
-  $('jump-sub').textContent = headLbl + ' · ' + (sel().length ? Names : '—') + ' · ' + (direct ? 'напрямую' : 'блокировать');
+  $('res-sub').textContent = (curLists.length ? Names : 'Списки не выбраны') + ' · ' + actSub + dnsTag;
+  $('jump-sub').textContent = headLbl + ' · ' + (curLists.length ? Names : '—') + ' · ' + actJump;
   resEmpty = true;
-  if (!st.lists.length) { o.replaceChildren(al('plain', 'info', 'Выберите хотя бы один список.')); updateJump(); return; }
+  if (!curLists.length) { o.replaceChildren(al('plain', 'info', 'Выберите хотя бы один список.')); updateJump(); return; }
   if (DOMIP.includes(st.app) && !st.dom && !st.ip) {
     o.replaceChildren(al('plain', 'info', 'Выберите доменами, сетями или и то и другое.')); updateJump(); return;
   }
   resEmpty = st.app === 'goinst';  // goInstaller has no rules yet («Готовится»): no «Правила готовы» bar
-  const outcome = direct
-    ? 'Сайты и подсети ' + namesGen + ' пойдут напрямую (мимо VPN), остальной интернет — через VPN.'
-    : 'Сайты и подсети ' + namesGen + ' не откроются на этом устройстве вовсе — ни через VPN, ни мимо.';
+  const outcome = proxy
+    ? 'Только сайты и подсети ' + namesGen + ' пойдут через VPN, остальной интернет — напрямую.'
+    : (direct
+      ? 'Сайты и подсети ' + namesGen + ' пойдут напрямую (мимо VPN), остальной интернет — через VPN.'
+      : 'Сайты и подсети ' + namesGen + ' не откроются на этом устройстве вовсе — ни через VPN, ни мимо.');
   const ok = (t) => al('success', 'check', t);
   // В профиле по строке на список — люди принимают это за «мало доменов».
-  const etc = sel().length > 1 ? ' и т. п.' : '';
-  const CATS = 'В профиле — по строке на список в доменах (geosite:' + sel()[0] + etc + ') и в адресах (geoip:' + sel()[0] + etc +
+  const etc = curLists.length > 1 ? ' и т. п.' : '';
+  const CATS = 'В профиле — по строке на список в доменах (geosite:' + curLists[0] + etc + ') и в адресах (geoip:' + curLists[0] + etc +
     '): это не отдельные домены, а категории из наших файлов, в каждой — все домены или сети списка.';
   const replaceWarn = (what) => al('warning', 'warn', 'Импорт заменит ' + what + '.', 'Прежний профиль можно вернуть в списке профилей приложения.');
   const profileDnsNote = d
-    ? (direct
-      ? 'DNS уже в профиле: Яндекс ' + RU_DNS[0] + ' для выбранных списков и ' + d.label + ' ' + d.v4[0] + ' для остального трафика.'
-      : 'DNS уже в профиле: ' + d.label + ' ' + d.v4[0] + ' через VPN.')
+    ? (proxy
+      ? 'DNS уже в профиле: ' + d.label + ' ' + d.v4[0] + ' (через VPN) для выбранных списков и Яндекс ' + RU_DNS[0] + ' напрямую для всего остального.'
+      : (direct
+        ? 'DNS уже в профиле: Яндекс ' + RU_DNS[0] + ' для выбранных списков и ' + d.label + ' ' + d.v4[0] + ' для остального трафика.'
+        : 'DNS уже в профиле: ' + d.label + ' ' + d.v4[0] + ' через VPN.'))
     : 'Текущие настройки DNS приложения не меняются.';
   const warns = [], pre = [], notes = [], more = [];
   let list = null, src = null;
   const cfg = getCfg();
+  const rknRamNote = () => al('plain', 'info', 'Реестр РКН (~80 тыс. доменов):', 'на роутерах со 128 МБ RAM большая база требует больше памяти — если сервис перезапускается по нехватке RAM, оставьте только «Популярные сервисы и ИИ».');
 
   switch (st.app) {
     case 'xkeen': {
@@ -3643,10 +4030,11 @@ function renderOut() {
       if (panel) {
         pre.push(panel);
       } else {
-        const ob = direct ? 'direct' : 'block';
+        const ob = proxy ? 'proxy' : (direct ? 'direct' : 'block');
         warns.push(al('plain', 'info', 'Конфигуратор файлов недоступен:', 'ниже — правила Xray и загрузка .dat вручную.'));
         pre.push(code(xrayRules(ob)));
       }
+      if (curLists.includes('rkn')) warns.push(rknRamNote());
       if (isLazy) {
         list = null;
         notes.push(ok(outcome));
@@ -3695,8 +4083,9 @@ function renderOut() {
       if (panel) {
         pre.push(panel);
       } else {
-        pre.push(code(mihomoYaml(direct ? 'DIRECT' : 'REJECT')));
+        pre.push(code(mihomoYaml(proxy ? 'PROXY' : (direct ? 'DIRECT' : 'REJECT'))));
       }
+      if (curLists.includes('rkn')) warns.push(rknRamNote());
       if (isLazy) {
         list = null;
       } else if (st.xkeenMihomo === 'openwrt') {
@@ -3727,6 +4116,7 @@ function renderOut() {
         btns: cfgState.openwrtXrayMode === 'rules' && owrtUpdaterBtn ? [owrtUpdaterBtn] : null,
         code: owrtCronCmd,
       } : null;
+      if (curLists.includes('rkn')) warns.push(rknRamNote());
       if (cfg) {
         pre.push(cfgSeg('Режим OpenWrt Xray', [
           ['full', 'Готовый config.json'],
@@ -3745,34 +4135,43 @@ function renderOut() {
           owrtCronStep,
         );
       } else {
-        const ob = direct ? 'direct' : 'block';
-        const xraySplit = direct && hasSplitDns();
+        const ob = proxy ? 'proxy' : (direct ? 'direct' : 'block');
+        const xraySplit = (direct || proxy) && hasSplitDns();
         const dnsStep = d ? {
           t: 'Укажите DNS в PassWall2 / Xray (или добавьте блок "dns" в /etc/xray/config.json):',
-          kv: xraySplit
-            ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
-            : [['Удалённый DNS (VPN)', d.v4.join(', '), true]],
+          kv: proxy && xraySplit
+            ? [['Удалённый DNS (VPN · обход)', d.v4.join(', '), true], ['Прямой DNS (остальное)', RU_DNS[0], true]]
+            : (direct && xraySplit
+              ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
+              : [['Удалённый DNS (VPN)', d.v4.join(', '), true]]),
           node: el('details', { class: 'ae-full' },
             el('summary', {}, 'Блок "dns" для config.json'),
-            code(xrayDnsJson(direct))),
+            code(xrayDnsJson(direct, proxy))),
         } : null;
         if (st.xray === 'ext') {
           const urlRows = [];
           if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
           if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
+          const ruleCode = proxy
+            ? xrayRules('proxy') + ',\n' + JSON.stringify({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' })
+            : xrayRules(ob);
           list = steps(
             { t: 'Положите файлы geo в /usr/share/xray/ на роутере OpenWrt:',
               btns: [st.dom ? dl('xray/aegis-site.dat') : null, st.ip ? dl('xray/aegis-ip.dat') : null],
               node: el('details', { class: 'ae-full' }, el('summary', {}, 'Прямые ссылки для uclient-fetch / curl'), kv(urlRows)) },
-            { t: 'Добавьте правило ' + (direct ? 'с выходом direct' : 'с выходом block') + ' в PassWall2 (Шунтирование / Shunt Rules) или /etc/xray/config.json выше прокси:',
-              code: xrayRules(ob) },
+            { t: proxy
+              ? 'Добавьте правило с выходом proxy в PassWall2 (Шунтирование) или /etc/xray/config.json, а общим выходом по умолчанию поставьте direct:'
+              : 'Добавьте правило ' + (direct ? 'с выходом direct' : 'с выходом block') + ' в PassWall2 (Шунтирование / Shunt Rules) или /etc/xray/config.json выше прокси:',
+              code: ruleCode },
             dnsStep,
             owrtCronStep,
           );
         } else {
           const box = asyncBox();
           list = steps(
-            { t: 'Вставьте правило в PassWall2 / Xray выше правила «всё в прокси»:', node: box },
+            { t: proxy
+              ? 'Вставьте правило с выходом proxy в PassWall2 / Xray, а общим выходом по умолчанию поставьте direct:'
+              : 'Вставьте правило в PassWall2 / Xray выше правила «всё в прокси»:', node: box },
             dnsStep,
           );
           inlineXray(box, ob, my);
@@ -3785,14 +4184,25 @@ function renderOut() {
     }
     case 'v2raya': {
       const isLinux = st.plat === 'linux';
-      pre.push(cfgSeg('Режим v2rayA (RoutingA)', [
-        ['inline', 'По ссылке URL (24 ч, без .dat)'],
-        ['ext', 'Файлы .dat (ext:)'],
-      ], st.xray, (v) => {
-        st.xray = v;
-        render();
-      }));
-      if (st.xray === 'inline') {
+      const hasRkn = curLists.includes('rkn');
+      const useUrl = st.xray === 'inline' && !hasRkn;
+      if (hasRkn) {
+        warns.push(al(
+          'plain',
+          'info',
+          'Для реестра РКН (~80 тыс. доменов) используется режим .dat (ext:):',
+          'текстовый файл RoutingA по URL был бы слишком велик для v2rayA. Ниже — компактный ext-пресет и файлы .dat; для списка «Популярные сервисы и ИИ» доступен режим URL (24 ч).',
+        ));
+      } else {
+        pre.push(cfgSeg('Режим v2rayA (RoutingA)', [
+          ['inline', 'По ссылке URL (24 ч, без .dat)'],
+          ['ext', 'Файлы .dat (ext:)'],
+        ], st.xray, (v) => {
+          st.xray = v;
+          render();
+        }));
+      }
+      if (useUrl) {
         const rel = v2rayaRelPath();
         const fullUrl = PUB + rel;
         if (!st.dom || !st.ip) {
@@ -3834,7 +4244,9 @@ function renderOut() {
           { t: 'В разделе Transparent Proxy выберите «Follow Rule Port» (на OpenWrt 128–256 МБ RAM файлы .dat не нужны).' },
           d ? {
             t: 'При необходимости задайте DNS (' + d.label + ') в настройках v2rayA:',
-            kv: [['Удалённый DNS', d.v4.join(', '), true], ['DoH', d.doh, true]],
+            kv: proxy
+              ? [['Удалённый DNS (VPN · обход)', d.v4.join(', '), true], ['Прямой DNS (остальное)', RU_DNS[0], true], ['DoH', d.doh, true]]
+              : [['Удалённый DNS', d.v4.join(', '), true], ['DoH', d.doh, true]],
           } : null,
         );
       } else {
@@ -3842,11 +4254,12 @@ function renderOut() {
         const updaterPath = isLinux ? '/usr/local/bin/aegis-v2raya-update.sh' : '/usr/bin/aegis-v2raya-update.sh';
         const v2Res = cfg && typeof cfg.buildV2rayARules === 'function'
           ? cfg.buildV2rayARules({
-            lists: sel(),
+            lists: curLists,
             act: st.act,
             dom: st.dom,
             ip: st.ip,
             dns: st.dns,
+            dnsProviders: DNS_PROVIDERS,
             ruDns: RU_DNS,
             mode: 'ext',
             platform: isLinux ? 'linux' : 'openwrt',
@@ -3854,9 +4267,9 @@ function renderOut() {
           })
           : null;
         const v2Content = v2Res ? v2Res.content : [
-          'default: proxy',
-          st.dom ? 'domain(' + sel().map((t) => 'ext:"aegis-site.dat:' + t + '"').join(', ') + ') -> ' + st.act : null,
-          st.ip ? 'ip(' + sel().map((t) => 'ext:"aegis-ip.dat:' + t + '"').join(', ') + ') -> ' + st.act : null,
+          proxy ? 'default: direct' : 'default: proxy',
+          st.dom ? 'domain(' + curLists.map((t) => 'ext:"aegis-site.dat:' + t + '"').join(', ') + ') -> ' + st.act : null,
+          st.ip ? 'ip(' + curLists.map((t) => 'ext:"aegis-ip.dat:' + t + '"').join(', ') + ') -> ' + st.act : null,
         ].filter(Boolean).join('\n');
         const v2CronCmd = isLinux
           ? 'chmod +x ' + updaterPath + '\n# добавьте в crontab -e:\n' + CRON.m + ' ' + CRON.h + ' * * * ' + updaterPath
@@ -3864,18 +4277,21 @@ function renderOut() {
         const urlRows = [];
         if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
         if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
+        const extPresetSlug = proxy ? matchCanonicalPreset(curLists, 'proxy') : null;
+        const extPresetUrl = extPresetSlug ? PUB + 'presets/v2raya/' + extPresetSlug + '-ext-proxy.txt' : null;
         list = steps(
           { t: 'Скачайте файлы geo в ' + datDir + ':',
             btns: [st.dom ? dl('xray/aegis-site.dat') : null, st.ip ? dl('xray/aegis-ip.dat') : null],
             node: el('details', { class: 'ae-full' }, el('summary', {}, 'Ссылки на файлы .dat'), kv(urlRows)) },
-          { t: 'В веб-панели v2rayA (порт 2017) откройте Настройки → RoutingA и вставьте правила:',
+          { t: 'В веб-панели v2rayA (порт 2017) откройте Настройки → RoutingA и вставьте правила' + (extPresetUrl ? ' (или укажите ссылку на готовый ext-пресет):' : ':'),
+            kv: extPresetUrl ? [['URL ext-пресета RoutingA', extPresetUrl, true]] : null,
             btns: [cfgDownloadBtn('aegis-routinga.txt', v2Content, 'text/plain;charset=utf-8', false)],
             code: v2Content },
           { t: 'Автообновление .dat раз в сутки (проверяет SHA-256 и перезапускает v2raya):',
             btns: v2Res && v2Res.updaterContent ? [cfgDownloadBtn(v2Res.updaterFilename || 'aegis-v2raya-update.sh', v2Res.updaterContent, 'text/x-shellscript;charset=utf-8', false)] : null,
             code: v2CronCmd },
         );
-        notes.push(al('plain', 'info', 'Экономия RAM:', 'при работе с .dat на роутере задайте V2RAY_CONF_GEOLOADER="memconservative" — или выберите режим URL (24 ч) без .dat.'));
+        notes.push(al('plain', 'info', 'Экономия RAM:', 'при работе с .dat на роутере задайте V2RAY_CONF_GEOLOADER="memconservative"' + (hasRkn ? '.' : ' — или выберите режим URL (24 ч) без .dat.')));
       }
       notes.push(ok(outcome));
       more.push(note('В режиме URL v2rayA сама скачивает текстовый файл RoutingA с GitHub раз в 24 часа и не хранит бинарные .dat в оперативной памяти.'));
@@ -3883,6 +4299,7 @@ function renderOut() {
       break;
     }
     case 'podkop': {
+      if (curLists.includes('rkn')) warns.push(rknRamNote());
       if (cfg) {
         pre.push(cfgSeg('Режим Podkop / HomeProxy', [
           ['rules', 'Ссылки .srs (Podkop / HomeProxy)'],
@@ -3899,28 +4316,36 @@ function renderOut() {
           { t: 'Проверьте конфиг и перезапустите sing-box по SSH (списки .srs обновляются сами раз в 24 ч):', code: 'sing-box check -c /etc/sing-box/config.json && /etc/init.d/sing-box restart' },
         );
       } else {
-        const srsUrls = singBoxSrsUrls(sel(), st.dom, st.ip);
+        const srsUrls = singBoxSrsUrls(curLists, st.dom, st.ip);
         const srsRows = srsUrls.map((u) => [u.split('/').pop(), u, true]);
         const podkopCron = 'echo "0 4 * * * /etc/init.d/podkop restart" >> /etc/crontabs/root\n/etc/init.d/cron enable && /etc/init.d/cron restart';
         list = steps(
           { t: 'Постоянные ссылки на бинарные наборы .srs (пересобираются на GitHub раз в сутки):',
             kv: srsRows,
             btns: srsUrls.length > 1 ? [copyBtn(srsUrls.length === 2 ? 'Копировать обе ссылки' : 'Копировать все ссылки', () => srsUrls.join('\n'), 'ga-btn ga-btn--tertiary ga-btn--sm')] : null },
-          { t: 'Podkop (LuCI): Службы → Podkop → Custom Rule-Sets → вставьте ссылки .srs и выберите действие «' + (direct ? 'Direct / мимо VPN' : 'Block / блокировать') + '».',
+          { t: proxy
+            ? 'Podkop (LuCI): Службы → Podkop → Custom Rule-Sets → вставьте ссылки .srs и выберите действие «Proxy / через VPN» (весь остальной трафик идёт напрямую).'
+            : 'Podkop (LuCI): Службы → Podkop → Custom Rule-Sets → вставьте ссылки .srs и выберите действие «' + (direct ? 'Direct / мимо VPN' : 'Block / блокировать') + '».',
             node: el('details', { class: 'ae-full' },
               el('summary', {}, 'Дополнительно: ночной перезапуск Podkop по cron'),
               code(podkopCron)) },
-          { t: 'HomeProxy (LuCI): Службы → HomeProxy → Routing Settings → Rule Set → Add: тип remote, формат binary (.srs), интервал 24h, выход ' + (direct ? 'direct-out' : 'block-out') + '.' },
+          { t: proxy
+            ? 'HomeProxy (LuCI): Службы → HomeProxy → Routing Settings → Rule Set → Add: тип remote, формат binary (.srs), интервал 24h, выход proxy-out (остальной трафик по умолчанию — direct-out).'
+            : 'HomeProxy (LuCI): Службы → HomeProxy → Routing Settings → Rule Set → Add: тип remote, формат binary (.srs), интервал 24h, выход ' + (direct ? 'direct-out' : 'block-out') + '.' },
           d ? {
-            t: 'DNS: укажите ' + d.label + ' для VPN' + (direct && st.dom ? ' и Яндекс DNS для прямого маршрута:' : ':'),
-            kv: direct && st.dom
-              ? [['Удалённый DNS (VPN)', d.doh, true], ['Прямой DNS (списки)', RU_DNS[0], true]]
+            t: proxy
+              ? 'DNS: укажите ' + d.label + ' (в туннеле) для списков обхода и Яндекс DNS напрямую для всего остального:'
+              : 'DNS: укажите ' + d.label + ' для VPN' + (direct && st.dom ? ' и Яндекс DNS для прямого маршрута:' : ':'),
+            kv: (proxy || direct) && st.dom
+              ? [['Удалённый DNS (VPN' + (proxy ? ' · обход' : '') + ')', d.doh, true], ['Прямой DNS (' + (proxy ? 'остальное' : 'списки') + ')', RU_DNS[0], true]]
               : [['Удалённый DNS (VPN)', d.doh, true]],
           } : null,
         );
       }
       notes.push(ok(outcome));
-      more.push(note('При выборе всех 4 списков или связки «Яндекс + сервисы + ВК» используются объединённые файлы geosite/geoip-aegis-runet.srs или ru-core.srs — всего 2 ссылки вместо 6–8.'));
+      more.push(note(st.mode === 'bypass'
+        ? 'При выборе обоих списков обхода используются объединённые файлы geosite/geoip-aegis-bypass.srs — всего 2 ссылки вместо 4.'
+        : 'При выборе всех 4 списков или связки «Яндекс + сервисы + ВК» используются объединённые файлы geosite/geoip-aegis-runet.srs или ru-core.srs — всего 2 ссылки вместо 6–8.'));
       src = { chip: 'по документации Podkop / HomeProxy', t: 'Формат бинарных rule-set (.srs), автообновление 24h и схема sing-box 1.14 — по документации sing-box, Podkop и HomeProxy.' };
       break;
     }
@@ -3943,16 +4368,18 @@ function renderOut() {
           { t: 'Запустите Xray: локальные прокси поднимутся на SOCKS5 127.0.0.1:10808 и HTTP 127.0.0.1:10809.' },
         );
       } else {
-        const ob = direct ? 'direct' : 'block';
-        const xraySplit = direct && hasSplitDns();
+        const ob = proxy ? 'proxy' : (direct ? 'direct' : 'block');
+        const xraySplit = (direct || proxy) && hasSplitDns();
         const dnsStep = d ? {
           t: 'Укажите DNS в настройках приложения (или добавьте блок "dns" в config.json):',
-          kv: xraySplit
-            ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
-            : [['Удалённый DNS (VPN)', d.v4.join(', '), true]],
+          kv: proxy && xraySplit
+            ? [['Удалённый DNS (VPN · обход)', d.v4.join(', '), true], ['Прямой DNS (остальное)', RU_DNS[0], true]]
+            : (direct && xraySplit
+              ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
+              : [['Удалённый DNS (VPN)', d.v4.join(', '), true]]),
           node: el('details', { class: 'ae-full' },
             el('summary', {}, 'Блок "dns" для config.json'),
-            code(xrayDnsJson(direct)),
+            code(xrayDnsJson(direct, proxy)),
             (xraySplit && st.xray === 'inline')
               ? el('p', { class: 'ae-note' }, 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo; в режиме «Правило целиком» укажите прямой DNS (77.88.8.8) в настройках приложения.')
               : null),
@@ -3961,19 +4388,26 @@ function renderOut() {
           const urlRows = [];
           if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
           if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
+          const ruleCode = proxy
+            ? xrayRules('proxy') + ',\n' + JSON.stringify({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' })
+            : xrayRules(ob);
           list = steps(
             { t: 'Скачайте файлы в папку ресурсов Xray (v2rayN — bin; v2rayNG — «Файлы ресурсов» → «Добавить URL»):',
               btns: [st.ip ? dl('xray/aegis-ip.dat') : null, st.dom ? dl('xray/aegis-site.dat') : null],
               node: el('details', { class: 'ae-full' }, el('summary', {}, 'Ссылки на файлы (для v2rayNG)'), kv(urlRows)) },
-            { t: 'Добавьте правило ' + (direct ? 'с выходом direct' : 'с выходом block (blackhole)') + ' выше правила «всё в прокси»:',
-              code: xrayRules(ob),
+            { t: proxy
+              ? 'Добавьте правило с выходом proxy, а в конец routing.rules — общий выход direct (для всего остального трафика):'
+              : 'Добавьте правило ' + (direct ? 'с выходом direct' : 'с выходом block (blackhole)') + ' выше правила «всё в прокси»:',
+              code: ruleCode,
               note2: 'Обновляйте файлы раз в 1–2 недели (в v2rayNG — «Загрузить файлы»): списки пересобираются ежедневно.' },
             dnsStep,
           );
         } else {
           const box = asyncBox();
           list = steps(
-            { t: 'Вставьте правило в маршрутизацию выше правила «всё в прокси»' + (direct ? ':' : ' (выход-заглушка — block):'), node: box },
+            { t: proxy
+              ? 'Вставьте правило с выходом proxy в маршрутизацию, а общим маршрутом по умолчанию поставьте direct:'
+              : 'Вставьте правило в маршрутизацию выше правила «всё в прокси»' + (direct ? ':' : ' (выход-заглушка — block):'), node: box },
             dnsStep,
           );
           inlineXray(box, ob, my);
@@ -3981,14 +4415,14 @@ function renderOut() {
       }
       notes.push(ok(outcome));
       if (st.ip) more.push(note('Правило по сетям ловит подключения по имени, только если domainStrategy — IPOnDemand или IPIfNonMatch ' +
-        '(при AsIs — только подключения по IP). Если выше стоит безусловное правило «всё в прокси», нужен IPOnDemand.'));
+        '(при AsIs — только подключения по IP). Если выше стоит безусловное правило, нужен IPOnDemand.'));
       src = { chip: 'не проверено на устройстве', t: 'Правило и каталог ресурсов — по документации Xray, тег block в v2rayN — по его вики. Где каталог ресурсов ' +
         'в v2rayN и v2rayNG и тег block в v2rayNG — по их коду; на устройстве мы это не проверяли.',
         links: [['код v2rayN', SRC.v2rayNBin], ['код v2rayNG', SRC.v2rayNGAsset], ['тег в v2rayNG', SRC.v2rayNGTag]] };
       break;
     }
     case 'mihomo': {
-      const act = direct ? 'DIRECT' : 'REJECT';
+      const act = proxy ? 'PROXY' : (direct ? 'DIRECT' : 'REJECT');
       if (cfg) {
         pre.push(cfgSeg('Режим mihomo', [
           ['full', 'Готовый config.yaml'],
@@ -4006,7 +4440,9 @@ function renderOut() {
       } else {
         list = steps(
           { t: 'Добавьте в конфигурацию (если разделы уже есть — допишите внутрь):', code: mihomoYaml(act) },
-          { t: 'Поставьте строки RULE-SET выше общего правила «всё в VPN». Списки обновятся сами раз в сутки.' },
+          { t: proxy
+            ? 'Поставьте строки RULE-SET выше финального правила MATCH,DIRECT (остальной трафик идёт напрямую). Списки обновятся сами раз в сутки.'
+            : 'Поставьте строки RULE-SET выше общего правила «всё в VPN». Списки обновятся сами раз в сутки.' },
         );
       }
       notes.push(ok(outcome));
@@ -4025,9 +4461,9 @@ function renderOut() {
       more.push(note(CATS), note('О частоте обновления файлов две страницы документации Happ пишут по-разному: ' +
         'английская — не чаще раза в неделю, русская — по дате LastUpdated (у нас она меняется вместе со списками). ' +
         'Чтобы взять свежие раньше, откройте ссылку снова.'));
-      src = { chip: 'не проверено на устройстве', t: 'Профиль собран по документации Happ. Что Happ принимает свои теги в чужих geo-файлах (geosite:' + sel()[0] +
+      src = { chip: 'не проверено на устройстве', t: 'Профиль собран по документации Happ. Что Happ принимает свои теги в чужих geo-файлах (geosite:' + curLists[0] +
         '), подтверждено только опытом сообщества — на устройстве мы это не проверяли.' };
-      happBlock(box, 'happ/' + combo() + '-' + st.act + happSuffix() + '.json', my);
+      happBlock(box, 'happ/' + combo() + '-' + (proxy ? 'proxy' : st.act) + happSuffix() + '.json', my);
       break;
     }
     case 'incy': {
@@ -4039,21 +4475,26 @@ function renderOut() {
       );
       notes.push(ok(outcome));
       more.push(note(CATS));
-      // «Напрямую» was checked on an iPhone; «Блокировать» was not.
+      // «Напрямую» was checked on an iPhone; «Блокировать» and «Через VPN» were not.
       src = { chip: direct ? null : 'не проверено на устройстве', t: 'Ссылка и профиль — по документации INCY. Проверено на iPhone 12.11.2026, действие «Напрямую»: ' +
-        'yandex.ru/internet с подключением VLESS показал домашний адрес, с AmneziaWG — адрес VPN-сервера. «Блокировать» на устройстве не проверяли.' };
-      linkBlock(box, 'incy://autorouting/onadd/' + PUB + 'happ/' + combo() + '-' + st.act + happSuffix() + '.json', 'INCY', 'M', my);
+        'yandex.ru/internet с подключением VLESS показал домашний адрес, с AmneziaWG — адрес VPN-сервера. Остальные режимы на устройстве не проверяли.' };
+      linkBlock(box, 'incy://autorouting/onadd/' + PUB + 'happ/' + combo() + '-' + (proxy ? 'proxy' : st.act) + happSuffix() + '.json', 'INCY', 'M', my);
       break;
     }
     case 'hiddify':
       list = steps(
         { t: 'В Hiddify 5.2.0+ откройте Настройки → Маршрутизация (Routing) и добавьте правило.' },
-        { t: 'Выберите выход ' + (direct ? 'Direct' : 'Block') + ' и вставьте ссылки в Rule-set:', code: singBoxSrsUrls(sel(), true, true).join('\n') },
+        { t: proxy
+          ? 'Выберите выход Proxy (через VPN) для этих Rule-set и поставьте маршрут по умолчанию Direct (напрямую):'
+          : 'Выберите выход ' + (direct ? 'Direct' : 'Block') + ' и вставьте ссылки в Rule-set:',
+          code: singBoxSrsUrls(curLists, true, true).join('\n') },
         { t: 'Поставьте правило выше остальных — Hiddify обновляет списки сам (раз в 5 дней).' },
         d ? {
-          t: 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN' + (direct ? ' и Яндекс DNS для прямого маршрута:' : ':'),
-          kv: direct
-            ? [['Удалённый DNS (VPN)', d.doh, true], ['Прямой DNS (списки)', RU_DNS[0], true]]
+          t: proxy
+            ? 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN (списки обхода) и Яндекс DNS напрямую для всего остального:'
+            : 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN' + (direct ? ' и Яндекс DNS для прямого маршрута:' : ':'),
+          kv: (proxy || direct)
+            ? [['Удалённый DNS (VPN' + (proxy ? ' · обход' : '') + ')', d.doh, true], ['Прямой DNS (' + (proxy ? 'остальное' : 'списки') + ')', RU_DNS[0], true]]
             : [['Удалённый DNS (VPN)', d.doh, true]],
         } : null,
       );
@@ -4063,28 +4504,35 @@ function renderOut() {
     case 'karing':
       list = steps(
         { t: 'Настройки → Diversion → Diversion rules → Edit → Custom diversion group → «+», имя — Aegis.' },
-        { t: 'Откройте группу Aegis и вставьте ссылки в поле Rule Set:', code: singBoxSrsUrls(sel(), true, true).join('\n') },
-        { t: 'Выберите для Aegis действие ' + (direct ? 'Direct (напрямую)' : 'Block (блокировать)') + ' и переподключитесь (обновляется раз в 24 часа).' },
+        { t: 'Откройте группу Aegis и вставьте ссылки в поле Rule Set:', code: singBoxSrsUrls(curLists, true, true).join('\n') },
+        { t: proxy
+          ? 'Выберите для группы Aegis действие Proxy (через VPN), а для правила по умолчанию (Final) — Direct (напрямую), и переподключитесь (обновляется раз в 24 часа).'
+          : 'Выберите для Aegis действие ' + (direct ? 'Direct (напрямую)' : 'Block (блокировать)') + ' и переподключитесь (обновляется раз в 24 часа).' },
         d ? {
-          t: 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN' + (direct ? ' и Яндекс DNS для прямого маршрута:' : ':'),
-          kv: direct
-            ? [['Удалённый DNS (VPN)', d.doh, true], ['Прямой DNS (списки)', RU_DNS[0], true]]
+          t: proxy
+            ? 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN (списки обхода) и Яндекс DNS напрямую для всего остального:'
+            : 'Настройки → DNS: укажите ' + d.label + ' (' + d.v4[0] + ') для VPN' + (direct ? ' и Яндекс DNS для прямого маршрута:' : ':'),
+          kv: (proxy || direct)
+            ? [['Удалённый DNS (VPN' + (proxy ? ' · обход' : '') + ')', d.doh, true], ['Прямой DNS (' + (proxy ? 'остальное' : 'списки') + ')', RU_DNS[0], true]]
             : [['Удалённый DNS (VPN)', d.doh, true]],
         } : null,
       );
       notes.push(ok(outcome));
-      src = { chip: 'не проверено на устройстве', t: 'Путь, поле Rule Set (ссылка кончается именем файла .srs) и действия Direct и Block — по документации Karing. ' +
+      src = { chip: 'не проверено на устройстве', t: 'Путь, поле Rule Set (ссылка кончается именем файла .srs) и действия Direct, Proxy и Block — по документации Karing. ' +
         'По коду Karing, не проверено: несколько ссылок — по одной в строке, правила обновляются по умолчанию раз в 24 часа. ' +
         'Где группа стоит среди других правил, документация не говорит; на устройстве мы это не проверяли.',
         links: [['код: ссылки по строкам', SRC.karingLines], ['код: раз в 24 часа', SRC.karingDay]] };
       break;
     case 'shadowrocket': {
-      const pol = direct ? 'DIRECT' : 'REJECT';
+      const pol = proxy ? 'PROXY' : (direct ? 'DIRECT' : 'REJECT');
       warns.push(al('plain', 'info', 'По руководству сообщества:', 'официальной документации нет, на iPhone не проверяли.'));
+      const ruleLines = curLists.map((t) => 'RULE-SET,' + PUB + 'shadowrocket/' + t + '.list,' + pol);
+      if (proxy) ruleLines.push('FINAL,DIRECT');
       list = steps(
-        { t: 'Конфигурация → ⓘ → Правило → «+» → RULE-SET, политика ' + pol + ', URL (для каждого списка):',
-          code: sel().map((t) => PUB + 'shadowrocket/' + t + '.list').join('\n') },
-        { t: 'Или допишите в раздел [Rule] выше FINAL:', code: sel().map((t) => 'RULE-SET,' + PUB + 'shadowrocket/' + t + '.list,' + pol).join('\n') },
+        { t: 'Конфигурация → ⓘ → Правило → «+» → RULE-SET, политика ' + pol + ', URL (для каждого списка)' + (proxy ? '; финальное правило — FINAL,DIRECT:' : ':'),
+          code: curLists.map((t) => PUB + 'shadowrocket/' + t + '.list').join('\n') },
+        { t: proxy ? 'Или допишите в раздел [Rule] (с финалом DIRECT):' : 'Или допишите в раздел [Rule] выше FINAL:',
+          code: ruleLines.join('\n') },
         d ? { t: 'В разделе [General] конфигурации укажите DNS (' + d.label + '):', code: 'dns-server = ' + d.v4.join(', ') } : null,
       );
       notes.push(ok(outcome));
@@ -4092,9 +4540,10 @@ function renderOut() {
     }
     case 'amnezia':
       list = steps(
-        { t: 'Скачайте список:', btns: sel().map((t) => dl('amnezia/' + t + '.json')) },
-        { t: 'Откройте раздельное туннелирование сайтов → «Адреса из списка не должны открываться через VPN» и импортируйте файл' +
-          (sel().length > 1 ? 'ы (меню ⋮).' : ' (меню ⋮).') },
+        { t: 'Скачайте список:', btns: curLists.map((t) => dl('amnezia/' + t + '.json')) },
+        { t: proxy
+          ? 'Откройте раздельное туннелирование сайтов → «Только адреса из списка должны открываться через VPN» и импортируйте файл' + (curLists.length > 1 ? 'ы (меню ⋮).' : ' (меню ⋮).')
+          : 'Откройте раздельное туннелирование сайтов → «Адреса из списка не должны открываться через VPN» и импортируйте файл' + (curLists.length > 1 ? 'ы (меню ⋮).' : ' (меню ⋮).') },
         d ? {
           t: 'В настройках DNS приложения укажите ' + d.label + ':',
           kv: [['Основной DNS', d.v4[0], true], ['Альтернативный DNS', d.v4[1], true]],
@@ -4104,7 +4553,9 @@ function renderOut() {
       notes.push(ok(outcome));
       break;
     case 'wg': {
-      const f = 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
+      const f = proxy
+        ? 'wireguard/' + combo() + '-proxy-ips.txt'
+        : 'wireguard/' + combo() + '-allowedips-' + st.wg + '.txt';
       const c = count(f);
       const wgMode = cfg ? effectiveWgMode() : 'line';
       if (cfg) {
@@ -4132,17 +4583,25 @@ function renderOut() {
               onFallback: (val) => { fb.hidden = false; fb.removeAttribute('hidden'); fb.replaceChildren(code(val)); },
             })],
             node: fb },
-          d ? { t: 'В разделе [Interface] укажите DNS (' + d.label + '):', code: 'DNS = ' + d.v4.join(', ') } : null,
-          { t: 'Linux (wg-quick) и роутер: добавьте в [Interface] маршрут до VPN-сервера мимо туннеля (шлюз и интерфейс — из ip route show default):',
-            code: 'PostUp = ip route add <адрес сервера>/32 via <шлюз> dev <сетевая карта>\nPostDown = ip route del <адрес сервера>/32' },
+          d ? {
+            t: 'В разделе [Interface] укажите DNS (' + d.label + '):',
+            code: 'DNS = ' + d.v4.join(', '),
+            note2: proxy ? 'Добавьте также ' + d.v4.map((ip) => ip + '/32').join(', ') + ' в AllowedIPs, чтобы DNS-запросы шли через VPN (вкладка «Готовый .conf» делает это автоматически).' : null,
+          } : null,
+          !proxy ? { t: 'Linux (wg-quick) и роутер: добавьте в [Interface] маршрут до VPN-сервера мимо туннеля (шлюз и интерфейс — из ip route show default):',
+            code: 'PostUp = ip route add <адрес сервера>/32 via <шлюз> dev <сетевая карта>\nPostDown = ip route del <адрес сервера>/32' } : null,
         );
       }
       notes.push(ok(outcome));
-      more.push(al('plain', 'info', 'У WireGuard нет правил «не пускать»:', 'строка — это «весь интернет, кроме ' + namesGen + ' и домашней сети». ' +
-        (st.wg === 'full' ? 'Полный вариант — до десятков тысяч записей, на телефоне может тормозить.'
-          : 'Короткий вариант не трогает адреса сервисов в облаках — только их собственные сети.')),
-      note('На Linux wg-quick направляет в туннель каждую подсеть из AllowedIPs, включая адрес самого VPN-сервера — без PostUp соединение не поднимется. ' +
-        'На роутере добавьте такой же статический маршрут его средствами. Прошивки роутеров, Windows и мобильные приложения мы не проверяли.'));
+      if (proxy) {
+        more.push(al('plain', 'info', 'Как работает WireGuard в режиме обхода:', 'в AllowedIPs перечислены только подсети ' + namesGen + (d ? ' и DNS ' + d.v4.join(', ') : '') + ' — весь остальной трафик (включая рунет и банки) идёт напрямую. Отдельный PostUp-маршрут до VPN-сервера обычно не требуется.'));
+      } else {
+        more.push(al('plain', 'info', 'У WireGuard нет правил «не пускать»:', 'строка — это «весь интернет, кроме ' + namesGen + ' и домашней сети». ' +
+          (st.wg === 'full' ? 'Полный вариант — до десятков тысяч записей, на телефоне может тормозить.'
+            : 'Короткий вариант не трогает адреса сервисов в облаках — только их собственные сети.')),
+        note('На Linux wg-quick направляет в туннель каждую подсеть из AllowedIPs, включая адрес самого VPN-сервера — без PostUp соединение не поднимется. ' +
+          'На роутере добавьте такой же статический маршрут его средствами. Прошивки роутеров, Windows и мобильные приложения мы не проверяли.'));
+      }
       break;
     }
     case '3xui': {
@@ -4205,6 +4664,40 @@ function renderOut() {
         'Пока можно настроить Xray или 3X-UI на сервере — выберите их выше.'));
       break;
   }
+  if (st.mode === 'runet' && st.act === 'proxy') {
+    const btnDirect = el('button', { type: 'button', class: 'ga-btn ga-btn--primary ga-btn--sm', id: 'guard-runet-direct' }, 'Пустить Рунет напрямую');
+    btnDirect.addEventListener('click', () => {
+      st.act = 'direct';
+      render();
+    });
+    const btnSwitchBypass = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm', id: 'guard-switch-bypass' }, 'Выбрать списки обхода');
+    btnSwitchBypass.addEventListener('click', () => {
+      st.mode = 'bypass';
+      st.lists = ['geoblock'];
+      st.act = 'proxy';
+      render();
+    });
+    warns.unshift(alBtns(
+      'warning',
+      'warn',
+      'Списки Рунета выбраны с направлением «Через VPN» (остальной интернет — напрямую).',
+      [btnDirect, btnSwitchBypass],
+      'Этот вариант подходит за границей (с VPN-сервером в РФ). Если вы в России, российские банки и сервисы пойдут через зарубежный VPN — переключите направление или выберите списки обхода:',
+    ));
+  } else if (st.mode === 'bypass' && st.act === 'direct') {
+    const btnProxy = el('button', { type: 'button', class: 'ga-btn ga-btn--primary ga-btn--sm', id: 'guard-bypass-proxy' }, 'Пустить через VPN');
+    btnProxy.addEventListener('click', () => {
+      st.act = 'proxy';
+      render();
+    });
+    warns.unshift(alBtns(
+      'warning',
+      'warn',
+      'Заблокированные сервисы выбраны с направлением «Напрямую» (остальной интернет и Рунет — через VPN).',
+      [btnProxy],
+      'В России заблокированные сайты без VPN не откроются. Чтобы пустить через VPN только выбранные списки, переключите направление:',
+    ));
+  }
   const permRows = st.app === 'goinst' ? [] : permanentUrlsForCurrentState();
   const permBox = permRows.length
     ? el('details', { class: 'ae-full ae-perm' },
@@ -4236,6 +4729,14 @@ function describeBranchDns(branch) {
   const app = APPS[st.app];
   const targetWord = app.side === 's' ? 'сервера' : (st.plat === 'router' ? 'роутера' : 'приложения');
   const dnsPrefix = st.app === 'xkeen' ? 'DNS Xray: ' : 'DNS: ';
+  if (st.act === 'proxy') {
+    if (st.dns === 'off') return 'DNS: настройки ' + targetWord;
+    if (branch === 'match') {
+      return dnsPrefix + DNS_PROVIDERS[st.dns].label + ' ' + DNS_PROVIDERS[st.dns].v4[0] + ' (в туннеле)';
+    }
+    if (hasSplitDns()) return dnsPrefix + 'Яндекс ' + RU_DNS[0];
+    return dnsPrefix + DNS_PROVIDERS[st.dns].v4[0] + ' (туннель)';
+  }
   if (branch === 'match') {
     if (st.act === 'block') {
       return app.side === 's' ? 'Сброс на сервере (blackhole)' : 'DNS не уходит (блок)';
@@ -4266,17 +4767,19 @@ function renderFlow(activeBranch = null, queryLabel = null) {
     return;
   }
   const app = APPS[st.app];
+  const proxy = st.act === 'proxy';
   const direct = st.act === 'direct';
-  const names = joinRu(sel().map((t) => NOM[t]));
-  const Names = names.charAt(0).toUpperCase() + names.slice(1);
+  const names = joinRu(sel().map((t) => ALL_NOM[t]));
+  const Names = names ? names.charAt(0).toUpperCase() + names.slice(1) : '';
   const matchModeSuffix = DOMIP.includes(st.app)
     ? (st.dom && st.ip ? ' · домены и IP' : st.dom ? ' · только домены' : ' · только IP')
     : '';
-  const leftTone = direct ? 'direct' : 'block';
+  const leftTone = proxy ? 'vpn' : (direct ? 'direct' : 'block');
+  const rightTone = proxy ? 'direct' : 'vpn';
   const leftCls = 'ae-nd ae-nd--' + leftTone + (activeBranch === 'match' ? ' is-active' : activeBranch === 'rest' ? ' is-dim' : '');
-  const rightCls = 'ae-nd ae-nd--vpn' + (activeBranch === 'rest' ? ' is-active' : activeBranch === 'match' ? ' is-dim' : '');
+  const rightCls = 'ae-nd ae-nd--' + rightTone + (activeBranch === 'rest' ? ' is-active' : activeBranch === 'match' ? ' is-dim' : '');
   const leftEdgeCls = 'ae-edge ae-edge--' + leftTone + (activeBranch === 'rest' ? ' is-dim' : '');
-  const rightEdgeCls = 'ae-edge ae-edge--vpn' + (activeBranch === 'match' ? ' is-dim' : '');
+  const rightEdgeCls = 'ae-edge ae-edge--' + rightTone + (activeBranch === 'match' ? ' is-dim' : '');
   const dLeft = 'M 180 0 C 180 22, 90 20, 90 44';
   const dRight = 'M 180 0 C 180 22, 270 20, 270 44';
   const svg = svgEl('svg', {
@@ -4309,22 +4812,40 @@ function renderFlow(activeBranch = null, queryLabel = null) {
       ),
       svg,
       el('div', { class: 'ae-flow__cols' },
-        flowNode(
-          leftCls,
-          direct ? 'ok' : 'error',
-          'В ВЫБРАННЫХ СПИСКАХ',
-          direct ? 'Напрямую' : (app.side === 's' ? 'Блок на сервере' : 'Заблокировано'),
-          direct ? 'мимо VPN · ваш IP' : 'соединение сбрасывается',
-          describeBranchDns('match'),
-        ),
-        flowNode(
-          rightCls,
-          'globe',
-          'ОСТАЛЬНОЙ ИНТЕРНЕТ',
-          app.side === 's' ? 'В интернет' : 'Через VPN',
-          app.side === 's' ? 'выход с VPN-сервера' : 'через VPN-сервер',
-          describeBranchDns('rest'),
-        ),
+        proxy
+          ? flowNode(
+            leftCls,
+            'globe',
+            'В ВЫБРАННЫХ СПИСКАХ',
+            'Через VPN',
+            st.mode === 'bypass' ? 'в обход блокировок' : 'через VPN-сервер',
+            describeBranchDns('match'),
+          )
+          : flowNode(
+            leftCls,
+            direct ? 'ok' : 'error',
+            'В ВЫБРАННЫХ СПИСКАХ',
+            direct ? 'Напрямую' : (app.side === 's' ? 'Блок на сервере' : 'Заблокировано'),
+            direct ? 'мимо VPN · ваш IP' : 'соединение сбрасывается',
+            describeBranchDns('match'),
+          ),
+        proxy
+          ? flowNode(
+            rightCls,
+            'ok',
+            st.mode === 'bypass' ? 'РУНЕТ И ОСТАЛЬНОЙ ИНТЕРНЕТ' : 'ОСТАЛЬНОЙ ИНТЕРНЕТ',
+            'Напрямую',
+            'мимо VPN · ваш IP',
+            describeBranchDns('rest'),
+          )
+          : flowNode(
+            rightCls,
+            'globe',
+            'ОСТАЛЬНОЙ ИНТЕРНЕТ',
+            app.side === 's' ? 'В интернет' : 'Через VPN',
+            app.side === 's' ? 'выход с VPN-сервера' : 'через VPN-сервер',
+            describeBranchDns('rest'),
+          ),
       ),
     ),
   );
@@ -4332,6 +4853,24 @@ function renderFlow(activeBranch = null, queryLabel = null) {
 
 // ── «Что в списках» and the header chips ───────────────────────────────────────────────
 const chip = (ic, ...kids) => el('span', { class: 'gx-chip gx-chip--tag' }, icon(ic, true), el('span', {}, kids));
+const getStatV4 = (sl) => (sl && (sl.v4 !== undefined ? sl.v4 : sl.ipv4));
+const getStatV6 = (sl) => (sl && (sl.v6 !== undefined ? sl.v6 : sl.ipv6));
+function orderedStatRows() {
+  if (!stats || !stats.lists || typeof stats.lists !== 'object') return [];
+  const seen = new Set();
+  const out = [];
+  for (const k of ALL_LIST_KEYS) {
+    const v = stats.lists[k];
+    if (v && typeof v === 'object') {
+      seen.add(k);
+      out.push(v);
+    }
+  }
+  for (const [k, v] of Object.entries(stats.lists)) {
+    if (!seen.has(k) && v && typeof v === 'object') out.push(v);
+  }
+  return out;
+}
 function renderStats() {
   const meta = $('meta');
   const box = $('stats');
@@ -4354,10 +4893,10 @@ function renderStats() {
   }
   chips.push(chip('refresh', 'Обновляется ', el('b', {}, 'раз в сутки')));
   meta.replaceChildren(...chips);
-  const rows = Object.values((stats.lists && typeof stats.lists === 'object') ? stats.lists : {}).filter((v) => v && typeof v === 'object');
+  const rows = orderedStatRows();
   if (isPhone()) {
     box.replaceChildren(el('div', { class: 'ae-rows' }, rows.map((v) => el('div', {}, el('b', {}, v.title || ''),
-      el('span', {}, 'IPv4 ' + n(v.v4) + ' · IPv6 ' + n(v.v6) + ' · доменов ' + n(v.domains)),
+      el('span', {}, 'IPv4 ' + n(getStatV4(v)) + ' · IPv6 ' + n(getStatV6(v)) + ' · доменов ' + n(v.domains)),
       el('span', {}, 'своих сетей целиком ' + n(v.whole) + ' · адресов точечно ' + n(v.point))))));
     return;
   }
@@ -4365,15 +4904,27 @@ function renderStats() {
   box.replaceChildren(el('table', { class: 'ae-tbl' },
     el('thead', {}, el('tr', {}, heads.map((h) => el('th', { scope: 'col' }, h)))),
     el('tbody', {}, rows.map((v) => el('tr', {}, el('th', { scope: 'row' }, v.title || ''),
-      [v.whole, v.point, v.v4, v.v6, v.domains].map((c) => el('td', {}, n(c))))))));
+      [v.whole, v.point, getStatV4(v), getStatV6(v), v.domains].map((c) => el('td', {}, n(c))))))));
 }
-// Сайты «ВК», которые не порталы VK, — из stats.json (lists.vk.outside), плюс источник «RoscomVPN (рунет и банки)».
+// Сайты «ВК», которые не порталы VK, — из stats.json (lists.vk.outside), плюс пояснение для режима обхода.
 function renderListsNote() {
+  const noteEl = $('lists-note');
+  const textEl = $('lists-note-t');
+  if (!noteEl || !textEl) return;
+  noteEl.hidden = false;
+  noteEl.removeAttribute('hidden');
+  if (st.mode === 'bypass') {
+    textEl.replaceChildren(
+      'Сайты и сети рунета (банки, Госуслуги, Яндекс, ВК) автоматически исключены из списков обхода — они всегда идут напрямую. Источники: ',
+      link('Re:filter', 'https://github.com/1andrevich/Re-filter-lists'),
+      ' и ',
+      link('roscomvpn-geosite', 'https://github.com/hydraponique/roscomvpn-geosite'),
+      '.',
+    );
+    return;
+  }
   const out = stats && stats.lists && stats.lists.vk && stats.lists.vk.outside;
-  if (!Array.isArray(out)) return;
-  const names = out.filter((x) => typeof x === 'string' && SITE_RE.test(x));
-  $('lists-note').hidden = false;
-  $('lists-note').removeAttribute('hidden');
+  const names = Array.isArray(out) ? out.filter((x) => typeof x === 'string' && SITE_RE.test(x)) : ['aliexpress.ru', ''];
   const parts = [];
   if (names.length) {
     const sample = names.length > 1 ? names[0] + ' и др.' : names[0];
@@ -4384,7 +4935,7 @@ function renderListsNote() {
     link('roscomvpn-geosite', 'https://github.com/hydraponique/roscomvpn-geosite'),
     ' и проверен в RIPEstat.',
   );
-  $('lists-note-t').replaceChildren(...parts);
+  textEl.replaceChildren(...parts);
 }
 // Подписи с числами у списков — без пересоздания плиток, чтобы не трогать фокус.
 function refreshCounts() {
@@ -4392,9 +4943,12 @@ function refreshCounts() {
     const sl = stats && stats.lists && stats.lists[b.dataset.k];
     if (!sl) continue;
     const h = b.querySelector('.ae-pick__h');
-    const tot = sl.v4 != null && sl.v6 != null && Number.isFinite(Number(sl.v4)) && Number.isFinite(Number(sl.v6))
-      ? Number(sl.v4) + Number(sl.v6) : null;
-    const domN = sl.domains != null && Number.isFinite(Number(sl.domains)) ? Number(sl.domains) : null;
+    const v4 = getStatV4(sl);
+    const v6 = getStatV6(sl);
+    const hasV4 = v4 != null && v4 !== '' && Number.isFinite(Number(v4));
+    const hasV6 = v6 != null && v6 !== '' && Number.isFinite(Number(v6));
+    const tot = (hasV4 || hasV6) ? (hasV4 ? Number(v4) : 0) + (hasV6 ? Number(v6) : 0) : null;
+    const domN = sl.domains != null && sl.domains !== '' && Number.isFinite(Number(sl.domains)) ? Number(sl.domains) : null;
     h.replaceChildren(el('span', {}, n(tot) + ' сетей и адресов'),
       el('span', {}, n(domN) + ' ' + (domN == null ? 'доменов' : plural(domN, 'домен', 'домена', 'доменов'))));
     h.hidden = false;
@@ -4546,15 +5100,17 @@ function isVkOutsideDomain(host, ruleDomain) {
   }
   return false;
 }
-function ensureIndex(fresh = false) {
-  if (fresh) { lookupIdx = null; lookupIdxPromise = null; }
-  if (lookupIdx) return Promise.resolve(lookupIdx);
-  if (lookupIdxPromise) return lookupIdxPromise;
-  const p = Promise.all(LIST_KEYS.map(async (k) => {
-    const [domTxt, ipTxt] = await Promise.all([
-      getText('mihomo/' + k + '-domain.txt', fresh),
-      getText('mihomo/' + k + '-ip.txt', fresh),
-    ]);
+function ensureListEntry(k, fresh = false) {
+  if (fresh) {
+    listIdxCache.delete(k);
+    listIdxPending.delete(k);
+  }
+  if (listIdxCache.has(k)) return Promise.resolve(listIdxCache.get(k));
+  if (listIdxPending.has(k)) return listIdxPending.get(k);
+  const p = Promise.all([
+    getText('mihomo/' + k + '-domain.txt', fresh),
+    getText('mihomo/' + k + '-ip.txt', fresh),
+  ]).then(([domTxt, ipTxt]) => {
     const domains = [];
     for (const line of domTxt.split(/\r?\n/)) {
       const raw = line.trim();
@@ -4569,24 +5125,51 @@ function ensureIndex(fresh = false) {
       const c = parseCidr(raw);
       if (c) (c.v === 4 ? v4 : v6).push(c);
     }
-    return [k, { domains, v4, v6 }];
-  })).then((entries) => {
-    const idx = Object.fromEntries(entries);
-    if (lookupIdxPromise === p) lookupIdx = idx;
-    return idx;
+    const bucket = { domains, v4, v6 };
+    if (listIdxPending.get(k) === p) {
+      listIdxPending.delete(k);
+      listIdxCache.set(k, bucket);
+    }
+    return bucket;
   }).catch((err) => {
-    if (lookupIdxPromise === p) lookupIdxPromise = null;
+    if (listIdxPending.get(k) === p) listIdxPending.delete(k);
     throw err;
   });
-  lookupIdxPromise = p;
+  listIdxPending.set(k, p);
   return p;
 }
-function renderLookupMatch(res, q, idx) {
+function hasIndexForKeys(keys) {
+  return keys.every((k) => listIdxCache.has(k));
+}
+function getCachedIndex(keys) {
+  const out = {};
+  for (const k of keys) {
+    const b = listIdxCache.get(k);
+    if (!b) return null;
+    out[k] = b;
+  }
+  return out;
+}
+function lookupKeysForMode(mode = st.mode) {
+  return mode === 'bypass' ? [...BYPASS_LIST_KEYS, ...LIST_KEYS] : [...LIST_KEYS, 'geoblock'];
+}
+function ensureIndexForKeys(keys, fresh = false) {
+  return Promise.all(keys.map((k) => ensureListEntry(k, fresh).then((b) => [k, b]))).then((entries) => Object.fromEntries(entries));
+}
+function ensureIndex(fresh = false, mode = st.mode) {
+  return ensureIndexForKeys(lookupKeysForMode(mode), fresh);
+}
+function renderLookupMatch(res, q, idx, mode = st.mode) {
+  const keys = lookupKeysForMode(mode);
+  const proxy = st.act === 'proxy';
+  const direct = st.act === 'direct';
   const hits = [];
   if (q.kind === 'domain') {
-    for (const k of LIST_KEYS) {
+    for (const k of keys) {
+      const bucket = idx[k];
+      if (!bucket) continue;
       let best = null;
-      for (const r of idx[k].domains) {
+      for (const r of bucket.domains) {
         if (q.host === r.d || q.host.endsWith('.' + r.d)) {
           if (!best || r.d.length > best.d.length) best = r;
         }
@@ -4594,9 +5177,11 @@ function renderLookupMatch(res, q, idx) {
       if (best) hits.push({ k, rule: best.raw, isPoint: false, isVkOutside: k === 'vk' && isVkOutsideDomain(q.host, best.d) });
     }
   } else {
-    for (const k of LIST_KEYS) {
+    for (const k of keys) {
+      const bucket = idx[k];
+      if (!bucket) continue;
       let best = null;
-      const rules = q.v === 4 ? idx[k].v4 : idx[k].v6;
+      const rules = q.v === 4 ? bucket.v4 : bucket.v6;
       for (const r of rules) {
         if ((q.net & r.mask) === r.net && q.pre >= r.pre) {
           if (!best || r.pre > best.pre) best = r;
@@ -4606,7 +5191,8 @@ function renderLookupMatch(res, q, idx) {
     }
   }
   const layerCovers = !DOMIP.includes(st.app) || (q.kind === 'domain' ? st.dom : st.ip);
-  const selectedHits = hits.filter((h) => st.lists.includes(h.k));
+  const curSel = sel();
+  const selectedHits = hits.filter((h) => curSel.includes(h.k));
   const activeHits = layerCovers ? selectedHits : [];
   const takesMatch = !resEmpty && activeHits.length > 0;
   const queryLabel = q.kind === 'domain' ? q.host : q.norm;
@@ -4615,10 +5201,14 @@ function renderLookupMatch(res, q, idx) {
   let verdict = null;
   if (!resEmpty) {
     const branch = takesMatch ? 'match' : 'rest';
-    const verdictTone = takesMatch ? (st.act === 'direct' ? 'direct' : 'block') : 'vpn';
-    const routeText = takesMatch
-      ? (st.act === 'direct' ? 'Трафик пойдёт напрямую, мимо VPN' : 'Трафик будет заблокирован')
-      : (APPS[st.app].side === 's' ? 'Трафик пройдёт через VPN-сервер' : 'Трафик пойдёт через VPN-сервер');
+    const verdictTone = proxy
+      ? (takesMatch ? 'vpn' : 'direct')
+      : (takesMatch ? (direct ? 'direct' : 'block') : 'vpn');
+    const routeText = proxy
+      ? (takesMatch ? 'Трафик пойдёт через VPN' : 'Трафик пойдёт напрямую, мимо VPN')
+      : (takesMatch
+        ? (direct ? 'Трафик пойдёт напрямую, мимо VPN' : 'Трафик будет заблокирован')
+        : (APPS[st.app].side === 's' ? 'Трафик пройдёт через VPN-сервер' : 'Трафик пойдёт через VPN-сервер'));
     const layerWarn = selectedHits.length > 0 && !layerCovers
       ? (q.kind === 'domain'
         ? 'Список выбран, но в шаге 3 выключено «По доменам» — доменное правило не сработает.'
@@ -4633,12 +5223,14 @@ function renderLookupMatch(res, q, idx) {
     const subNotes = [];
     if (q.kind === 'domain' && !PUBLIC_2LD.has(q.host)) {
       const suf = '.' + q.host;
-      for (const k of LIST_KEYS) {
-        const subs = idx[k].domains.filter((r) => r.d.endsWith(suf));
+      for (const k of keys) {
+        const bucket = idx[k];
+        if (!bucket) continue;
+        const subs = bucket.domains.filter((r) => r.d.endsWith(suf));
         if (!subs.length) continue;
         const sample = subs.find((r) => r.d === 'www' + suf) || subs.reduce((a, b) => (b.d.length < a.d.length ? b : a));
         subNotes.push(el('span', { class: 'gx-hint' },
-          'Сам ' + q.host + ' не включён, но в списке «' + LISTS[k] + '» есть ' + n(subs.length) + ' ' +
+          'Сам ' + q.host + ' не включён, но в списке «' + ALL_LISTS[k] + '» есть ' + n(subs.length) + ' ' +
           plural(subs.length, 'поддомен', 'поддомена', 'поддоменов') + ' (например, ',
           el('code', { class: 'ae-match__code' }, sample.raw), ').'));
       }
@@ -4654,22 +5246,18 @@ function renderLookupMatch(res, q, idx) {
     return;
   }
   const hitNodes = hits.map((h) => {
-    const selected = st.lists.includes(h.k);
+    const selected = curSel.includes(h.k);
+    const hitGroup = BYPASS_LIST_KEYS.includes(h.k) ? 'bypass' : 'runet';
     let actNode;
     if (selected) {
       actNode = el('span', { class: 'gx-hint' }, 'Уже выбран в шаге 1');
     } else {
-      actNode = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm' }, 'Выбрать «' + LISTS[h.k] + '» в шаге 1');
-      actNode.addEventListener('click', () => {
-        if (!st.lists.includes(h.k)) {
-          st.lists = [...st.lists, h.k];
-          render();
-        }
-      });
+      actNode = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm' }, 'Выбрать «' + ALL_LISTS[h.k] + '» в шаге 1');
+      actNode.addEventListener('click', () => toggleListKey(h.k, hitGroup));
     }
     return el('div', { class: 'ae-match ae-match--hit' },
       el('div', { class: 'ae-match__row' },
-        el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, LISTS[h.k])),
+        el('span', { class: 'gx-chip gx-chip--accent' }, el('span', {}, ALL_LISTS[h.k])),
         h.isVkOutside ? el('span', { class: 'gx-chip gx-chip--warning' }, el('span', {}, 'не портал VK')) : null,
         el('code', { class: 'ae-match__code' }, h.rule),
         h.isPoint ? el('span', { class: 'gx-hint' }, '(точечный адрес)') : null),
@@ -4682,6 +5270,8 @@ function runLookup(fresh = false) {
   const inp = $('lookup-in'), res = $('lookup-res');
   if (!inp || !res) return;
   const my = ++lookupGen;
+  const mode = st.mode;
+  const keys = lookupKeysForMode(mode);
   const q = parseQuery(inp.value);
   if (!q) {
     res.hidden = true;
@@ -4692,18 +5282,21 @@ function runLookup(fresh = false) {
   res.hidden = false;
   res.removeAttribute('hidden');
   if (q.kind === 'invalid') {
-    res.replaceChildren(el('div', { class: 'ae-match' }, 'Введите домен (например, tbank.ru), IPv4 или IPv6-адрес.'));
+    res.replaceChildren(el('div', { class: 'ae-match' }, mode === 'bypass'
+      ? 'Введите домен (например, youtube.com), IPv4 или IPv6-адрес.'
+      : 'Введите домен (например, tbank.ru), IPv4 или IPv6-адрес.'));
     renderFlow(null, null);
     return;
   }
-  if (!fresh && lookupIdx) {
-    renderLookupMatch(res, q, lookupIdx);
+  const cached = !fresh ? getCachedIndex(keys) : null;
+  if (cached) {
+    renderLookupMatch(res, q, cached, mode);
     return;
   }
   res.replaceChildren(el('div', { class: 'ae-match' }, el('span', { class: 'ae-loading' }, 'Загружаю списки для проверки…')));
-  ensureIndex(fresh).then((idx) => {
-    if (my !== lookupGen) return;
-    renderLookupMatch(res, q, idx);
+  ensureIndex(fresh, mode).then((idx) => {
+    if (my !== lookupGen || st.mode !== mode) return;
+    renderLookupMatch(res, q, idx, mode);
   }).catch(() => {
     if (my !== lookupGen) return;
     renderFlow(null, null);
@@ -4714,13 +5307,46 @@ function runLookup(fresh = false) {
 }
 function refreshLookup() {
   const inp = $('lookup-in'), res = $('lookup-res');
-  if (!inp || !res || !lookupIdx) return;
+  if (!inp || !res) return;
   const q = parseQuery(inp.value);
-  if (q && q.kind !== 'invalid') {
+  if (!q || q.kind === 'invalid') return;
+  const cached = getCachedIndex(lookupKeysForMode(st.mode));
+  if (cached) {
     res.hidden = false;
     res.removeAttribute('hidden');
-    renderLookupMatch(res, q, lookupIdx);
+    renderLookupMatch(res, q, cached, st.mode);
+  } else {
+    runLookup(false);
   }
+}
+function syncLookupChrome() {
+  if (renderedLookupMode === st.mode) return;
+  const inp = $('lookup-in');
+  const tryRow = $('lookup-try');
+  const clr = $('lookup-clear');
+  if (!inp || !tryRow) return;
+  renderedLookupMode = st.mode;
+  const isBp = st.mode === 'bypass';
+  inp.setAttribute('placeholder', isBp
+    ? 'Например: youtube.com, chatgpt.com, ya.ru'
+    : 'Например: tbank.ru, kinopoisk.ru, 77.88.55.242');
+  const samples = isBp ? LOOKUP_SAMPLES_BYPASS : LOOKUP_SAMPLES;
+  tryRow.replaceChildren(
+    el('span', { class: 'ae-lookup__try-l' }, 'Примеры:'),
+    ...samples.map((sample) => {
+      const b = el('button', { type: 'button', class: 'gx-chip gx-chip--tag gx-chip--tiny' }, sample);
+      b.addEventListener('click', () => {
+        inp.value = sample;
+        if (clr) {
+          clr.hidden = false;
+          clr.removeAttribute('hidden');
+        }
+        clearTimeout(lookupTimer);
+        runLookup();
+      });
+      return b;
+    }),
+  );
 }
 function buildLookup() {
   const box = $('lookup');
@@ -4733,20 +5359,8 @@ function buildLookup() {
   });
   const clr = el('button', { type: 'button', id: 'lookup-clear', class: 'ae-lookup__clear', hidden: '', 'aria-label': 'Очистить поиск' }, icon('xmark', true));
   const res = el('div', { class: 'ae-lookup__res', id: 'lookup-res', 'aria-live': 'polite', hidden: '' });
-  const tryRow = el('div', { class: 'ae-lookup__try' },
-    el('span', { class: 'ae-lookup__try-l' }, 'Примеры:'),
-    ...LOOKUP_SAMPLES.map((sample) => {
-      const b = el('button', { type: 'button', class: 'gx-chip gx-chip--tag gx-chip--tiny' }, sample);
-      b.addEventListener('click', () => {
-        inp.value = sample;
-        clr.hidden = false;
-        clr.removeAttribute('hidden');
-        clearTimeout(lookupTimer);
-        runLookup();
-      });
-      return b;
-    }));
-  inp.addEventListener('focus', () => { ensureIndex().catch(() => {}); });
+  const tryRow = el('div', { class: 'ae-lookup__try', id: 'lookup-try' });
+  inp.addEventListener('focus', () => { ensureIndex(false, st.mode).catch(() => {}); });
   inp.addEventListener('input', () => {
     clr.hidden = !inp.value;
     if (inp.value) clr.removeAttribute('hidden');
@@ -4778,6 +5392,8 @@ function buildLookup() {
     el('div', { class: 'gx-search-in' }, icon('search', true), inp, clr),
     tryRow,
     res);
+  renderedLookupMode = '';
+  syncLookupChrome();
 }
 const exp = { mode: 'sites', list: 'all', q: '', all: false };
 let expGen = 0;
@@ -4799,11 +5415,15 @@ function testInLookup(val) {
   }
 }
 
+function explorerAvailableKeys() {
+  return ALL_LIST_KEYS.filter((k) => stats && stats.lists && stats.lists[k]);
+}
 function renderExplorerResults(fresh = false) {
   const resBox = $('explorer-res');
   if (!resBox) return;
   const my = ++expGen;
-  const keys = exp.list === 'all' ? LIST_KEYS : [exp.list];
+  const available = explorerAvailableKeys();
+  const keys = exp.list === 'all' ? available : available.filter((k) => k === exp.list);
   const q = exp.q;
 
   if (exp.mode === 'sites') {
@@ -4838,7 +5458,7 @@ function renderExplorerResults(fresh = false) {
         })()
         : null;
       groups.push(el('div', { class: 'ae-sites__grp' },
-        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(sites.length) + ')'),
+        el('span', { class: 'ae-sites__h' }, ALL_LISTS[k] + ' (' + n(sites.length) + ')'),
         el('div', { class: 'ae-sites__chips' }, chips),
         moreBtn));
     }
@@ -4851,9 +5471,10 @@ function renderExplorerResults(fresh = false) {
     return;
   }
 
-  if (fresh || !lookupIdx) {
+  const cached = !fresh ? getCachedIndex(keys) : null;
+  if (!cached) {
     resBox.replaceChildren(el('p', { class: 'ae-loading' }, 'Загружаю домены и подсети…'));
-    ensureIndex(fresh).then(() => {
+    ensureIndexForKeys(keys, fresh).then(() => {
       if (my !== expGen || exp.mode === 'sites') return;
       renderExplorerResults();
     }).catch(() => {
@@ -4865,7 +5486,7 @@ function renderExplorerResults(fresh = false) {
 
   const groups = [];
   for (const k of keys) {
-    const bucket = lookupIdx[k];
+    const bucket = cached[k];
     if (!bucket) continue;
     if (exp.mode === 'domains') {
       const items = q
@@ -4891,7 +5512,7 @@ function renderExplorerResults(fresh = false) {
         })()
         : null;
       groups.push(el('div', { class: 'ae-sites__grp' },
-        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(items.length) + ')'),
+        el('span', { class: 'ae-sites__h' }, ALL_LISTS[k] + ' (' + n(items.length) + ')'),
         el('div', { class: 'ae-sites__chips' }, chips),
         moreBtn));
     } else {
@@ -4917,7 +5538,7 @@ function renderExplorerResults(fresh = false) {
         })()
         : null;
       groups.push(el('div', { class: 'ae-sites__grp' },
-        el('span', { class: 'ae-sites__h' }, LISTS[k] + ' (' + n(items.length) + ')'),
+        el('span', { class: 'ae-sites__h' }, ALL_LISTS[k] + ' (' + n(items.length) + ')'),
         el('div', { class: 'ae-sites__chips' }, chips),
         moreBtn));
     }
@@ -4932,14 +5553,19 @@ function renderExplorerResults(fresh = false) {
 function renderExplorer() {
   const box = $('explorer');
   if (!box) return;
-  if (!stats || !stats.lists || typeof stats.lists !== 'object' || !LIST_KEYS.some((k) => stats.lists[k])) {
+  const available = explorerAvailableKeys();
+  if (!available.length) {
     box.hidden = true;
     box.replaceChildren();
+    explorerKeysSig = '';
     return;
   }
+  if (exp.list !== 'all' && !available.includes(exp.list)) exp.list = 'all';
   box.hidden = false;
   box.removeAttribute('hidden');
-  if (!$('explorer-det')) {
+  const sig = available.join(',');
+  if (!$('explorer-det') || explorerKeysSig !== sig) {
+    explorerKeysSig = sig;
     const modeBtns = [
       ['sites', 'Сервисы'],
       ['domains', 'Домены'],
@@ -4969,6 +5595,7 @@ function renderExplorer() {
       spellcheck: 'false',
       'aria-label': 'Фильтр по сайтам, доменам и подсетям',
     });
+    searchInp.value = exp.q;
     searchInp.addEventListener('input', () => {
       exp.q = searchInp.value.trim().toLowerCase();
       exp.all = false;
@@ -4983,7 +5610,7 @@ function renderExplorer() {
         renderExplorerResults();
       }
     });
-    const listBtns = [['all', 'Все списки'], ...LIST_KEYS.map((k) => [k, LISTS[k]])].map(([k, label]) => {
+    const listBtns = [['all', 'Все списки'], ...available.map((k) => [k, ALL_LISTS[k]])].map(([k, label]) => {
       const active = exp.list === k;
       const b = el('button', {
         type: 'button',

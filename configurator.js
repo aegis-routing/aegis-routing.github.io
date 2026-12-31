@@ -1944,6 +1944,40 @@
 
   // ── Shared Config Helpers ────────────────────────────────────────────────
 
+  function normalizeAct(act) {
+    if (act === 'block') return 'block';
+    if (act === 'proxy') return 'proxy';
+    return 'direct';
+  }
+
+  function resolveCombinedRuleSlugs(lists) {
+    const unique = [];
+    for (let i = 0; i < lists.length; i++) {
+      const t = String(lists[i] || '').trim();
+      if (t && !unique.includes(t)) unique.push(t);
+    }
+    const set = new Set(unique);
+    if (unique.length === 4 && set.has('yandex') && set.has('ru-services') && set.has('vk') && set.has('whitelist')) {
+      return ['runet'];
+    }
+    if (unique.length === 3 && set.has('yandex') && set.has('ru-services') && set.has('vk')) {
+      return ['ru-core'];
+    }
+    if (unique.length === 2 && set.has('geoblock') && set.has('rkn')) {
+      return ['bypass'];
+    }
+    return unique;
+  }
+
+  function extractDohHost(prov) {
+    if (!prov || typeof prov.doh !== 'string') return '';
+    try {
+      const h = new URL(prov.doh).hostname.replace(/^\[|\]$/g, '');
+      if (h && !isValidIPv4(h) && !isValidIPv6(h)) return h;
+    } catch (e) { /* ignore malformed DoH URL */ }
+    return '';
+  }
+
   function resolveDnsProvider(dns, dnsProviders) {
     if (!dns || dns === 'off') return null;
     const map = dnsProviders && typeof dnsProviders === 'object' ? dnsProviders : DEFAULT_DNS_PROVIDERS;
@@ -1981,6 +2015,25 @@
     const domestic = normalizeRuDns(ruDns);
     const servers = [];
     const cleanLists = Array.isArray(lists) ? lists.filter(Boolean) : [];
+    if (act === 'proxy') {
+      if (dom) {
+        const doms = inlineData && Array.isArray(inlineData.domains)
+          ? inlineData.domains.filter(Boolean)
+          : cleanLists.map((t) => 'ext:aegis-site.dat:' + t);
+        if (doms.length && Array.isArray(prov.v4) && prov.v4[0]) {
+          servers.push({
+            address: prov.v4[0],
+            domains: doms,
+            skipFallback: true,
+          });
+        }
+      }
+      for (let i = 0; i < domestic.length; i++) servers.push(domestic[i]);
+      return {
+        queryStrategy: 'UseIP',
+        servers,
+      };
+    }
     if (act === 'direct' && dom) {
       const doms = inlineData && Array.isArray(inlineData.domains)
         ? inlineData.domains.filter(Boolean)
@@ -2350,7 +2403,7 @@
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const subs = Array.isArray(opts.subs) ? opts.subs : [];
     const lists = Array.isArray(opts.lists) ? opts.lists : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
@@ -2474,9 +2527,10 @@
     const proxyTarget = validNodes.length === 1 ? 'proxy' : outboundTagFallback;
     const proxyRef = multi ? { balancerTag: 'proxy-pool' } : { outboundTag: proxyTarget };
     const { domainValues, ipValues } = resolveXrayRuleLists(lists, dom, ip, inlineData);
+    const dnsProv = resolveDnsProvider(dns, dnsProviders);
     const listOutbound = act === 'direct' ? 'direct' : 'block';
     const needsDomesticDnsDirect = Boolean(
-      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+      dnsProv && act === 'direct' && dom && domainValues.length && ruDns[0],
     );
 
     const forceProxyTags = inboundMode === 'tproxy'
@@ -2490,16 +2544,32 @@
       Object.assign({ type: 'field', inboundTag: forceProxyTags }, proxyRef),
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
-    if (needsDomesticDnsDirect) {
-      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+    if (act === 'proxy') {
+      if (ruDns.length) {
+        rules.push({ type: 'field', ip: ruDns.slice(), outboundTag: 'direct' });
+      }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
+      }
+      if (domainValues.length) {
+        rules.push(Object.assign({ type: 'field', domain: domainValues }, proxyRef));
+      }
+      if (ipValues.length) {
+        rules.push(Object.assign({ type: 'field', ip: ipValues }, proxyRef));
+      }
+      rules.push({ type: 'field', inboundTag: catchAllTags, outboundTag: 'direct' });
+    } else {
+      if (needsDomesticDnsDirect) {
+        rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+      }
+      if (domainValues.length) {
+        rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
+      }
+      if (ipValues.length) {
+        rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
+      }
+      rules.push(Object.assign({ type: 'field', inboundTag: catchAllTags }, proxyRef));
     }
-    if (domainValues.length) {
-      rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
-    }
-    if (ipValues.length) {
-      rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
-    }
-    rules.push(Object.assign({ type: 'field', inboundTag: catchAllTags }, proxyRef));
 
     const routing = { domainStrategy: 'IPIfNonMatch' };
     if (multi) {
@@ -2784,7 +2854,7 @@
     const routerHost = hostRes.host;
     const routerPort = portRes.port;
     const scope = (opts.scope === 'all' || opts.scope === 'policy') ? opts.scope : 'device';
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const lists = Array.isArray(opts.lists) ? opts.lists : [];
@@ -2953,6 +3023,10 @@
       const tag = String(item || '').trim().toLowerCase();
       return tag === 'yandex' || tag === 'whitelist';
     });
+    const hasBypassList = lists.some((item) => {
+      const tag = String(item || '').trim().toLowerCase();
+      return tag === 'geoblock' || tag === 'rkn';
+    });
 
     // Helper lines to download setup script into a POSIX path variable (e.g. "$T/s.sh" or "$F").
     function shFetchLines(targetVar) {
@@ -3002,95 +3076,167 @@
       "trap 'exit 129' HUP",
       "trap 'exit 130' INT",
       "trap 'exit 143' TERM",
-      'ISP_V4=$(curl -4 -fsS --max-time 5 https://icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
-      "cat <<'AEGIS_BUNDLE_EOF' > \"$T/b.aegis\"",
-      bundleBody,
-      'AEGIS_BUNDLE_EOF',
-      'chmod 600 "$T/b.aegis"',
-    ].concat(shFetchLines('"$T/s.sh"'), [
-      'if command -v sha256sum >/dev/null 2>&1; then',
-      '  S_GOT=$(sha256sum "$T/s.sh" | awk \'{print $1}\')',
-      'else',
-      '  S_GOT=$(shasum -a 256 "$T/s.sh" | awk \'{print $1}\')',
-      'fi',
-      '[ "$S_GOT" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
-      'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"',
-      'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
-      'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
-      'RC=0',
-      'S1_OUT=$(rssh "rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; exit \\$rc") || RC=$?',
-      'if [ "$RC" -eq 20 ]; then',
-      '  echo "Создайте политику xkeen в веб-интерфейсе роутера, добавьте устройство и повторите."',
-      '  exit 0',
-      'fi',
-      'if [ "$RC" -ne 0 ]; then',
-      '  echo "Этап 1 завершился с ошибкой (код $RC). Изменения не применены или откатаны." >&2',
-      '  exit "$RC"',
-      'fi',
-      'WAN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_WAN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
-      'VPN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_VPN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
-      'sleep 2',
-      'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
-      'CF_RAW=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
-      'CF_IP="$CF_RAW"',
-      'CF_V6=""',
-      'case "$CF_RAW" in',
-      '  ""|*:*)',
-      '    [ -n "$CF_RAW" ] && CF_V6="$CF_RAW"',
-      '    CF_V4=$(curl -4 -fsSL --max-time 6 https://ipv4.icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
-      '    case "$CF_V4" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) CF_IP="$CF_V4" ;; esac',
-      '    ;;',
-      'esac',
-      'OK=1',
-      'if [ -z "$CF_IP" ]; then OK=0; fi',
-    ]);
-    if (scope !== 'policy') {
-      macLines.push(
-        'if [ "$OK" -eq 1 ]; then',
-        '  if [ -n "$VPN_IP" ]; then',
-        '    case ",$VPN_IP," in',
-        '      *,"$CF_IP",*) ;;',
-        '      *) if [ -n "$WAN_IP" ]; then [ "$CF_IP" != "$WAN_IP" ] || OK=0; elif [ -n "$CF_V6" ] && [ "$CF_IP" != "$ISP_V4" ]; then case ",$VPN_IP," in *,"$CF_V6",*) ;; *) OK=0 ;; esac; else OK=0; fi ;;',
-        '    esac',
-        '  elif [ -n "$WAN_IP" ]; then',
-        '    [ "$CF_IP" != "$WAN_IP" ] || OK=0',
-        '  elif [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then',
-        '    OK=0',
-        '  fi',
+    ].concat(
+      act === 'proxy'
+        ? []
+        : ['ISP_V4=$(curl -4 -fsS --max-time 5 https://icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)'],
+      [
+        "cat <<'AEGIS_BUNDLE_EOF' > \"$T/b.aegis\"",
+        bundleBody,
+        'AEGIS_BUNDLE_EOF',
+        'chmod 600 "$T/b.aegis"',
+      ],
+      shFetchLines('"$T/s.sh"'),
+      [
+        'if command -v sha256sum >/dev/null 2>&1; then',
+        '  S_GOT=$(sha256sum "$T/s.sh" | awk \'{print $1}\')',
+        'else',
+        '  S_GOT=$(shasum -a 256 "$T/s.sh" | awk \'{print $1}\')',
         'fi',
-      );
-    }
-    if (needRuCheck) {
-      macLines.push(
-        'if [ "$OK" -eq 1 ]; then',
-        '  RU_BODY=$(curl -4 -fsSL --max-time 8 https://yandex.ru/internet 2>/dev/null || true)',
-        '  if [ -z "$RU_BODY" ]; then',
-        '    OK=0',
-        '  else',
-        '    RU_IP=$(printf \'%s\\n\' "$RU_BODY" | grep -oE \'"ipv4"[[:space:]]*:[[:space:]]*\\{[^}]*"value"[[:space:]]*:[[:space:]]*"[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"\' | head -n 1 | grep -oE \'[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\' | head -n 1 || true)',
-        '    if [ -n "$RU_IP" ]; then',
-        '      [ "$RU_IP" != "$CF_IP" ] || OK=0',
-        '    else',
-        '      curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0',
-        '    fi',
-        '  fi',
+        '[ "$S_GOT" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
+        'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"',
+        'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
+        'rssh "umask 077; cat > \'$R/b.aegis\' && chmod 600 \'$R/b.aegis\'" < "$T/b.aegis"',
+        'RC=0',
+        'S1_OUT=$(rssh "rc=0; sh \'$R/s.sh\' --lazy --two-phase --stage1 --bundle \'$R/b.aegis\' || rc=\\$?; : > \'$R/b.aegis\' 2>/dev/null || true; rm -f \'$R/b.aegis\'; exit \\$rc") || RC=$?',
+        'if [ "$RC" -eq 20 ]; then',
+        '  echo "Создайте политику xkeen в веб-интерфейсе роутера, добавьте устройство и повторите."',
+        '  exit 0',
         'fi',
-      );
-    }
-    macLines.push(
-      'if [ "$OK" -eq 1 ]; then',
-      '  rssh "sh \'$R/s.sh\' --commit"',
-      '  CF_SHOW="$CF_IP"',
-      '  if [ -n "$CF_V6" ] && [ "$CF_V6" != "$CF_IP" ]; then CF_SHOW="$CF_IP, IPv6: $CF_V6"; fi',
-      '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_SHOW)."',
-      'else',
-      '  rssh "sh \'$R/s.sh\' --abort" || true',
-      '  echo "Проверка с этого ПК не прошла (было: ${ISP_V4:-?}, стало: ${CF_IP:-?}) — выполнен откат." >&2',
-      '  echo "Для диагностики по SSH выполните: aegis-xkeen-diag" >&2',
-      '  exit 1',
-      'fi',
-      ')',
+        'if [ "$RC" -ne 0 ]; then',
+        '  echo "Этап 1 завершился с ошибкой (код $RC). Изменения не применены или откатаны." >&2',
+        '  exit "$RC"',
+        'fi',
+        'WAN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_WAN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
+        'VPN_IP=$(printf \'%s\\n\' "$S1_OUT" | sed -n \'s/^__AEGIS_VPN_IP__=//p\' | tail -n 1 | tr -d \'\\r\\n \')',
+        'sleep 2',
+      ],
     );
+    if (act === 'proxy') {
+      macLines.push('OK=1');
+      if (scope !== 'policy' && hasBypassList) {
+        macLines.push(
+          'RU_BODY=$(curl -4 -fsSL --max-time 8 https://yandex.ru/internet 2>/dev/null || true)',
+          'if [ -z "$RU_BODY" ]; then',
+          '  OK=0',
+          'else',
+          '  RU_IP=$(printf \'%s\\n\' "$RU_BODY" | grep -oE \'"ipv4"[[:space:]]*:[[:space:]]*\\{[^}]*"value"[[:space:]]*:[[:space:]]*"[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"\' | head -n 1 | grep -oE \'[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\' | head -n 1 || true)',
+          '  if [ -n "$RU_IP" ]; then',
+          '    if [ -n "$VPN_IP" ]; then',
+          '      case ",$VPN_IP," in *,"$RU_IP",*) OK=0 ;; esac',
+          '    fi',
+          '  else',
+          '    curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0',
+          '  fi',
+          'fi',
+          'if [ "$OK" -eq 1 ]; then',
+          '  YT_CODE=$(curl -4 -fsS -o /dev/null -w \'%{http_code}\' --max-time 8 https://www.youtube.com/generate_204 2>/dev/null || true)',
+          '  case "$YT_CODE" in',
+          '    2??|3??) ;;',
+          '    *)',
+          '      DC_CODE=$(curl -4 -sS -o /dev/null -w \'%{http_code}\' --max-time 8 https://discord.com/api/v9/experiments 2>/dev/null || true)',
+          '      case "$DC_CODE" in',
+          '        2??|3??|401|403) ;;',
+          '        *) OK=0 ;;',
+          '      esac',
+          '      ;;',
+          '  esac',
+          'fi',
+        );
+      } else if (scope !== 'policy') {
+        macLines.push(
+          'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
+          'CF_IP=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
+          'if [ -z "$CF_IP" ]; then',
+          '  OK=0',
+          'elif [ -n "$VPN_IP" ]; then',
+          '  case ",$VPN_IP," in *,"$CF_IP",*) OK=0 ;; esac',
+          'fi',
+          'if [ "$OK" -eq 1 ]; then',
+          '  curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0',
+          'fi',
+        );
+      } else {
+        macLines.push('curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0');
+      }
+      macLines.push(
+        'if [ "$OK" -eq 1 ]; then',
+        '  rssh "sh \'$R/s.sh\' --commit"',
+        '  echo "Готово! XKeen настроен (точечный обход, VPN-узел: ${VPN_IP:-OK})."',
+        'else',
+        '  rssh "sh \'$R/s.sh\' --abort" || true',
+        hasBypassList
+          ? '  echo "Проверка с этого ПК не прошла (обход: ${YT_CODE:-?}/${DC_CODE:-?}, Рунет: ${RU_IP:-?}) — выполнен откат." >&2'
+          : '  echo "Проверка с этого ПК не прошла (прямой IP: ${CF_IP:-?}, VPN-узел: ${VPN_IP:-?}) — выполнен откат." >&2',
+        '  echo "Для диагностики по SSH выполните: aegis-xkeen-diag" >&2',
+        '  exit 1',
+        'fi',
+        ')',
+      );
+    } else {
+      macLines.push(
+        'CF=$(curl -4 -fsSL --max-time 8 https://cloudflare.com/cdn-cgi/trace 2>/dev/null || true)',
+        'CF_RAW=$(printf \'%s\\n\' "$CF" | awk -F= \'/^ip=/{print $2; exit}\' | tr -d \'\\r\\n \')',
+        'CF_IP="$CF_RAW"',
+        'CF_V6=""',
+        'case "$CF_RAW" in',
+        '  ""|*:*)',
+        '    [ -n "$CF_RAW" ] && CF_V6="$CF_RAW"',
+        '    CF_V4=$(curl -4 -fsSL --max-time 6 https://ipv4.icanhazip.com 2>/dev/null | tr -d \'\\r\\n \' || true)',
+        '    case "$CF_V4" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) CF_IP="$CF_V4" ;; esac',
+        '    ;;',
+        'esac',
+        'OK=1',
+        'if [ -z "$CF_IP" ]; then OK=0; fi',
+      );
+      if (scope !== 'policy') {
+        macLines.push(
+          'if [ "$OK" -eq 1 ]; then',
+          '  if [ -n "$VPN_IP" ]; then',
+          '    case ",$VPN_IP," in',
+          '      *,"$CF_IP",*) ;;',
+          '      *) if [ -n "$WAN_IP" ]; then [ "$CF_IP" != "$WAN_IP" ] || OK=0; elif [ -n "$CF_V6" ] && [ "$CF_IP" != "$ISP_V4" ]; then case ",$VPN_IP," in *,"$CF_V6",*) ;; *) OK=0 ;; esac; else OK=0; fi ;;',
+          '    esac',
+          '  elif [ -n "$WAN_IP" ]; then',
+          '    [ "$CF_IP" != "$WAN_IP" ] || OK=0',
+          '  elif [ -n "$ISP_V4" ] && [ "$CF_IP" = "$ISP_V4" ]; then',
+          '    OK=0',
+          '  fi',
+          'fi',
+        );
+      }
+      if (needRuCheck) {
+        macLines.push(
+          'if [ "$OK" -eq 1 ]; then',
+          '  RU_BODY=$(curl -4 -fsSL --max-time 8 https://yandex.ru/internet 2>/dev/null || true)',
+          '  if [ -z "$RU_BODY" ]; then',
+          '    OK=0',
+          '  else',
+          '    RU_IP=$(printf \'%s\\n\' "$RU_BODY" | grep -oE \'"ipv4"[[:space:]]*:[[:space:]]*\\{[^}]*"value"[[:space:]]*:[[:space:]]*"[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"\' | head -n 1 | grep -oE \'[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\' | head -n 1 || true)',
+          '    if [ -n "$RU_IP" ]; then',
+          '      [ "$RU_IP" != "$CF_IP" ] || OK=0',
+          '    else',
+          '      curl -4 -fsSL --max-time 8 -o /dev/null https://ya.ru 2>/dev/null || OK=0',
+          '    fi',
+          '  fi',
+          'fi',
+        );
+      }
+      macLines.push(
+        'if [ "$OK" -eq 1 ]; then',
+        '  rssh "sh \'$R/s.sh\' --commit"',
+        '  CF_SHOW="$CF_IP"',
+        '  if [ -n "$CF_V6" ] && [ "$CF_V6" != "$CF_IP" ]; then CF_SHOW="$CF_IP, IPv6: $CF_V6"; fi',
+        '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_SHOW)."',
+        'else',
+        '  rssh "sh \'$R/s.sh\' --abort" || true',
+        '  echo "Проверка с этого ПК не прошла (было: ${ISP_V4:-?}, стало: ${CF_IP:-?}) — выполнен откат." >&2',
+        '  echo "Для диагностики по SSH выполните: aegis-xkeen-diag" >&2',
+        '  exit 1',
+        'fi',
+        ')',
+      );
+    }
     const macosLinuxCmd = macLines.join('\n') + '\n';
 
     // (b) Windows PowerShell 5.1 & 7 single-process SSH command (<3.5 KB without bundle)
@@ -3134,40 +3280,70 @@
       'powershell -NoP -Ep Bypass -File $bp -HostName $H -Port $P',
       'if($LASTEXITCODE){throw 1}',
       '}finally{$tc.Dispose()}',
-      '$i=(&$c https://icanhazip.com).Trim()',
-      "$B=@'",
-      bundleBody,
-      "'@",
-      " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.a$$;mkdir $D;trap '':>$D/b.aegis;rm -rf $D'' 0;r(){ while IFS= read -r l&&[ \"$l\" != $1 ];do printf \"%s\\n\" \"$l\";done>$D/$2;};r __AEGIS_END_SCRIPT__ s.sh;r __AEGIS_END_BUNDLE__ b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h||({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h));[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
-      '$e=[Text.UTF8Encoding]::new($false)',
-      '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
-      '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$e',
-      '$p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
-      '$w={param($x,$z)try{$in.Write($x,0,$x.Length);$in.Flush();if($z){$in.Close()}}catch [IO.IOException]{}}',
-      '&$w ([IO.File]::ReadAllBytes("$T\\s"));&$w $e.GetBytes("__AEGIS_END_SCRIPT__`n"+($B -replace "`r")+"`n__AEGIS_END_BUNDLE__`n")',
-      "$v=$q=''",
-      'while($null -ne ($l=$p.StandardOutput.ReadLine())){',
-      'switch -r ($l){',
-      "'^__AEGIS_WAN_IP__=(.+)'{$q=$Matches[1]}",
-      "'^__AEGIS_VPN_IP__=(.+)'{$v=$Matches[1]}",
-      "'^__AEGIS_STAGE1_OK__$'{",
-      "sleep 2;$ip=$v6='';if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$ip=$Matches[1]}",
-      "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=$ip",
-    ];
-    if (scope !== 'policy') {
+    ].concat(
+      act === 'proxy' ? [] : ['$i=(&$c https://icanhazip.com).Trim()'],
+      [
+        "$B=@'",
+        bundleBody,
+        "'@",
+        " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.a$$;mkdir $D;trap '':>$D/b.aegis;rm -rf $D'' 0;r(){ while IFS= read -r l&&[ \"$l\" != $1 ];do printf \"%s\\n\" \"$l\";done>$D/$2;};r __AEGIS_END_SCRIPT__ s.sh;r __AEGIS_END_BUNDLE__ b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h||({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h));[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
+        '$e=[Text.UTF8Encoding]::new($false)',
+        '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
+        '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$e',
+        '$p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
+        '$w={param($x,$z)try{$in.Write($x,0,$x.Length);$in.Flush();if($z){$in.Close()}}catch [IO.IOException]{}}',
+        '&$w ([IO.File]::ReadAllBytes("$T\\s"));&$w $e.GetBytes("__AEGIS_END_SCRIPT__`n"+($B -replace "`r")+"`n__AEGIS_END_BUNDLE__`n")',
+        act === 'proxy' ? "$v=''" : "$v=$q=''",
+        'while($null -ne ($l=$p.StandardOutput.ReadLine())){',
+        'switch -r ($l){',
+      ],
+      act === 'proxy' ? [] : ["'^__AEGIS_WAN_IP__=(.+)'{$q=$Matches[1]}"],
+      [
+        "'^__AEGIS_VPN_IP__=(.+)'{$v=$Matches[1]}",
+        "'^__AEGIS_STAGE1_OK__$'{",
+      ],
+    );
+    if (act === 'proxy') {
+      if (scope !== 'policy' && hasBypassList) {
+        psLines.push(
+          'sleep 2;$r=&$c https://yandex.ru/internet;$ok=if(!$r){0}elseif($r -match \'"ipv4"\\s*:\\s*\\{[^}]*"value"\\s*:\\s*"([\\d.]+)"\'){!$v -or $Matches[1] -notin ($v -split \',\')}else{&$c https://ya.ru}',
+          "if($ok){$k={param($u)curl.exe -4 -s -o nul -w '%{http_code}' -m8 $u};$ok=((&$k https://www.youtube.com/generate_204) -match '^[23]\\d\\d$') -or ((&$k https://discord.com/api/v9/experiments) -match '^([23]\\d\\d|40[13])$')}",
+        );
+      } else if (scope !== 'policy') {
+        psLines.push(
+          "sleep 2;$ip='';if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$ip=$Matches[1]}",
+          "$ok=$ip -and (!$v -or $ip -notin ($v -split ',')) -and (&$c https://ya.ru)",
+        );
+      } else {
+        psLines.push('sleep 2;$ok=[bool](&$c https://ya.ru)');
+      }
       psLines.push(
-        "if($ok){$ok=if($v -and $ip -in ($v -split ',')){1}elseif($q){$ip -ne $q}elseif($v){0}else{$ip -ne $i}}",
+        '&$w $e.GetBytes(("ABORT`n","COMMIT`n")[[bool]$ok]) 1',
+        '$vip=if($v){$v}else{\'OK\'};if($ok){"Готово (обход: $vip)"}else{"Сбой (обход)"}',
+        '}',
       );
-    }
-    if (needRuCheck) {
+    } else {
       psLines.push(
-        "if($ok){$r=&$c https://yandex.ru/internet;$ok=if(!$r){0}elseif($r -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){$Matches[1] -ne $ip}else{&$c https://ya.ru}}",
+        "sleep 2;$ip=$v6='';if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$ip=$Matches[1]}",
+        "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=$ip",
+      );
+      if (scope !== 'policy') {
+        psLines.push(
+          "if($ok){$ok=if($v -and $ip -in ($v -split ',')){1}elseif($q){$ip -ne $q}elseif($v){0}else{$ip -ne $i}}",
+        );
+      }
+      if (needRuCheck) {
+        psLines.push(
+          "if($ok){$r=&$c https://yandex.ru/internet;$ok=if(!$r){0}elseif($r -match '\"ipv4\"\\s*:\\s*\\{[^}]*\"value\"\\s*:\\s*\"([\\d.]+)\"'){$Matches[1] -ne $ip}else{&$c https://ya.ru}}",
+        );
+      }
+      psLines.push(
+        '&$w $e.GetBytes(("ABORT`n","COMMIT`n")[[bool]$ok]) 1',
+        'if($ok){"Готово ($ip$(if($v6){",$v6"}))"}else{"Сбой($i->$ip)"}',
+        '}',
       );
     }
     psLines.push(
-      '&$w $e.GetBytes(("ABORT`n","COMMIT`n")[[bool]$ok]) 1',
-      'if($ok){"Готово ($ip$(if($v6){",$v6"}))"}else{"Сбой($i->$ip)"}',
-      '}',
       "'^__AEGIS_POLICY_MANUAL__$'{'Нужна политика xkeen';$in.Close()}",
       'default{$l}',
       '}}',
@@ -3607,7 +3783,7 @@
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const subs = Array.isArray(opts.subs) ? opts.subs : [];
     const lists = Array.isArray(opts.lists) ? opts.lists : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
@@ -3749,27 +3925,44 @@
       { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'none' } } },
     ]);
 
+    const dnsProv = resolveDnsProvider(dns, dnsProviders);
     const needsDomesticDnsDirect = Boolean(
-      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+      dnsProv && act === 'direct' && dom && domainValues.length && ruDns[0],
     );
     const rules = [
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
-    if (needsDomesticDnsDirect) {
-      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
-    }
-    if (domainValues.length) {
-      rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
-    }
-    if (ipValues.length) {
-      rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
-    }
-    if (inboundMode === 'tproxy') {
-      rules.push(Object.assign({ type: 'field', inboundTag: ['tproxy'] }, proxyRef));
-    } else if (inboundMode === 'hybrid') {
-      rules.push(Object.assign({ type: 'field', inboundTag: ['redirect', 'tproxy'] }, proxyRef));
+    if (act === 'proxy') {
+      if (ruDns.length) {
+        rules.push({ type: 'field', ip: ruDns.slice(), outboundTag: 'direct' });
+      }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
+      }
+      if (domainValues.length) {
+        rules.push(Object.assign({ type: 'field', domain: domainValues }, proxyRef));
+      }
+      if (ipValues.length) {
+        rules.push(Object.assign({ type: 'field', ip: ipValues }, proxyRef));
+      }
+      rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
     } else {
-      rules.push(Object.assign({ type: 'field', network: 'tcp,udp' }, proxyRef));
+      if (needsDomesticDnsDirect) {
+        rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+      }
+      if (domainValues.length) {
+        rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
+      }
+      if (ipValues.length) {
+        rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
+      }
+      if (inboundMode === 'tproxy') {
+        rules.push(Object.assign({ type: 'field', inboundTag: ['tproxy'] }, proxyRef));
+      } else if (inboundMode === 'hybrid') {
+        rules.push(Object.assign({ type: 'field', inboundTag: ['redirect', 'tproxy'] }, proxyRef));
+      } else {
+        rules.push(Object.assign({ type: 'field', network: 'tcp,udp' }, proxyRef));
+      }
     }
 
     config.routing = { domainStrategy: 'IPIfNonMatch' };
@@ -3843,10 +4036,11 @@
 
   function buildV2rayARules(opts = {}) {
     const lists = Array.isArray(opts.lists) ? opts.lists.filter(Boolean) : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
+    const dnsProviders = opts.dnsProviders || DEFAULT_DNS_PROVIDERS;
     const ruDns = normalizeRuDns(opts.ruDns);
     const inlineData = opts.inlineData || null;
     const mode = opts.mode === 'inline'
@@ -3860,12 +4054,24 @@
     const warnings = [];
     const lines = [
       '# Aegis RoutingA (' + (lists.length ? lists.join(', ') : 'custom') + ' · ' + act + ') — https://github.com/anten-ka/aegis',
-      'default: proxy',
+      act === 'proxy' ? 'default: direct' : 'default: proxy',
       'ip(' + LAN_CIDRS_V4.map((c) => '"' + c + '"').join(', ') + ') -> direct',
       'ip(' + LAN_CIDRS_V6.concat(['::1/128']).map((c) => '"' + c + '"').join(', ') + ') -> direct',
     ];
 
-    if (act === 'direct' && dns !== 'off') {
+    if (act === 'proxy') {
+      const dnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
+      if (dnsCidrs.length) {
+        lines.push('ip(' + dnsCidrs.map((c) => '"' + c + '"').join(', ') + ') -> direct');
+      }
+      const dnsProv = resolveDnsProvider(dns, dnsProviders);
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        const remoteCidrs = dnsProv.v4.map(formatRoutingACidr).filter(Boolean);
+        if (remoteCidrs.length) {
+          lines.push('ip(' + remoteCidrs.map((c) => '"' + c + '"').join(', ') + ') -> proxy');
+        }
+      }
+    } else if (act === 'direct' && dns !== 'off') {
       const dnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
       if (dnsCidrs.length) {
         lines.push('ip(' + dnsCidrs.map((c) => '"' + c + '"').join(', ') + ') -> direct');
@@ -3937,7 +4143,7 @@
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const subs = Array.isArray(opts.subs) ? opts.subs : [];
     const lists = Array.isArray(opts.lists) ? opts.lists : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
@@ -4036,22 +4242,39 @@
       { tag: 'block', protocol: 'blackhole', settings: { response: { type: 'none' } } },
     ]);
 
+    const dnsProv = resolveDnsProvider(dns, dnsProviders);
     const needsDomesticDnsDirect = Boolean(
-      resolveDnsProvider(dns, dnsProviders) && act === 'direct' && dom && domainValues.length && ruDns[0],
+      dnsProv && act === 'direct' && dom && domainValues.length && ruDns[0],
     );
     const rules = [
       { type: 'field', ip: LAN_CIDRS.slice(), outboundTag: 'direct' },
     ];
-    if (needsDomesticDnsDirect) {
-      rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+    if (act === 'proxy') {
+      if (ruDns.length) {
+        rules.push({ type: 'field', ip: ruDns.slice(), outboundTag: 'direct' });
+      }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
+      }
+      if (domainValues.length) {
+        rules.push(Object.assign({ type: 'field', domain: domainValues }, proxyRef));
+      }
+      if (ipValues.length) {
+        rules.push(Object.assign({ type: 'field', ip: ipValues }, proxyRef));
+      }
+      rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
+    } else {
+      if (needsDomesticDnsDirect) {
+        rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+      }
+      if (domainValues.length) {
+        rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
+      }
+      if (ipValues.length) {
+        rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
+      }
+      rules.push(Object.assign({ type: 'field', network: 'tcp,udp' }, proxyRef));
     }
-    if (domainValues.length) {
-      rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
-    }
-    if (ipValues.length) {
-      rules.push({ type: 'field', ip: ipValues, outboundTag: listOutbound });
-    }
-    rules.push(Object.assign({ type: 'field', network: 'tcp,udp' }, proxyRef));
 
     config.routing = { domainStrategy: 'IPIfNonMatch' };
     if (multi) {
@@ -4083,7 +4306,7 @@
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const rawSubs = Array.isArray(opts.subs) ? opts.subs : [];
     const lists = Array.isArray(opts.lists) ? opts.lists.filter(Boolean) : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
@@ -4212,32 +4435,53 @@
 
     const proxyNames = proxies.map((p) => p.name);
     const hasProxies = proxyNames.length > 0 || validSubs.length > 0;
+    const mihomoSlugs = resolveCombinedRuleSlugs(lists);
     const dnsProv = resolveDnsProvider(dns, dnsProviders);
     if (dnsProv) {
-      const bootstrapDns = [ruDns[0] || '77.88.8.8'];
-      const foreignBootstrap = (dnsProv.v4 && dnsProv.v4[0]) || '1.1.1.1';
-      if (foreignBootstrap && !bootstrapDns.includes(foreignBootstrap)) {
-        bootstrapDns.push(foreignBootstrap);
-      }
-      const dnsBlock = {
-        enable: true,
-        listen: flavor === 'client' ? '127.0.0.1:1053' : '0.0.0.0:1053',
-        'enhanced-mode': 'redir-host',
-        'default-nameserver': bootstrapDns.slice(),
-        nameserver: [dnsProv.doh],
-      };
-      if (hasProxies) {
-        dnsBlock['respect-rules'] = true;
-        dnsBlock['proxy-server-nameserver'] = bootstrapDns.slice();
-      }
-      if (act === 'direct' && dom && lists.length) {
-        const policy = {};
-        for (let i = 0; i < lists.length; i++) {
-          policy['rule-set:aegis-' + lists[i] + '-domain'] = ruDns.slice();
+      if (act === 'proxy') {
+        const dnsBlock = {
+          enable: true,
+          listen: flavor === 'client' ? '127.0.0.1:1053' : '0.0.0.0:1053',
+          'enhanced-mode': 'redir-host',
+          'default-nameserver': ruDns.slice(),
+          nameserver: ruDns.slice(),
+          'respect-rules': true,
+          'proxy-server-nameserver': ruDns.slice(),
+        };
+        if (dom && mihomoSlugs.length) {
+          const policy = {};
+          for (let i = 0; i < mihomoSlugs.length; i++) {
+            policy['rule-set:aegis-' + mihomoSlugs[i] + '-domain'] = [dnsProv.doh];
+          }
+          dnsBlock['nameserver-policy'] = policy;
         }
-        dnsBlock['nameserver-policy'] = policy;
+        config.dns = dnsBlock;
+      } else {
+        const bootstrapDns = [ruDns[0] || '77.88.8.8'];
+        const foreignBootstrap = (dnsProv.v4 && dnsProv.v4[0]) || '1.1.1.1';
+        if (foreignBootstrap && !bootstrapDns.includes(foreignBootstrap)) {
+          bootstrapDns.push(foreignBootstrap);
+        }
+        const dnsBlock = {
+          enable: true,
+          listen: flavor === 'client' ? '127.0.0.1:1053' : '0.0.0.0:1053',
+          'enhanced-mode': 'redir-host',
+          'default-nameserver': bootstrapDns.slice(),
+          nameserver: [dnsProv.doh],
+        };
+        if (hasProxies) {
+          dnsBlock['respect-rules'] = true;
+          dnsBlock['proxy-server-nameserver'] = bootstrapDns.slice();
+        }
+        if (act === 'direct' && dom && mihomoSlugs.length) {
+          const policy = {};
+          for (let i = 0; i < mihomoSlugs.length; i++) {
+            policy['rule-set:aegis-' + mihomoSlugs[i] + '-domain'] = ruDns.slice();
+          }
+          dnsBlock['nameserver-policy'] = policy;
+        }
+        config.dns = dnsBlock;
       }
-      config.dns = dnsBlock;
     }
 
     if (proxies.length) {
@@ -4315,17 +4559,33 @@
       'IP-CIDR6,fe80::/10,DIRECT,no-resolve',
       'IP-CIDR6,::1/128,DIRECT,no-resolve',
     ];
-    if (dnsProv && hasProxies && act === 'direct' && dom && lists.length) {
+    if (act === 'proxy') {
+      for (let i = 0; i < ruDns.length; i++) {
+        const ruIp = String(ruDns[i] || '').trim();
+        if (isValidIPv4(ruIp)) rules.push('IP-CIDR,' + ruIp + '/32,DIRECT,no-resolve');
+        else if (isValidIPv6(ruIp)) rules.push('IP-CIDR6,' + ruIp + '/128,DIRECT,no-resolve');
+      }
+      if (dnsProv) {
+        const remoteV4 = Array.isArray(dnsProv.v4) ? dnsProv.v4 : [];
+        for (let i = 0; i < remoteV4.length; i++) {
+          const rIp = String(remoteV4[i] || '').trim();
+          if (isValidIPv4(rIp)) rules.push('IP-CIDR,' + rIp + '/32,PROXY,no-resolve');
+          else if (isValidIPv6(rIp)) rules.push('IP-CIDR6,' + rIp + '/128,PROXY,no-resolve');
+        }
+        const dohHost = extractDohHost(dnsProv);
+        if (dohHost) rules.push('DOMAIN,' + dohHost + ',PROXY');
+      }
+    } else if (dnsProv && hasProxies && act === 'direct' && dom && lists.length) {
       for (let i = 0; i < ruDns.length; i++) {
         const ruIp = String(ruDns[i] || '').trim();
         if (isValidIPv4(ruIp)) rules.push('IP-CIDR,' + ruIp + '/32,DIRECT,no-resolve');
         else if (isValidIPv6(ruIp)) rules.push('IP-CIDR6,' + ruIp + '/128,DIRECT,no-resolve');
       }
     }
-    const mihomoAction = act === 'direct' ? 'DIRECT' : 'REJECT';
+    const mihomoAction = act === 'proxy' ? 'PROXY' : (act === 'direct' ? 'DIRECT' : 'REJECT');
 
-    for (let i = 0; i < lists.length; i++) {
-      const t = lists[i];
+    for (let i = 0; i < mihomoSlugs.length; i++) {
+      const t = mihomoSlugs[i];
       if (dom) {
         const name = 'aegis-' + t + '-domain';
         ruleProviders[name] = {
@@ -4351,7 +4611,7 @@
         rules.push('RULE-SET,' + name + ',' + mihomoAction + ',no-resolve');
       }
     }
-    rules.push('MATCH,PROXY');
+    rules.push(act === 'proxy' ? 'MATCH,DIRECT' : 'MATCH,PROXY');
 
     if (Object.keys(ruleProviders).length) {
       config['rule-providers'] = ruleProviders;
@@ -4692,7 +4952,7 @@
     const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
     const subs = Array.isArray(opts.subs) ? opts.subs : [];
     const rawLists = Array.isArray(opts.lists) ? opts.lists : [];
-    const act = opts.act === 'block' ? 'block' : 'direct';
+    const act = normalizeAct(opts.act);
     const dom = opts.dom !== false;
     const ip = opts.ip !== false;
     const dns = opts.dns || 'cf';
@@ -4748,17 +5008,7 @@
       };
     }
 
-    const uniqueLists = [];
-    for (let i = 0; i < rawLists.length; i++) {
-      const t = String(rawLists[i] || '').trim();
-      if (t && !uniqueLists.includes(t)) uniqueLists.push(t);
-    }
-    const listSet = new Set(uniqueLists);
-    const isRunet = uniqueLists.length === 4
-      && listSet.has('yandex') && listSet.has('ru-services') && listSet.has('vk') && listSet.has('whitelist');
-    const isRuCore = uniqueLists.length === 3
-      && listSet.has('yandex') && listSet.has('ru-services') && listSet.has('vk');
-    const slugs = isRunet ? ['runet'] : (isRuCore ? ['ru-core'] : uniqueLists);
+    const slugs = resolveCombinedRuleSlugs(rawLists);
 
     const ruleSets = [];
     const domainRuleSetTags = [];
@@ -4809,11 +5059,13 @@
       ];
       const dnsObj = {
         servers: dnsServers,
-        final: 'dns-remote',
+        final: act === 'proxy' ? 'dns-direct' : 'dns-remote',
       };
       if (domainRuleSetTags.length) {
         if (act === 'direct') {
           dnsObj.rules = [{ rule_set: domainRuleSetTags.slice(), server: 'dns-direct' }];
+        } else if (act === 'proxy') {
+          dnsObj.rules = [{ rule_set: domainRuleSetTags.slice(), server: 'dns-remote' }];
         } else {
           dnsObj.rules = [{ rule_set: domainRuleSetTags.slice(), action: 'reject' }];
         }
@@ -4891,6 +5143,8 @@
     if (allRuleSetTags.length) {
       if (act === 'direct') {
         routeRules.push({ rule_set: allRuleSetTags.slice(), outbound: 'direct' });
+      } else if (act === 'proxy') {
+        routeRules.push({ rule_set: allRuleSetTags.slice(), outbound: 'proxy' });
       } else {
         routeRules.push({ rule_set: allRuleSetTags.slice(), action: 'reject' });
       }
@@ -4902,7 +5156,7 @@
     if (dnsProv) route.default_domain_resolver = 'dns-direct';
     if (ruleSets.length) route.rule_set = ruleSets;
     route.rules = routeRules;
-    route.final = 'proxy';
+    route.final = act === 'proxy' ? 'direct' : 'proxy';
     config.route = route;
 
     return {
@@ -4935,7 +5189,69 @@
     return [];
   }
 
-  function mergeWireGuardConf(rawConf, allowedIpsLine, dnsList, isLinuxRouter) {
+  function isPlainObject(v) {
+    return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  }
+
+  function resolveWireGuardArgs(allowedIpsLine, dnsOrOpts, isLinuxOrOpts, extraOpts) {
+    let opts = null;
+    let dnsListArg = dnsOrOpts;
+    let isLinuxRouter = false;
+
+    if (isPlainObject(dnsOrOpts)) {
+      opts = dnsOrOpts;
+      dnsListArg = opts.dnsList !== undefined ? opts.dnsList : null;
+      isLinuxRouter = Boolean(opts.isLinuxRouter || (typeof isLinuxOrOpts === 'boolean' && isLinuxOrOpts));
+    } else if (isPlainObject(isLinuxOrOpts)) {
+      opts = isLinuxOrOpts;
+      isLinuxRouter = Boolean(opts.isLinuxRouter);
+    } else {
+      isLinuxRouter = Boolean(isLinuxOrOpts);
+      if (isPlainObject(extraOpts)) {
+        opts = extraOpts;
+        if (opts.isLinuxRouter !== undefined) isLinuxRouter = Boolean(opts.isLinuxRouter);
+      }
+    }
+
+    const act = opts ? normalizeAct(opts.act) : 'direct';
+    let allowedVal = normalizeAllowedIps(allowedIpsLine);
+    let dnsItems;
+
+    if (opts && opts.dns !== undefined) {
+      const prov = resolveDnsProvider(opts.dns, opts.dnsProviders);
+      dnsItems = prov && Array.isArray(prov.v4) ? prov.v4.slice() : [];
+    } else {
+      dnsItems = normalizeDnsList(dnsListArg);
+    }
+
+    if (act === 'proxy' && allowedVal && dnsItems.length) {
+      const dnsCidrs = dnsItems.map(formatRoutingACidr).filter(Boolean);
+      const existing = allowedVal.split(',').map((s) => s.trim()).filter(Boolean);
+      const seen = new Set();
+      const combined = [];
+      for (let i = 0; i < dnsCidrs.length; i++) {
+        const c = dnsCidrs[i];
+        if (!seen.has(c)) {
+          seen.add(c);
+          combined.push(c);
+        }
+      }
+      for (let i = 0; i < existing.length; i++) {
+        const raw = existing[i];
+        const norm = formatRoutingACidr(raw);
+        if (!seen.has(raw) && !seen.has(norm)) {
+          seen.add(raw);
+          seen.add(norm);
+          combined.push(raw);
+        }
+      }
+      allowedVal = combined.join(', ');
+    }
+
+    return { act, allowedVal, dnsItems, isLinuxRouter };
+  }
+
+  function mergeWireGuardConf(rawConf, allowedIpsLine, dnsList, isLinuxRouter, extraOpts) {
     const text = String(rawConf == null ? '' : rawConf);
     if (!text.trim()) {
       return {
@@ -4949,7 +5265,8 @@
       };
     }
 
-    const allowedVal = normalizeAllowedIps(allowedIpsLine);
+    const resolved = resolveWireGuardArgs(allowedIpsLine, dnsList, isLinuxRouter, extraOpts);
+    const allowedVal = resolved.allowedVal;
     if (!allowedVal) {
       return {
         ok: false,
@@ -4962,7 +5279,8 @@
       };
     }
 
-    const dnsItems = normalizeDnsList(dnsList);
+    const dnsItems = resolved.dnsItems;
+    const linuxRouter = resolved.isLinuxRouter;
     const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
     // Split config into preamble + sections while preserving all lines and order.
@@ -5067,7 +5385,7 @@
       }
     }
 
-    if (isLinuxRouter && !hasPostUp) {
+    if (linuxRouter && !hasPostUp) {
       warnings.push('Для Linux (wg-quick) и роутеров добавьте статический маршрут к IP-адресу VPN-сервера мимо туннеля, иначе туннель не поднимется.');
     }
 
@@ -5084,9 +5402,11 @@
     };
   }
 
-  function buildWireGuardSkeleton(allowedIpsLine, dnsList, isLinuxRouter) {
-    const allowedVal = normalizeAllowedIps(allowedIpsLine) || '0.0.0.0/0, ::/0';
-    const dnsItems = normalizeDnsList(dnsList);
+  function buildWireGuardSkeleton(allowedIpsLine, dnsList, isLinuxRouter, extraOpts) {
+    const resolved = resolveWireGuardArgs(allowedIpsLine, dnsList, isLinuxRouter, extraOpts);
+    const allowedVal = resolved.allowedVal || '0.0.0.0/0, ::/0';
+    const dnsItems = resolved.dnsItems;
+    const linuxRouter = resolved.isLinuxRouter;
     const warnings = [];
 
     const lines = [
@@ -5099,7 +5419,7 @@
     if (dnsItems.length) {
       lines.push('DNS = ' + dnsItems.join(', '));
     }
-    if (isLinuxRouter) {
+    if (linuxRouter) {
       lines.push('# Для Linux wg-quick раскомментируйте и подставьте адрес сервера, шлюз и интерфейс:');
       lines.push('# PostUp = ip route add <IP_сервера>/32 via <шлюз> dev <интерфейс>');
       lines.push('# PostDown = ip route del <IP_сервера>/32');
