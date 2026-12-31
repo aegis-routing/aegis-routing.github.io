@@ -14,19 +14,19 @@ const GEN = { yandex: 'Яндекса', 'ru-services': 'других серви�
 // Режим 2 («Только обход в VPN»): только выбранные списки через VPN, остальное и весь рунет — напрямую.
 const BYPASS_LISTS = {
   geoblock: 'Популярные сервисы и ИИ',
-  rkn: 'Реестр РКН (Re:filter)',
+  refilter: 'Расширенный список (Re:filter)',
 };
 const BYPASS_HINTS = {
   geoblock: 'YouTube, Discord, Telegram, ChatGPT/Claude/Gemini, соцсети, игры',
-  rkn: 'Полная база блокировок РКН (~80 тыс. доменов; для слабых роутеров лучше первый список)',
+  refilter: 'Полная база доменов и сетей Re:filter (~75 тыс. доменов; для слабых роутеров лучше первый список)',
 };
 const BYPASS_NOM = {
   geoblock: 'популярные сервисы и ИИ',
-  rkn: 'реестр РКН (Re:filter)',
+  refilter: 'расширенный список (Re:filter)',
 };
 const BYPASS_GEN = {
   geoblock: 'популярных сервисов и ИИ',
-  rkn: 'реестра РКН (Re:filter)',
+  refilter: 'расширенного списка (Re:filter)',
 };
 const DNS_PROVIDERS = {
   cf: { label: 'Cloudflare', v4: ['1.1.1.1', '1.0.0.1'], doh: 'https://cloudflare-dns.com/dns-query' },
@@ -39,11 +39,11 @@ const STATIC_ANCHORS = new Set(['page', 'head', 'left', 'right', 's1', 's2', 's3
 const LOOKUP_SAMPLES = ['ya.ru', 'gosuslugi.ru', 'tbank.ru', 'vk.com', 'youtube.com'];
 const LOOKUP_SAMPLES_BYPASS = ['youtube.com', 'chatgpt.com', 'discord.com', 'ya.ru', 'gosuslugi.ru'];
 const ACTS = {
-  direct: { label: 'Напрямую', hint: 'мимо VPN, остальное в VPN' },
-  proxy: { label: 'Через VPN', hint: 'в обход, остальное напрямую' },
-  block: { label: 'Блокировать', hint: 'не открывать' },
+  direct: { label: 'Напрямую', hint: 'отмеченное — мимо VPN, остальное — в VPN' },
+  proxy: { label: 'Через VPN', hint: 'только отмеченное — в VPN, остальное — напрямую' },
+  block: { label: 'Блокировать', hint: 'не открывать отмеченное' },
 };
-const WG_BYPASS_DIRECT_WHY = 'В WireGuard списки обхода работают только в направлении «Через VPN» (AllowedIPs из подсетей списка); чтобы пускать мимо VPN списки Рунета, выберите их в шаге 1.';
+const WG_BYPASS_DIRECT_WHY = 'В WireGuard эти списки работают только в направлении «Через VPN» (в туннель идут только их адреса); чтобы пускать мимо VPN российские сайты, выберите «Списки Рунета» в шаге 1.';
 const SRV_WHY_PROXY = 'Точечный обход настраивается на роутере или устройстве: VPN-сервер получает уже направленный в него трафик. На сервере доступна только блокировка списков.';
 // Где официальной документации нет, ссылаемся на код приложения на закреплённом коммите.
 const SRC = {
@@ -237,7 +237,7 @@ const FRIENDLY_ALIASES = {
 };
 const QUICK_PRESETS = [
   { code: 'fe', label: 'Keenetic · XKeen' },
-  { code: 'p1x', label: 'Только обход в VPN' },
+  { code: 'p1x', label: 'Только выбранное в VPN' },
   { code: 'fh', label: 'Happ · весь рунет' },
   { code: 'fi', label: 'INCY · весь рунет' },
   { code: 'fx', label: 'Xray · весь рунет' },
@@ -1242,11 +1242,27 @@ function toggleListKey(k, group) {
     : activeListKeys(group).filter((x) => cur.includes(x) || x === k);
   render();
 }
+const LIST_GROUP_DEFAULT_LOGIC = {
+  runet: 'отмеченное — мимо VPN, остальное — через VPN',
+  bypass: 'только отмеченное — через VPN, остальное — напрямую',
+};
+function logicCaptionForAct(act) {
+  if (act === 'proxy') return 'только отмеченное — через VPN, остальное — напрямую';
+  if (act === 'block') return 'отмеченное не открывается';
+  return 'отмеченное — мимо VPN, остальное — через VPN';
+}
 function renderLists() {
   const box = $('lists');
   if (!box) return;
   for (const b of box.querySelectorAll('[data-k]')) {
     b.setAttribute('aria-checked', String(b.dataset.group === st.mode && st.lists.includes(b.dataset.k)));
+  }
+  for (const grp of box.querySelectorAll('[data-list-group]')) {
+    const g = grp.dataset.listGroup;
+    const active = g === st.mode;
+    grp.classList.toggle('is-active', active);
+    const lbl = grp.querySelector('[data-group-logic]');
+    if (lbl) lbl.textContent = logicCaptionForAct(active ? st.act : defaultActFor(st.app, g));
   }
 }
 function renderAction() {
@@ -1267,7 +1283,7 @@ function renderAction() {
   $('whys').replaceChildren(...off.map((k) => el('p', { class: 'ae-why', id: 'why-' + k }, icon('info', true),
     el('span', {}, el('b', {}, ACTS[k].label + ' недоступно.'), ' ', appWhyDisabled(st.app, k, st.mode)))));
 }
-function buildListGroup(group, heading, entries, hints) {
+function buildListGroup(group, heading, defaultLogic, entries, hints) {
   const tiles = Object.entries(entries).map(([k, v]) => {
     const desc = hints && hints[k] ? el('span', { class: 'ae-pick__desc' }, hints[k]) : null;
     const b = el('button', {
@@ -1286,16 +1302,18 @@ function buildListGroup(group, heading, entries, hints) {
     b.addEventListener('click', () => toggleListKey(k, group));
     return b;
   });
-  return el('div', { class: 'ae-list-grp', 'data-list-group': group },
-    el('span', { class: 'ae-list-grp__h' }, heading),
+  return el('div', { class: 'ae-list-grp' + (st.mode === group ? ' is-active' : ''), 'data-list-group': group },
+    el('div', { class: 'ae-list-grp__head' },
+      el('span', { class: 'ae-list-grp__h' }, heading),
+      el('span', { class: 'ae-list-grp__logic', 'data-group-logic': group }, defaultLogic)),
     el('div', { class: 'ae-grid ae-grid--lists' }, tiles));
 }
 function buildTiles() {
   const listsBox = $('lists');
   if (listsBox) {
     listsBox.replaceChildren(
-      buildListGroup('runet', 'Списки Рунета', LISTS, null),
-      buildListGroup('bypass', 'Заблокированные сервисы и ИИ', BYPASS_LISTS, BYPASS_HINTS),
+      buildListGroup('runet', 'Списки Рунета', LIST_GROUP_DEFAULT_LOGIC.runet, LISTS, null),
+      buildListGroup('bypass', 'Зарубежные сервисы и ИИ', LIST_GROUP_DEFAULT_LOGIC.bypass, BYPASS_LISTS, BYPASS_HINTS),
     );
   }
   const platBar = $('plat-bar');
@@ -1533,10 +1551,10 @@ function render(opts = {}) {
   const announce = opts.announce !== false;
   if (incomingCode !== null && encodePreset() !== incomingCode) incomingCode = null;
   const app = APPS[st.app];
+  renderAction();
   renderLists();
   renderListsNote();
   renderCatalog();
-  renderAction();
 
   const proxy = st.act === 'proxy';
   const domip = DOMIP.includes(st.app);
@@ -1623,7 +1641,7 @@ function mihomoYaml(action) {
   const d = dnsInfo();
   const blocks = [];
   const cur = sel();
-  const slugs = (cur.length === 2 && cur.includes('geoblock') && cur.includes('rkn')) ? ['bypass'] : cur;
+  const slugs = (cur.length === 2 && cur.includes('geoblock') && cur.includes('refilter')) ? ['bypass'] : cur;
   if (d) {
     if (proxy) {
       const dnsLines = [
@@ -3604,8 +3622,8 @@ function matchCanonicalPreset(lists = sel(), act = st.act) {
     if (act !== 'proxy') return null;
     const key = BYPASS_LIST_KEYS.filter((k) => lists.includes(k)).join('_');
     if (key === 'geoblock') return 'geoblock';
-    if (key === 'geoblock_rkn') return 'bypass';
-    if (key === 'rkn') return 'rkn';
+    if (key === 'geoblock_refilter') return 'bypass';
+    if (key === 'refilter') return 'refilter';
     return null;
   }
   const key = LIST_KEYS.filter((k) => lists.includes(k)).join('_');
@@ -3624,8 +3642,8 @@ function v2rayaRelPath(lists = sel(), act = st.act) {
   const isBypassLists = lists.some((k) => BYPASS_LIST_KEYS.includes(k));
   if (isBypassLists) {
     const clean = BYPASS_LIST_KEYS.filter((k) => lists.includes(k));
-    if (clean.includes('rkn')) {
-      return 'presets/v2raya/' + (clean.length === 2 ? 'bypass' : 'rkn') + '-ext-proxy.txt';
+    if (clean.includes('refilter')) {
+      return 'presets/v2raya/' + (clean.length === 2 ? 'bypass' : 'refilter') + '-ext-proxy.txt';
     }
     return 'v2raya/geoblock-' + act + '.txt';
   }
@@ -3689,8 +3707,8 @@ function permanentUrlsForCurrentState() {
       push('aegis-update.sh', PUB + 'scripts/aegis-update.sh');
       break;
     case 'v2raya':
-      if (lists.includes('rkn')) {
-        if (proxy && (slug === 'rkn' || slug === 'bypass')) {
+      if (lists.includes('refilter')) {
+        if (proxy && (slug === 'refilter' || slug === 'bypass')) {
           push('RoutingA (ext: .dat)', PUB + 'presets/v2raya/' + slug + '-ext-proxy.txt');
         }
       } else {
@@ -3886,30 +3904,30 @@ const PRESETS_HUB_CATS = [
   },
   {
     id: 'bypass',
-    label: 'Только обход',
-    desc: 'Постоянные ссылки для режима «Только обход в VPN» (популярные сервисы, ИИ и реестр РКН — всё остальное и рунет напрямую).',
+    label: 'Только через VPN',
+    desc: 'Постоянные ссылки, когда через VPN идут только выбранные сервисы и ИИ, а рунет и остальной интернет — напрямую.',
     rows: [
       ['XKeen · 05_routing (популярные и ИИ)', 'presets/xkeen/geoblock-05_routing.json'],
-      ['XKeen · 05_routing (всё + РКН)', 'presets/xkeen/bypass-05_routing.json'],
+      ['XKeen · 05_routing (всё + Re:filter)', 'presets/xkeen/bypass-05_routing.json'],
       ['XKeen · 02_dns (Cloudflare · обход)', 'presets/xkeen/bypass-02_dns-cf.json'],
       ['XKeen · 02_dns (Google · обход)', 'presets/xkeen/bypass-02_dns-gg.json'],
       ['Mihomo · популярные и ИИ (.yaml)', 'presets/mihomo/geoblock-rules.yaml'],
-      ['Mihomo · всё + РКН (.yaml)', 'presets/mihomo/bypass-rules.yaml'],
+      ['Mihomo · всё + Re:filter (.yaml)', 'presets/mihomo/bypass-rules.yaml'],
       ['Mihomo · домены обхода (.txt)', 'mihomo/bypass-domain.txt'],
       ['Mihomo · IP обхода (.txt)', 'mihomo/bypass-ip.txt'],
       ['Sing-box · geosite обхода (.srs)', 'sing-box/geosite-aegis-bypass.srs'],
       ['Sing-box · geoip обхода (.srs)', 'sing-box/geoip-aegis-bypass.srs'],
       ['Sing-box · популярные и ИИ (.json)', 'presets/sing-box/geoblock-rules.json'],
-      ['Sing-box · всё + РКН (.json)', 'presets/sing-box/bypass-rules.json'],
+      ['Sing-box · всё + Re:filter (.json)', 'presets/sing-box/bypass-rules.json'],
       ['Happ / INCY · популярные и ИИ', 'presets/happ/geoblock-proxy.json'],
       ['Happ / INCY · популярные (Google DNS)', 'presets/happ/geoblock-proxy-gg.json'],
-      ['Happ / INCY · всё + РКН', 'presets/happ/bypass-proxy.json'],
+      ['Happ / INCY · всё + Re:filter', 'presets/happ/bypass-proxy.json'],
       ['Xray · популярные и ИИ (.json)', 'presets/xray/geoblock-routing.json'],
-      ['Xray · всё + РКН (.json)', 'presets/xray/bypass-routing.json'],
+      ['Xray · всё + Re:filter (.json)', 'presets/xray/bypass-routing.json'],
       ['v2rayA · популярные и ИИ (URL)', 'v2raya/geoblock-proxy.txt'],
-      ['v2rayA · всё + РКН (ext: .dat)', 'presets/v2raya/bypass-ext-proxy.txt'],
+      ['v2rayA · всё + Re:filter (ext: .dat)', 'presets/v2raya/bypass-ext-proxy.txt'],
       ['WireGuard · популярные и ИИ', 'presets/wireguard/geoblock-proxy-ips.txt'],
-      ['WireGuard · всё + РКН', 'presets/wireguard/bypass-proxy-ips.txt'],
+      ['WireGuard · всё + Re:filter', 'presets/wireguard/bypass-proxy-ips.txt'],
     ],
   },
 ];
@@ -4020,7 +4038,7 @@ function renderOut() {
   const warns = [], pre = [], notes = [], more = [];
   let list = null, src = null;
   const cfg = getCfg();
-  const rknRamNote = () => al('plain', 'info', 'Реестр РКН (~80 тыс. доменов):', 'на роутерах со 128 МБ RAM большая база требует больше памяти — если сервис перезапускается по нехватке RAM, оставьте только «Популярные сервисы и ИИ».');
+  const refilterRamNote = () => al('plain', 'info', 'Расширенный список Re:filter (~75 тыс. доменов):', 'на роутерах со 128 МБ RAM большая база требует больше памяти — если сервис перезапускается по нехватке RAM, оставьте только «Популярные сервисы и ИИ».');
 
   switch (st.app) {
     case 'xkeen': {
@@ -4034,7 +4052,7 @@ function renderOut() {
         warns.push(al('plain', 'info', 'Конфигуратор файлов недоступен:', 'ниже — правила Xray и загрузка .dat вручную.'));
         pre.push(code(xrayRules(ob)));
       }
-      if (curLists.includes('rkn')) warns.push(rknRamNote());
+      if (curLists.includes('refilter')) warns.push(refilterRamNote());
       if (isLazy) {
         list = null;
         notes.push(ok(outcome));
@@ -4085,7 +4103,7 @@ function renderOut() {
       } else {
         pre.push(code(mihomoYaml(proxy ? 'PROXY' : (direct ? 'DIRECT' : 'REJECT'))));
       }
-      if (curLists.includes('rkn')) warns.push(rknRamNote());
+      if (curLists.includes('refilter')) warns.push(refilterRamNote());
       if (isLazy) {
         list = null;
       } else if (st.xkeenMihomo === 'openwrt') {
@@ -4116,7 +4134,7 @@ function renderOut() {
         btns: cfgState.openwrtXrayMode === 'rules' && owrtUpdaterBtn ? [owrtUpdaterBtn] : null,
         code: owrtCronCmd,
       } : null;
-      if (curLists.includes('rkn')) warns.push(rknRamNote());
+      if (curLists.includes('refilter')) warns.push(refilterRamNote());
       if (cfg) {
         pre.push(cfgSeg('Режим OpenWrt Xray', [
           ['full', 'Готовый config.json'],
@@ -4184,13 +4202,13 @@ function renderOut() {
     }
     case 'v2raya': {
       const isLinux = st.plat === 'linux';
-      const hasRkn = curLists.includes('rkn');
-      const useUrl = st.xray === 'inline' && !hasRkn;
-      if (hasRkn) {
+      const hasRefilter = curLists.includes('refilter');
+      const useUrl = st.xray === 'inline' && !hasRefilter;
+      if (hasRefilter) {
         warns.push(al(
           'plain',
           'info',
-          'Для реестра РКН (~80 тыс. доменов) используется режим .dat (ext:):',
+          'Для расширенного списка Re:filter (~75 тыс. доменов) используется режим .dat (ext:):',
           'текстовый файл RoutingA по URL был бы слишком велик для v2rayA. Ниже — компактный ext-пресет и файлы .dat; для списка «Популярные сервисы и ИИ» доступен режим URL (24 ч).',
         ));
       } else {
@@ -4291,7 +4309,7 @@ function renderOut() {
             btns: v2Res && v2Res.updaterContent ? [cfgDownloadBtn(v2Res.updaterFilename || 'aegis-v2raya-update.sh', v2Res.updaterContent, 'text/x-shellscript;charset=utf-8', false)] : null,
             code: v2CronCmd },
         );
-        notes.push(al('plain', 'info', 'Экономия RAM:', 'при работе с .dat на роутере задайте V2RAY_CONF_GEOLOADER="memconservative"' + (hasRkn ? '.' : ' — или выберите режим URL (24 ч) без .dat.')));
+        notes.push(al('plain', 'info', 'Экономия RAM:', 'при работе с .dat на роутере задайте V2RAY_CONF_GEOLOADER="memconservative"' + (hasRefilter ? '.' : ' — или выберите режим URL (24 ч) без .dat.')));
       }
       notes.push(ok(outcome));
       more.push(note('В режиме URL v2rayA сама скачивает текстовый файл RoutingA с GitHub раз в 24 часа и не хранит бинарные .dat в оперативной памяти.'));
@@ -4299,7 +4317,7 @@ function renderOut() {
       break;
     }
     case 'podkop': {
-      if (curLists.includes('rkn')) warns.push(rknRamNote());
+      if (curLists.includes('refilter')) warns.push(refilterRamNote());
       if (cfg) {
         pre.push(cfgSeg('Режим Podkop / HomeProxy', [
           ['rules', 'Ссылки .srs (Podkop / HomeProxy)'],
@@ -4670,7 +4688,7 @@ function renderOut() {
       st.act = 'direct';
       render();
     });
-    const btnSwitchBypass = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm', id: 'guard-switch-bypass' }, 'Выбрать списки обхода');
+    const btnSwitchBypass = el('button', { type: 'button', class: 'ga-btn ga-btn--tertiary ga-btn--sm', id: 'guard-switch-bypass' }, 'Выбрать зарубежные сервисы');
     btnSwitchBypass.addEventListener('click', () => {
       st.mode = 'bypass';
       st.lists = ['geoblock'];
@@ -4682,7 +4700,7 @@ function renderOut() {
       'warn',
       'Списки Рунета выбраны с направлением «Через VPN» (остальной интернет — напрямую).',
       [btnDirect, btnSwitchBypass],
-      'Этот вариант подходит за границей (с VPN-сервером в РФ). Если вы в России, российские банки и сервисы пойдут через зарубежный VPN — переключите направление или выберите списки обхода:',
+      'Этот вариант подходит за границей (с VPN-сервером в РФ). Если вы в России, российские банки и сервисы пойдут через зарубежный VPN — переключите направление или выберите зарубежные сервисы:',
     ));
   } else if (st.mode === 'bypass' && st.act === 'direct') {
     const btnProxy = el('button', { type: 'button', class: 'ga-btn ga-btn--primary ga-btn--sm', id: 'guard-bypass-proxy' }, 'Пустить через VPN');
@@ -4693,9 +4711,9 @@ function renderOut() {
     warns.unshift(alBtns(
       'warning',
       'warn',
-      'Заблокированные сервисы выбраны с направлением «Напрямую» (остальной интернет и Рунет — через VPN).',
+      'Зарубежные сервисы и ИИ выбраны с направлением «Напрямую» (а Рунет и остальной интернет пойдут через VPN).',
       [btnProxy],
-      'В России заблокированные сайты без VPN не откроются. Чтобы пустить через VPN только выбранные списки, переключите направление:',
+      'Так отмеченные сервисы пойдут без VPN, а российские сайты — через VPN. Чтобы пустить через VPN только отмеченное, переключите направление:',
     ));
   }
   const permRows = st.app === 'goinst' ? [] : permanentUrlsForCurrentState();
@@ -4818,7 +4836,7 @@ function renderFlow(activeBranch = null, queryLabel = null) {
             'globe',
             'В ВЫБРАННЫХ СПИСКАХ',
             'Через VPN',
-            st.mode === 'bypass' ? 'в обход блокировок' : 'через VPN-сервер',
+            'через VPN-сервер',
             describeBranchDns('match'),
           )
           : flowNode(
@@ -4915,7 +4933,7 @@ function renderListsNote() {
   noteEl.removeAttribute('hidden');
   if (st.mode === 'bypass') {
     textEl.replaceChildren(
-      'Сайты и сети рунета (банки, Госуслуги, Яндекс, ВК) автоматически исключены из списков обхода — они всегда идут напрямую. Источники: ',
+      'Российские сайты и банки (Госуслуги, Яндекс, ВК и др.) исключены из этих списков автоматически — они всегда открываются напрямую. Источники: ',
       link('Re:filter', 'https://github.com/1andrevich/Re-filter-lists'),
       ' и ',
       link('roscomvpn-geosite', 'https://github.com/hydraponique/roscomvpn-geosite'),

@@ -1105,9 +1105,9 @@ const DEFAULT_MIHOMO_FILES = {
   'mihomo/whitelist-ip.txt': '194.54.14.0/24\n2a00:1370::/32\n',
   'mihomo/geoblock-domain.txt': '+.youtube.com\n+.youtu.be\n+.chatgpt.com\n+.openai.com\n+.claude.ai\n+.discord.com\n+.instagram.com\n',
   'mihomo/geoblock-ip.txt': '91.108.56.0/22\n149.154.160.0/20\n2001:67c:4e8::/48\n',
-  'mihomo/rkn-domain.txt': '+.youtube.com\n+.discord.com\n+.blocked-rkn.example\n',
-  'mihomo/rkn-ip.txt': '198.51.100.0/24\n',
-  'mihomo/bypass-domain.txt': '+.youtube.com\n+.youtu.be\n+.chatgpt.com\n+.openai.com\n+.claude.ai\n+.discord.com\n+.instagram.com\n+.blocked-rkn.example\n',
+  'mihomo/refilter-domain.txt': '+.youtube.com\n+.discord.com\n+.blocked-refilter.example\n',
+  'mihomo/refilter-ip.txt': '198.51.100.0/24\n',
+  'mihomo/bypass-domain.txt': '+.youtube.com\n+.youtu.be\n+.chatgpt.com\n+.openai.com\n+.claude.ai\n+.discord.com\n+.instagram.com\n+.blocked-refilter.example\n',
   'mihomo/bypass-ip.txt': '91.108.56.0/22\n149.154.160.0/20\n198.51.100.0/24\n2001:67c:4e8::/48\n',
 };
 
@@ -1939,7 +1939,7 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
     assert.ok(s1El && listsEl && listsEl.classList.contains('ae-list-groups'), '#lists must use .ae-list-groups inside #s1');
     const s3El = doc.getElementById('s3');
     const actionEl = doc.getElementById('action');
-    assert.ok(s3El && s3El.textContent.includes('направление'), '#s3 must label direction ("направление")');
+    assert.ok(s3El && s3El.textContent.includes('куда направить отмеченное'), '#s3 must label direction ("куда направить отмеченное")');
     assert.ok(actionEl && actionEl.classList.contains('ae-grid--3'), '#action must use .ae-grid--3 for 3 direction tiles');
     const s2El = doc.getElementById('s2');
     assert.ok(s2El && s2El.contains(doc.getElementById('plat-bar')), '#plat-bar must exist inside #s2');
@@ -2097,6 +2097,8 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       '.ae-cfg__subopt',
       '.ae-list-groups',
       '.ae-list-grp',
+      '.ae-list-grp__head',
+      '.ae-list-grp__logic',
       '.ae-grid--3',
       '.ae-perm',
       '.ae-hub',
@@ -2104,6 +2106,8 @@ describe('1. Static Security, CSP & .gitignore Gate', () => {
       assert.ok(aegisCss.includes(token), `aegis.css missing required rule/token: ${token}`);
     }
     assert.ok(!/\.ae-mode\b/.test(aegisCss), 'aegis.css must remove obsolete .ae-mode rules');
+    assert.ok(!/color\s*:\s*var\(--accent-soft/.test(aegisCss), 'aegis.css must never use translucent --accent-soft as text color');
+    assert.match(aegisCss, /\.ae-list-grp\.is-active\s+\.ae-list-grp__logic\s*\{[^}]*color\s*:\s*var\(--accent-text\)/, '.ae-list-grp.is-active .ae-list-grp__logic must use --accent-text for readable contrast');
   });
 
   test('Wave-2 (#11): aegis.css masks .ae-cfg__in.is-masked without filter: blur and scopes with :not(:placeholder-shown)', () => {
@@ -4309,7 +4313,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     {
       const xk = cfg.buildXkeenFiles({
         nodes: [vlessNode],
-        lists: ['geoblock', 'rkn'],
+        lists: ['geoblock', 'refilter'],
         act: 'proxy',
         dom: true,
         ip: true,
@@ -4329,8 +4333,8 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       const lanIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('192.168.0.0/16') && r.outboundTag === 'direct');
       const ruDnsIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('77.88.8.8') && r.outboundTag === 'direct');
       const remDnsIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('1.1.1.1') && r.outboundTag === 'proxy');
-      const domIdx = rules.findIndex((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:geoblock') && r.domain.includes('ext:aegis-site.dat:rkn') && r.outboundTag === 'proxy');
-      const ipIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('ext:aegis-ip.dat:geoblock') && r.ip.includes('ext:aegis-ip.dat:rkn') && r.outboundTag === 'proxy');
+      const domIdx = rules.findIndex((r) => Array.isArray(r.domain) && r.domain.includes('ext:aegis-site.dat:geoblock') && r.domain.includes('ext:aegis-site.dat:refilter') && r.outboundTag === 'proxy');
+      const ipIdx = rules.findIndex((r) => Array.isArray(r.ip) && r.ip.includes('ext:aegis-ip.dat:geoblock') && r.ip.includes('ext:aegis-ip.dat:refilter') && r.outboundTag === 'proxy');
       const finalRule = rules[rules.length - 1];
       assert.ok(lanIdx > 0 && ruDnsIdx > lanIdx && remDnsIdx > ruDnsIdx && domIdx > remDnsIdx && ipIdx > domIdx, 'XKeen proxy rule order must be force-proxy -> LAN -> RU_DNS -> remoteDNS -> bypass dom -> bypass IP -> final direct');
       assert.deepEqual(finalRule.inboundTag, ['redirect', 'tproxy']);
@@ -4339,7 +4343,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       const dnsCfg = JSON.parse(dnsFile.content).dns;
       assert.equal(dnsCfg.servers[0].address, '1.1.1.1');
       assert.equal(dnsCfg.servers[0].skipFallback, true);
-      assert.deepEqual(dnsCfg.servers[0].domains, ['ext:aegis-site.dat:geoblock', 'ext:aegis-site.dat:rkn']);
+      assert.deepEqual(dnsCfg.servers[0].domains, ['ext:aegis-site.dat:geoblock', 'ext:aegis-site.dat:refilter']);
       assert.equal(dnsCfg.servers[1], '77.88.8.8');
       assert.equal(dnsCfg.servers[2], '77.88.8.1');
 
@@ -4385,7 +4389,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
 
       const ow = cfg.buildOpenWrtXrayFiles({
         nodes: [vlessNode],
-        lists: ['geoblock', 'rkn'],
+        lists: ['geoblock', 'refilter'],
         act: 'proxy',
         dom: true,
         ip: true,
@@ -4405,7 +4409,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       for (const [listsIn, slugOut] of [
         [['yandex', 'ru-services', 'vk', 'whitelist'], 'runet'],
         [['yandex', 'ru-services', 'vk'], 'ru-core'],
-        [['geoblock', 'rkn'], 'bypass'],
+        [['geoblock', 'refilter'], 'bypass'],
       ]) {
         const mh = cfg.buildMihomoConfig({
           flavor: 'xkeen',
@@ -4445,7 +4449,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       const mhBoth = cfg.buildMihomoConfig({
         flavor,
         nodes: [hy2Node],
-        lists: ['geoblock', 'rkn'],
+        lists: ['geoblock', 'refilter'],
         act: 'proxy',
         dom: true,
         ip: true,
@@ -4454,8 +4458,8 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
         pubBase: RAW_PREFIX,
       });
       assert.equal(mhBoth.ok, true);
-      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-domain.txt'), `Mihomo (${flavor}) must collapse geoblock+rkn to bypass-domain.txt`);
-      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-ip.txt'), `Mihomo (${flavor}) must collapse geoblock+rkn to bypass-ip.txt`);
+      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-domain.txt'), `Mihomo (${flavor}) must collapse geoblock+refilter to bypass-domain.txt`);
+      assert.ok(mhBoth.content.includes(RAW_PREFIX + 'mihomo/bypass-ip.txt'), `Mihomo (${flavor}) must collapse geoblock+refilter to bypass-ip.txt`);
       assert.ok(mhBoth.content.includes('respect-rules: true'));
       assert.ok(mhBoth.content.includes('https://cloudflare-dns.com/dns-query'));
       assert.ok(mhBoth.content.includes('77.88.8.8'));
@@ -4471,7 +4475,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       const sb = cfg.buildSingBoxConfig({
         flavor: 'openwrt',
         nodes: [hy2Node],
-        lists: ['geoblock', 'rkn'],
+        lists: ['geoblock', 'refilter'],
         act: 'proxy',
         dom: true,
         ip: true,
@@ -4494,7 +4498,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     // 5. buildV2rayARules (act: 'proxy', ext mode)
     {
       const v2 = cfg.buildV2rayARules({
-        lists: ['geoblock', 'rkn'],
+        lists: ['geoblock', 'refilter'],
         act: 'proxy',
         dom: true,
         ip: true,
@@ -4509,7 +4513,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       assert.ok(v2.content.includes('ip("77.88.8.8/32", "77.88.8.1/32") -> direct'));
       assert.ok(v2.content.includes('ip("1.1.1.1/32", "1.0.0.1/32") -> proxy'));
       assert.ok(v2.content.includes('ext:"aegis-site.dat:geoblock"'));
-      assert.ok(v2.content.includes('ext:"aegis-site.dat:rkn"'));
+      assert.ok(v2.content.includes('ext:"aegis-site.dat:refilter"'));
       assert.ok(v2.content.includes('-> proxy'));
     }
 
@@ -4548,7 +4552,7 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
       ];
       const actCombos = [
         ['direct', ['yandex', 'ru-services', 'vk', 'whitelist']],
-        ['proxy-bypass', ['geoblock', 'rkn']],
+        ['proxy-bypass', ['geoblock', 'refilter']],
         ['proxy-runet', ['yandex', 'ru-services', 'vk', 'whitelist']],
         ['block', ['vk']],
       ];
@@ -4783,7 +4787,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       const listBtns = env.$('lists').querySelectorAll('[data-k]');
       assert.deepEqual(
         listBtns.map((b) => b.dataset.k),
-        [...ALL_LIST_KEYS, 'geoblock', 'rkn'],
+        [...ALL_LIST_KEYS, 'geoblock', 'refilter'],
         'Step 1 must mount all 6 lists (4 Runet + 2 Bypass) in canonical order',
       );
       const wlBtn = env.$('lists').querySelector('[data-k="whitelist"]');
@@ -7113,11 +7117,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         assert.equal(chipFe.getAttribute('aria-pressed'), 'true');
 
         const chipP1x = chips.find((c) => c.dataset.preset === 'p1x');
-        assert.equal(chipP1x.textContent.trim(), 'Только обход в VPN');
+        assert.equal(chipP1x.textContent.trim(), 'Только выбранное в VPN');
         chipP1x.click();
         await flush();
         assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
-        assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+        assert.equal(env.$('lists').querySelector('[data-k="refilter"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'false');
         assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
         assertSelectedPlat(env, 'windows');
@@ -7994,7 +7998,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     }
   });
 
-  test('Wave-4: .ae-perm permanent URLs, #presets-hub 8-category drawer (incl. Только обход) & Zero Secret Leaks across all Wave-2 surfaces', async () => {
+  test('Wave-4: .ae-perm permanent URLs, #presets-hub 8-category drawer (incl. Только через VPN) & Zero Secret Leaks across all Wave-2 surfaces', async () => {
     const SECRET_UUID = '99998888-7777-6666-5555-444433332222';
     const SECRET_PBK = 'ZeroLeakHubPermPbkSecret777';
     const SECRET_KEY = `vless://${SECRET_UUID}@secret.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=${SECRET_PBK}&sid=1234&fp=chrome&sni=gateway.icloud.com#TopSecretNode`;
@@ -8011,7 +8015,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       const hubTabs = hub.querySelectorAll('.ae-hub__tabs [role="tab"]');
       assert.deepEqual(
         hubTabs.map((t) => t.textContent.trim()),
-        ['XKeen', 'OpenWrt / Sing-box', 'v2rayA', 'Mihomo', 'Happ / INCY', 'Xray', 'WireGuard', 'Только обход'],
+        ['XKeen', 'OpenWrt / Sing-box', 'v2rayA', 'Mihomo', 'Happ / INCY', 'Xray', 'WireGuard', 'Только через VPN'],
         '#presets-hub must have exact 8 category tabs',
       );
       const panel = env.$('presets-hub-panel');
@@ -8097,12 +8101,12 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       sites: [],
       outside: [],
     };
-    stats6.lists.rkn = {
-      title: 'Реестр РКН (Re:filter)',
+    stats6.lists.refilter = {
+      title: 'Расширенный список (Re:filter)',
       kind: 'bypass',
       whole: 0,
-      point: 20908,
-      v4: 25274,
+      point: 20895,
+      v4: 25258,
       v6: 0,
       domains: 74996,
       sites: [],
@@ -8113,12 +8117,22 @@ describe('4. Behavioral DOM & Logic Suite', () => {
     try {
       await flush();
 
-      // 1. Zero #mode-bar; all 6 lists mounted inside #lists in 2 labeled sub-groups; all 3 directions mounted in #action
+      // 0. Zero mentions of РКН / rkn (excluding UserKnownHostsFile) in site source files
+      for (const fname of ['index.html', 'aegis.css', 'configurator.js', 'app.js']) {
+        const src = readText(fname).replace(/UserKnownHostsFile/g, '');
+        assert.equal(/ркн|\brkn\b|rkn/i.test(src), false, `${fname} must not mention РКН or rkn`);
+      }
+
+      // 1. Zero #mode-bar; all 6 lists mounted inside #lists in 2 labeled sub-groups with explicit logic captions; all 3 directions mounted in #action
       assert.equal(env.$('mode-bar'), null, '#mode-bar must not exist');
       const groups = env.$('lists').querySelectorAll('.ae-list-grp');
       assert.equal(groups.length, 2);
       assert.ok(groups[0].textContent.includes('Списки Рунета'));
-      assert.ok(groups[1].textContent.includes('Заблокированные сервисы и ИИ'));
+      assert.ok(groups[1].textContent.includes('Зарубежные сервисы и ИИ'));
+      assert.equal(groups[0].querySelector('[data-group-logic="runet"]').textContent, 'отмеченное — мимо VPN, остальное — через VPN');
+      assert.equal(groups[1].querySelector('[data-group-logic="bypass"]').textContent, 'только отмеченное — через VPN, остальное — напрямую');
+      assert.equal(groups[0].classList.contains('is-active'), true);
+      assert.equal(groups[1].classList.contains('is-active'), false);
       assert.deepEqual(
         env.$('action').querySelectorAll('[data-k]').map((b) => b.dataset.k),
         ['direct', 'proxy', 'block'],
@@ -8129,7 +8143,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(env.$('stats').querySelectorAll('table.ae-tbl tbody tr').length, 6);
       assert.deepEqual(
         env.$('explorer').querySelectorAll('[data-exp-list]').map((b) => b.dataset.expList),
-        ['all', 'yandex', 'ru-services', 'vk', 'whitelist', 'geoblock', 'rkn'],
+        ['all', 'yandex', 'ru-services', 'vk', 'whitelist', 'geoblock', 'refilter'],
       );
 
       // 2. Group switching in Step 1: clicking inside same group multi-selects; clicking other group clears previous group (zero mixing!) and sets safe default direction
@@ -8143,7 +8157,11 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       env.$('lists').querySelector('[data-k="geoblock"]').click();
       await flush();
       assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
-      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+      assert.equal(env.$('lists').querySelector('[data-k="refilter"]').getAttribute('aria-checked'), 'false');
+      assert.equal(groups[0].classList.contains('is-active'), false);
+      assert.equal(groups[1].classList.contains('is-active'), true);
+      assert.equal(groups[0].querySelector('[data-group-logic="runet"]').textContent, 'отмеченное — мимо VPN, остальное — через VPN');
+      assert.equal(groups[1].querySelector('[data-group-logic="bypass"]').textContent, 'только отмеченное — через VPN, остальное — напрямую');
       for (const rk of ALL_LIST_KEYS) {
         assert.equal(env.$('lists').querySelector(`[data-k="${rk}"]`).getAttribute('aria-checked'), 'false', `Switching to bypass must uncheck Runet list ${rk}`);
       }
@@ -8151,32 +8169,34 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(env.window.location.hash, '#p1x');
       assert.ok(env.$('lists-note-t').textContent.includes('исключены'));
 
-      // Multi-select rkn inside bypass group -> [geoblock, rkn]
-      env.$('lists').querySelector('[data-k="rkn"]').click();
+      // Multi-select refilter inside bypass group -> [geoblock, refilter]
+      env.$('lists').querySelector('[data-k="refilter"]').click();
       await flush();
       assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'true');
-      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'true');
+      assert.equal(env.$('lists').querySelector('[data-k="refilter"]').getAttribute('aria-checked'), 'true');
       assert.equal(env.window.location.hash, '#p3x');
 
-      // Click yandex (back to runet group!) -> clears geoblock/rkn, selects [yandex], auto-sets direction to direct!
+      // Click yandex (back to runet group!) -> clears geoblock/refilter, selects [yandex], auto-sets direction to direct!
       env.$('lists').querySelector('[data-k="yandex"]').click();
       await flush();
       assert.equal(env.$('lists').querySelector('[data-k="yandex"]').getAttribute('aria-checked'), 'true');
       assert.equal(env.$('lists').querySelector('[data-k="geoblock"]').getAttribute('aria-checked'), 'false');
-      assert.equal(env.$('lists').querySelector('[data-k="rkn"]').getAttribute('aria-checked'), 'false');
+      assert.equal(env.$('lists').querySelector('[data-k="refilter"]').getAttribute('aria-checked'), 'false');
       assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
 
-      // 3. Anti-Inversion Guardrail Banners at top of #out
+      // 3. Anti-Inversion Guardrail Banners at top of #out + live logic caption update in Step 1
       // 3a) Runet + proxy (expat mode): shows warning with 1-click #guard-runet-direct & #guard-switch-bypass
       selectAction(env, 'proxy');
       await flush();
       assert.equal(env.window.location.hash, '#1xv');
+      assert.equal(groups[0].querySelector('[data-group-logic="runet"]').textContent, 'только отмеченное — через VPN, остальное — напрямую');
       assert.ok(env.$('out').textContent.includes('Списки Рунета выбраны с направлением «Через VPN»'));
       assert.ok(env.$('guard-runet-direct') && env.$('guard-switch-bypass'));
       // Clicking #guard-runet-direct flips back to direct cleanly
       env.$('guard-runet-direct').click();
       await flush();
       assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-checked'), 'true');
+      assert.equal(groups[0].querySelector('[data-group-logic="runet"]').textContent, 'отмеченное — мимо VPN, остальное — через VPN');
       assert.equal(env.$('guard-runet-direct'), null);
       // Switch to proxy again, then click #guard-switch-bypass -> switches to geoblock + proxy
       selectAction(env, 'proxy');
@@ -8189,26 +8209,30 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(env.window.location.hash, '#p1x');
       assert.equal(env.$('guard-bypass-proxy'), null);
 
-      // 3b) Bypass + direct: shows warning with 1-click #guard-bypass-proxy
+      // 3b) Bypass + direct: shows warning with 1-click #guard-bypass-proxy + live logic caption update
       selectAction(env, 'direct');
       await flush();
       assert.equal(env.window.location.hash, '#p1xe');
-      assert.ok(env.$('out').textContent.includes('Заблокированные сервисы выбраны с направлением «Напрямую»'));
+      assert.equal(groups[1].querySelector('[data-group-logic="bypass"]').textContent, 'отмеченное — мимо VPN, остальное — через VPN');
+      assert.ok(env.$('out').textContent.includes('Зарубежные сервисы и ИИ выбраны с направлением «Напрямую»'));
       assert.ok(env.$('guard-bypass-proxy'));
       env.$('guard-bypass-proxy').click();
       await flush();
       assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-checked'), 'true');
+      assert.equal(groups[1].querySelector('[data-group-logic="bypass"]').textContent, 'только отмеченное — через VPN, остальное — напрямую');
       assert.equal(env.window.location.hash, '#p1x');
       assert.equal(env.$('guard-bypass-proxy'), null);
 
       // 4. App support matrix across all 17 apps (including Server block on bypass lists, WG proxy-only on bypass, Amnezia direct/proxy)
-      // Server apps validly BLOCK geoblock/rkn (direct & proxy disabled)
+      // Server apps validly BLOCK geoblock/refilter (direct & proxy disabled)
       for (const srvApp of ['3xui', 'xray-s']) {
         selectApp(env, srvApp);
         await flush();
         assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-checked'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="direct"]').getAttribute('aria-disabled'), 'true');
         assert.equal(env.$('action').querySelector('[data-k="proxy"]').getAttribute('aria-disabled'), 'true');
+        assert.equal(groups[0].querySelector('[data-group-logic="runet"]').textContent, 'отмеченное не открывается');
+        assert.equal(groups[1].querySelector('[data-group-logic="bypass"]').textContent, 'отмеченное не открывается');
         assert.ok(env.$('out').textContent.includes('ext:aegis-site.dat:geoblock'), `${srvApp} must validly block geoblock`);
         assert.equal(env.$('flow').hidden, false, `${srvApp} blocking geoblock must display #flow`);
       }
@@ -8268,7 +8292,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       assert.equal(env.$('action').querySelector('[data-k="block"]').getAttribute('aria-disabled'), 'true');
       assert.ok(env.$('out').textContent.includes('Только адреса из списка должны открываться через VPN'));
 
-      // v2rayA: geoblock URL works for proxy/direct/block; rkn forces .dat across ALL directions!
+      // v2rayA: geoblock URL works for proxy/direct/block; refilter forces .dat across ALL directions!
       selectApp(env, 'v2raya', { plat: 'router' });
       selectXrayMode(env, 'inline');
       await flush();
@@ -8279,16 +8303,16 @@ describe('4. Behavioral DOM & Logic Suite', () => {
       selectAction(env, 'block');
       await flush();
       assert.ok(env.$('out').textContent.includes(RAW_PREFIX + 'v2raya/geoblock-block.txt'));
-      // Add rkn in block direction -> forces .dat ext: mode (not URL!)
-      env.$('lists').querySelector('[data-k="rkn"]').click();
+      // Add refilter in block direction -> forces .dat ext: mode (not URL!)
+      env.$('lists').querySelector('[data-k="refilter"]').click();
       await flush();
-      assert.ok(env.$('out').textContent.includes('80 тыс. доменов'));
-      assert.ok(!env.$('out').textContent.includes('ext-proxy.txt'), 'v2rayA block+rkn must not link to ext-proxy.txt');
+      assert.ok(env.$('out').textContent.includes('75 тыс. доменов'));
+      assert.ok(!env.$('out').textContent.includes('ext-proxy.txt'), 'v2rayA block+refilter must not link to ext-proxy.txt');
       selectAction(env, 'proxy');
       await flush();
       assert.ok(env.$('out').textContent.includes('presets/v2raya/bypass-ext-proxy.txt'));
 
-      // Podkop, Hiddify, Karing with geoblock+rkn -> bypass.srs
+      // Podkop, Hiddify, Karing with geoblock+refilter -> bypass.srs
       for (const sbApp of ['podkop', 'hiddify', 'karing']) {
         selectApp(env, sbApp);
         await flush();
@@ -8297,7 +8321,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
 
       // 5. Cross-group #lookup & #flow verdicts driven purely by st.act
       selectApp(env, 'xray', { plat: 'windows' });
-      env.$('lists').querySelector('[data-k="rkn"]').click(); // leaves only [geoblock]
+      env.$('lists').querySelector('[data-k="refilter"]').click(); // leaves only [geoblock]
       selectAction(env, 'proxy');
       selectDns(env, 'cf');
       await flush();
@@ -8359,7 +8383,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
         ['#mode=bypass&lists=geoblock', 'p1x'],
         ['#mode=bypass&lists=geoblock&act=direct', 'p1xe'],
         ['#mode=bypass&lists=geoblock&act=block', 'p1xb'],
-        ['#mode=bypass&lists=geoblock,rkn&app=xkeen&dns=gg', 'p3eg'],
+        ['#mode=bypass&lists=geoblock,refilter&app=xkeen&dns=gg', 'p3eg'],
         ['#mode=bypass&lists=yandex,geoblock&app=mihomo', 'p1m'],
         ['#lists=geoblock&app=happ', 'p1h'],
         ['#lists=yandex&app=xray&act=proxy', '1xv'],
@@ -8661,22 +8685,24 @@ describe('5. Optional Local Upstream Contract Check', () => {
     }
   });
 
-  test('Mode 2 upstream bypass contract: geoblock/rkn/bypass files, SRS v2 magic, Happ proxy JSON, WireGuard proxy IPs, v2rayA & strict Runet anti-overlap', (t) => {
+  test('Mode 2 upstream bypass contract: geoblock/refilter/bypass files, SRS v2 magic, Happ proxy JSON, WireGuard proxy IPs, v2rayA & strict Runet anti-overlap', (t) => {
     if (!fs.existsSync(UPSTREAM_STATS_PATH)) {
       t.skip(`Local upstream repo not found at ${UPSTREAM_ROOT}`);
       return;
     }
     const SRS_V2_MAGIC = Buffer.from([0x53, 0x52, 0x53, 0x02]);
-    const upstream = JSON.parse(fs.readFileSync(UPSTREAM_STATS_PATH, 'utf8'));
+    const rawUpstreamStats = fs.readFileSync(UPSTREAM_STATS_PATH, 'utf8');
+    assert.equal(/ркн|\brkn\b|rkn/i.test(rawUpstreamStats), false, 'Upstream stats.json must not contain РКН or rkn');
+    const upstream = JSON.parse(rawUpstreamStats);
 
-    // 1. stats.json has geoblock & rkn entries
+    // 1. stats.json has geoblock & refilter entries
     assert.equal(upstream.lists.geoblock && upstream.lists.geoblock.title, 'Популярные сервисы и ИИ');
-    assert.equal(upstream.lists.rkn && upstream.lists.rkn.title, 'Реестр РКН (Re:filter)');
+    assert.equal(upstream.lists.refilter && upstream.lists.refilter.title, 'Расширенный список (Re:filter)');
     assert.ok(upstream.lists.geoblock.domains > 500 && upstream.lists.geoblock.v4 > 100);
-    assert.ok(upstream.lists.rkn.domains > 10000 && upstream.lists.rkn.v4 > 1000);
+    assert.ok(upstream.lists.refilter.domains > 10000 && upstream.lists.refilter.v4 > 1000);
 
     // 2. All bypass .srs files carry SRS v2 magic 53525302
-    for (const slug of ['geoblock', 'rkn', 'bypass']) {
+    for (const slug of ['geoblock', 'refilter', 'bypass']) {
       for (const kind of ['geosite', 'geoip']) {
         const rel = `sing-box/${kind}-aegis-${slug}.srs`;
         const full = path.join(UPSTREAM_ROOT, rel);
@@ -8691,7 +8717,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
     }
 
     // 3. Full direction matrix in upstream: all 162 happ/* files (15 Runet + 3 Bypass x 3 acts x 3 DNS), all 48 wireguard/* files, all 48 v2raya/* files
-    for (const c of ['geoblock', 'rkn', 'geoblock_rkn']) {
+    for (const c of ['geoblock', 'refilter', 'geoblock_refilter']) {
       for (const act of ['proxy', 'direct', 'block']) {
         for (const suf of HAPP_DNS_SUFFIXES) {
           const rel = `happ/${c}-${act}${suf}.json`;
@@ -8746,7 +8772,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
       assert.ok(v2Buf.length > 0 && v2Buf.length < 512 * 1024 && v2Buf.toString('utf8').includes('default: direct'));
     }
 
-    // 4. v2raya/geoblock-{proxy,direct,block}.txt (<512 KiB) + presets/v2raya/{geoblock,rkn,bypass}-ext-proxy.txt (<1 KiB)
+    // 4. v2raya/geoblock-{proxy,direct,block}.txt (<512 KiB) + presets/v2raya/{geoblock,refilter,bypass}-ext-proxy.txt (<1 KiB)
     for (const act of ['proxy', 'direct', 'block']) {
       const v2Geo = path.join(UPSTREAM_ROOT, 'v2raya', `geoblock-${act}.txt`);
       assert.ok(fs.existsSync(v2Geo), `Missing v2raya/geoblock-${act}.txt`);
@@ -8754,7 +8780,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
       assert.ok(v2GeoBuf.length > 0 && v2GeoBuf.length < 512 * 1024);
       assert.ok(v2GeoBuf.toString('utf8').includes(act === 'proxy' ? 'default: direct' : 'default: proxy'));
     }
-    for (const slug of ['geoblock', 'rkn', 'bypass']) {
+    for (const slug of ['geoblock', 'refilter', 'bypass']) {
       const extPath = path.join(UPSTREAM_ROOT, 'presets', 'v2raya', `${slug}-ext-proxy.txt`);
       assert.ok(fs.existsSync(extPath), `Missing presets/v2raya/${slug}-ext-proxy.txt`);
       const buf = fs.readFileSync(extPath);
@@ -8762,9 +8788,9 @@ describe('5. Optional Local Upstream Contract Check', () => {
       assert.ok(buf.toString('utf8').includes('default: direct'));
     }
 
-    // 5. No huge inline v2raya/rkn-* files (rkn stays .dat-only)
-    for (const bad of ['v2raya/rkn-proxy.txt', 'v2raya/rkn-direct.txt', 'v2raya/rkn-block.txt']) {
-      assert.equal(fs.existsSync(path.join(UPSTREAM_ROOT, bad)), false, `Huge inline RKN v2rayA file must not exist: ${bad}`);
+    // 5. No huge inline v2raya/refilter-* files (refilter stays .dat-only)
+    for (const bad of ['v2raya/refilter-proxy.txt', 'v2raya/refilter-direct.txt', 'v2raya/refilter-block.txt']) {
+      assert.equal(fs.existsSync(path.join(UPSTREAM_ROOT, bad)), false, `Huge inline refilter v2rayA file must not exist: ${bad}`);
     }
 
     // 6. STRICT ANTI-OVERLAP & ESSENTIAL COVERAGE ASSERTION
@@ -8780,7 +8806,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
       return false;
     };
     const geoSet = loadDomainSet('mihomo/geoblock-domain.txt');
-    const rknSet = loadDomainSet('mihomo/rkn-domain.txt');
+    const rfSet = loadDomainSet('mihomo/refilter-domain.txt');
 
     for (const essential of ['youtube.com', 'chatgpt.com', 'discord.com', 'claude.ai']) {
       assert.equal(matchesDomainSet(geoSet, essential), true, `Essential bypass domain ${essential} must be in geoblock`);
@@ -8788,7 +8814,7 @@ describe('5. Optional Local Upstream Contract Check', () => {
     const FORBIDDEN_RUNET = ['ya.ru', 'yandex.ru', 'sberbank.ru', 'vtb.ru', 'tbank.ru', 'gosuslugi.ru', 'nalog.ru', 'vk.com', 'mail.ru', 'icanhazip.com'];
     for (const ru of FORBIDDEN_RUNET) {
       assert.equal(matchesDomainSet(geoSet, ru), false, `Runet/checker domain ${ru} must NEVER be in geoblock`);
-      assert.equal(matchesDomainSet(rknSet, ru), false, `Runet/checker domain ${ru} must NEVER be in rkn`);
+      assert.equal(matchesDomainSet(rfSet, ru), false, `Runet/checker domain ${ru} must NEVER be in refilter`);
     }
   });
 });

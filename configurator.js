@@ -1963,7 +1963,7 @@
     if (unique.length === 3 && set.has('yandex') && set.has('ru-services') && set.has('vk')) {
       return ['ru-core'];
     }
-    if (unique.length === 2 && set.has('geoblock') && set.has('rkn')) {
+    if (unique.length === 2 && set.has('geoblock') && set.has('refilter')) {
       return ['bypass'];
     }
     return unique;
@@ -3025,7 +3025,7 @@
     });
     const hasBypassList = lists.some((item) => {
       const tag = String(item || '').trim().toLowerCase();
-      return tag === 'geoblock' || tag === 'rkn';
+      return tag === 'geoblock' || tag === 'refilter';
     });
 
     // Helper lines to download setup script into a POSIX path variable (e.g. "$T/s.sh" or "$F").
