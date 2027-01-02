@@ -4060,12 +4060,13 @@ describe('3. configurator.js (AegisCfg) Unit Test Suite', () => {
     assert.ok(!inlLinux.content.includes('+.site1.ru'), 'Inline RoutingA must strip +. prefix');
 
     const ipLines = inlLinux.content.split('\n').filter((l) => l.startsWith('ip('));
-    // 2 LAN lines + 1 Yandex DNS line + 2 inline IP chunks (16 + 4) = 5 ip(...) lines
-    assert.equal(ipLines.length, 5, `Expected 5 ip(...) lines (2 LAN + 1 DNS + 2 inline chunks), got ${ipLines.length}`);
-    assert.equal(ipLines[3].split(',').length, 16, 'First inline IP chunk must contain exactly 16 items');
-    assert.equal(ipLines[4].split(',').length, 4, 'Second inline IP chunk must contain 4 items');
-    assert.ok(ipLines[4].includes('"2a02:6b8::/32"') && ipLines[4].includes('"2a00:1fa0::/32"'), 'IPv6 CIDRs must be double-quoted');
-    assert.ok(ipLines[4].includes('"77.88.55.242/32"') && ipLines[4].includes('"2a02:6b8::1/128"'), 'Bare IPv4/IPv6 must be normalized to /32 and /128');
+    // 2 LAN lines + 1 Yandex DNS direct line + 1 remote DNS proxy line (S5) + 2 inline IP chunks (16 + 4) = 6 ip(...) lines
+    assert.equal(ipLines.length, 6, `Expected 6 ip(...) lines (2 LAN + 1 domestic DNS + 1 remote DNS + 2 inline chunks), got ${ipLines.length}`);
+    assert.ok(ipLines[3].includes('"1.1.1.1/32"') && ipLines[3].endsWith('-> proxy'), `Remote DNS line must precede inline IP chunks: ${ipLines[3]}`);
+    assert.equal(ipLines[4].split(',').length, 16, 'First inline IP chunk must contain exactly 16 items');
+    assert.equal(ipLines[5].split(',').length, 4, 'Second inline IP chunk must contain 4 items');
+    assert.ok(ipLines[5].includes('"2a02:6b8::/32"') && ipLines[5].includes('"2a00:1fa0::/32"'), 'IPv6 CIDRs must be double-quoted');
+    assert.ok(ipLines[5].includes('"77.88.55.242/32"') && ipLines[5].includes('"2a02:6b8::1/128"'), 'Bare IPv4/IPv6 must be normalized to /32 and /128');
 
     // 3. block / dns='off' omits Yandex DNS 77.88.8.8/32 direct line
     const blk = cfg.buildV2rayARules({ lists: ['vk'], act: 'block', dns: 'cf', mode: 'ext' });
@@ -8322,6 +8323,7 @@ describe('4. Behavioral DOM & Logic Suite', () => {
 
       // 5. Cross-group #lookup & #flow verdicts driven purely by st.act
       selectApp(env, 'xray', { plat: 'windows' });
+      selectXrayMode(env, 'ext');
       env.$('lists').querySelector('[data-k="refilter"]').click(); // leaves only [geoblock]
       selectAction(env, 'proxy');
       selectDns(env, 'cf');
@@ -9278,9 +9280,10 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       ipv6WinWithoutBundle.length < 3500,
       `IPv6 windowsPsCmd excluding bundle must be < 3500 chars (got ${ipv6WinWithoutBundle.length})`,
     );
+    const ps1SrcCheck = fs.readFileSync(ps1ScriptLocalPath, 'utf8');
     assert.ok(
-      ipv6WinRes.windowsPsCmd.includes('AddressFamily]::InterNetworkV6'),
-      'IPv6 windowsPsCmd must use InterNetworkV6 TcpClient constructor',
+      ps1SrcCheck.includes('[Net.Sockets.TcpClient]::new($ip.AddressFamily)'),
+      'aegis-opkg-bootstrap.ps1 Test-TcpPort must construct TcpClient with $ip.AddressFamily for IPv6',
     );
     for (const marker of [
       '__AEGIS_END_SCRIPT__',
@@ -9289,17 +9292,16 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
       '__AEGIS_VPN_IP__',
       '__AEGIS_STAGE1_OK__',
       '__AEGIS_POLICY_MANUAL__',
-      'RedirectStandardError=$false',
       '[Text.UTF8Encoding]::new($false)',
       'catch [IO.IOException]',
       'coreutils-sha256sum',
       'https://yandex.ru/internet',
-      '[Net.Sockets.TcpClient]',
-      'ConnectAsync($H,$P).Wait(2500)',
       'aegis-opkg-bootstrap.ps1',
-      '(Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k',
-      '&$dl $bp $PS aegis-opkg-bootstrap.ps1',
-      '-File $bp -HostName $H -Port $P',
+      '(Get-FileHash $d).Hash -ne $k',
+      '&$dl "$T\\b.ps1" $PS aegis-opkg-bootstrap.ps1',
+      '-File "$T\\b.ps1" -HostName $H -Port $P -VerifyAuth -OutPassFile $pf -OutHostFile "$T\\h" -OutPortFile "$T\\pt"',
+      "SSH_ASKPASS_REQUIRE",
+      "trap '':>$D/b.aegis;rm -rf $D'' 0 1 2 15",
     ]) {
       assert.ok(directRes.windowsPsCmd.includes(marker), `windowsPsCmd missing required marker: ${marker}`);
     }
@@ -9379,8 +9381,8 @@ describe('6. XKeen Lazy One-Shot & Security Suite', () => {
     // Extract exact $rc from windowsPsCmd
     const rcChunks = directRes.windowsPsCmd
       .split('\n')
-      .filter((l) => /^ \$rc=|^  '/.test(l))
-      .map((l) => l.replace(/^ \$rc=/, '').replace(/^  /, '').replace(/\+$/, '').trim())
+      .filter((l) => /^\s*\$rc=|^  '/.test(l))
+      .map((l) => l.replace(/^\s*\$rc=/, '').replace(/^  /, '').replace(/\+$/, '').trim())
       .map((s) => s.replace(/^'|'$/g, '').replace(/''/g, "'"));
     const extractedRc = rcChunks.join('').replace(/'\+\$S\+'/g, pin.sha256);
     assert.ok(extractedRc.includes('coreutils-sha256sum'), 'Extracted $rc must include coreutils-sha256sum bootstrap');
@@ -10002,8 +10004,8 @@ exit 0
       return guardedCalls;
     };
     assert.ok(
-      assertPs51ContinueGuards(ps1Text, 'aegis-opkg-bootstrap.ps1', /&\s*\$(?:SshSource|kgCmd\.Source)\b/) >= 7,
-      'aegis-opkg-bootstrap.ps1 must guard all 7 native ssh/ssh-keygen invocations with Continue',
+      assertPs51ContinueGuards(ps1Text, 'aegis-opkg-bootstrap.ps1', /&\s*\$(?:SshSource|kgCmd\.Source)\b/) >= 8,
+      'aegis-opkg-bootstrap.ps1 must guard all native ssh/ssh-keygen invocations with Continue',
     );
     const mhPinCheckRes = AegisCfg.buildXkeenMihomoOneshot({
       nodes: multiEx.nodes.slice(0, 1),
@@ -10013,8 +10015,13 @@ exit 0
       ip: true,
       dns: 'cf',
     });
-    assertPs51ContinueGuards(directRes.windowsPsCmd, 'windowsPsCmd(xray)', /\bssh(?:-keygen)?\.exe\b/);
-    assertPs51ContinueGuards(mhPinCheckRes.windowsPsCmd, 'windowsPsCmd(mihomo)', /\bssh(?:-keygen)?\.exe\b/);
+    // Stage 0 (#260): windowsPsCmd delegates native ssh.exe probing to aegis-opkg-bootstrap.ps1 -VerifyAuth
+    // and only spawns ssh.exe via ProcessStartInfo (zero unguarded native ssh.exe calls!).
+    for (const [lbl, wcmd] of [['windowsPsCmd(xray)', directRes.windowsPsCmd], ['windowsPsCmd(mihomo)', mhPinCheckRes.windowsPsCmd]]) {
+      const nonPsiSsh = wcmd.split('\n').filter((ln) => /\bssh(?:-keygen)?\.exe\b/.test(ln) && !/ProcessStartInfo/.test(ln));
+      assert.equal(nonPsiSsh.length, 0, `${lbl} must have zero direct native ssh.exe calls outside ProcessStartInfo: ${nonPsiSsh.join('; ')}`);
+      assert.ok(wcmd.includes('-VerifyAuth -OutPassFile $pf -OutHostFile "$T\\h" -OutPortFile "$T\\pt"'), `${lbl} must invoke b.ps1 with Stage-0 -VerifyAuth & out files`);
+    }
     assert.ok(
       assertPs51ContinueGuards(directRes.offlineWinCmd, 'offlineWinCmd(xray)', /&\s*ssh(?:-keygen)?\.exe\b/) >= 3,
       'offlineWinCmd must guard all 3 native ssh.exe/ssh-keygen.exe invocations with Continue',
@@ -11667,22 +11674,24 @@ printf '%s|%s|%s|%s\\n' \
       };
 
       const simulateWindowsPipeline = async ({ cmd, khPath, answer, useNdmBase }) => {
-        // Parse exact constructs directly from generated windowsPsCmd
+        // Parse exact Stage-0 (#260) constructs directly from generated windowsPsCmd
         const hkMatch = cmd.match(/\$hk='([^']+)'/);
         assert.ok(hkMatch && hkMatch[1] === '-oStrictHostKeyChecking=accept-new', 'windowsPsCmd must define $hk=-oStrictHostKeyChecking=accept-new');
-        const hkFlag = hkMatch[1];
-        const forkMatch = cmd.match(/if\(\$m\s+-match\s+'([^']+)'\)\{throw\}/);
-        assert.ok(forkMatch, 'windowsPsCmd must check $m -match changed-key trigger');
-        const forkRe = new RegExp(forkMatch[1], 'i');
-        const hasGuard = /\$ErrorActionPreference='Continue';try\{\$m=ssh\.exe -p \$P -oBatchMode=yes -oConnectTimeout=3 \$hk root@\$H true 2>&1\}finally\{\$ErrorActionPreference='Stop'\}/.test(cmd);
-        assert.ok(hasGuard, 'windowsPsCmd must wrap ssh.exe probe with $ErrorActionPreference=Continue / finally Stop');
+        assert.ok(
+          cmd.includes('powershell -NoP -Ep Bypass -File "$T\\b.ps1" -HostName $H -Port $P -VerifyAuth -OutPassFile $pf -OutHostFile "$T\\h" -OutPortFile "$T\\pt"'),
+          'windowsPsCmd must invoke b.ps1 -VerifyAuth with -OutPassFile/-OutHostFile/-OutPortFile',
+        );
+        assert.ok(
+          cmd.includes("AEGIS_AP_PW") && cmd.includes('powershell.exe -NoP -Ep Bypass -File `"$T\\a.ps1`"') && cmd.includes("SSH_ASKPASS_REQUIRE") && cmd.includes('clc $pf -ea 0'),
+          'windowsPsCmd must wire pure-ASCII a.ps1 SSH_ASKPASS + AEGIS_AP_PW + clc $pf scrub in finally',
+        );
         assert.ok(cmd.includes('ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H'), 'windowsPsCmd ProcessStartInfo must pass $hk');
 
         let eap = 'Stop';
         // Mirror: $null=md $T,"$HOME\.ssh" -ea 0
         fs.mkdirSync(path.dirname(khPath), { recursive: true });
         const khOpt = /\s/.test(khPath) ? `UserKnownHostsFile="${khPath}"` : `UserKnownHostsFile=${khPath}`;
-        let bPs1Invoked = false;
+        let bPs1Invoked = true;
         let bPs1Step = null;
         let fpShown = '';
 
@@ -11723,65 +11732,46 @@ printf '%s|%s|%s|%s\\n' \
           return { ok: !ps1ChangedRe.test(reOut), prompted: true };
         };
 
-        // windowsPsCmd try { ConnectAsync + ssh.exe probe } catch { b.ps1 }
-        let needBootstrap = false;
-        const tcpOpen = await tcpConnectOpen('127.0.0.1', port, 2500);
-        if (!tcpOpen) {
-          needBootstrap = true;
-        } else {
-          eap = 'Continue';
-          let mOut = '';
-          try {
-            mOut = runPs51Native(eap, '/usr/bin/ssh', ['-p', String(port), '-oBatchMode=yes', '-oConnectTimeout=3', hkFlag, '-o', khOpt, 'root@127.0.0.1', 'true']).output;
-          } finally {
-            eap = 'Stop';
-          }
-          if (forkRe.test(mOut)) needBootstrap = true;
+        // windowsPsCmd always runs b.ps1 -VerifyAuth -> Step A (SSH open) or SubBranchB2 (SSH closed)
+        if (await tcpConnectOpen('127.0.0.1', port, 2500)) {
+          bPs1Step = 'StepA';
+          const resA = ps1ResolveChanged();
+          return { ok: resA.ok, bPs1Invoked, bPs1Step, prompted: resA.prompted, fpShown };
         }
-
-        if (needBootstrap) {
-          bPs1Invoked = true;
-          // aegis-opkg-bootstrap.ps1 Step A (at top of try {)
-          if (await tcpConnectOpen('127.0.0.1', port, 2500)) {
-            bPs1Step = 'StepA';
-            const resA = ps1ResolveChanged();
-            return { ok: resA.ok, bPs1Invoked, bPs1Step, prompted: resA.prompted, fpShown };
-          }
-          // aegis-opkg-bootstrap.ps1 Step B..E (Sub-branch B2 via real /usr/bin/curl against Node mock NDM RCI)
-          bPs1Step = 'SubBranchB2';
-          assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg disk EXT4-TEST:/ https://bin.entware.net/aarch64-k3.10/installer/aarch64-installer.tar.gz"}]'])).status, 0);
-          const readyB2 = await waitTcpState('127.0.0.1', port, true, 5000);
-          assert.ok(readyB2, 'Windows simulator B2 expected sshd(Key B) to start');
-          // Persist opkg initrc + save FIRST
-          assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg initrc /opt/etc/init.d/rc.unslung"},{"parse":"system configuration save"}]'])).status, 0);
-          // Clear-StaleKnownHost then Resolve-ChangedKnownHost
-          const prevClear = eap;
-          eap = 'Continue';
-          try {
-            runPs51Native(eap, '/usr/bin/ssh-keygen', ['-f', khPath, '-R', `[127.0.0.1]:${port}`]);
-          } finally {
-            eap = prevClear;
-          }
-          const resB2 = ps1ResolveChanged();
-          return { ok: resB2.ok, bPs1Invoked, bPs1Step, prompted: resB2.prompted, fpShown };
+        // aegis-opkg-bootstrap.ps1 Step B..E (Sub-branch B2 via real /usr/bin/curl against Node mock NDM RCI)
+        bPs1Step = 'SubBranchB2';
+        assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg disk EXT4-TEST:/ https://bin.entware.net/aarch64-k3.10/installer/aarch64-installer.tar.gz"}]'])).status, 0);
+        const readyB2 = await waitTcpState('127.0.0.1', port, true, 5000);
+        assert.ok(readyB2, 'Windows simulator B2 expected sshd(Key B) to start');
+        // Persist opkg initrc + save FIRST
+        assert.equal((await runSpawnAsync('/usr/bin/curl', ['-fsS', '-X', 'POST', `${useNdmBase}/rci/`, '-d', '[{"parse":"opkg initrc /opt/etc/init.d/rc.unslung"},{"parse":"system configuration save"}]'])).status, 0);
+        // Clear-StaleKnownHost then Resolve-ChangedKnownHost
+        const prevClear = eap;
+        eap = 'Continue';
+        try {
+          runPs51Native(eap, '/usr/bin/ssh-keygen', ['-f', khPath, '-R', `[127.0.0.1]:${port}`]);
+        } finally {
+          eap = prevClear;
         }
-        return { ok: true, bPs1Invoked, bPs1Step, prompted: false, fpShown };
+        const resB2 = ps1ResolveChanged();
+        return { ok: resB2.ok, bPs1Invoked, bPs1Step, prompted: resB2.prompted, fpShown };
       };
 
       for (const [coreLabel, built] of winBuilders) {
         const winKh = path.join(sshdTmp, `win_${coreLabel}_dir`, 'known_hosts');
-        // V2: missing known_hosts -> windowsPsCmd auto-approves Key A via $hk under Continue and skips b.ps1!
+        // V2: missing known_hosts -> b.ps1 -VerifyAuth auto-approves Key A via $hk under Continue!
         await startSshd(port, keyAPath);
         fs.rmSync(path.dirname(winKh), { recursive: true, force: true });
         const rV2 = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
         assert.equal(rV2.ok, true, `WinSim(${coreLabel}) V2 must succeed`);
-        assert.equal(rV2.bPs1Invoked, false, `WinSim(${coreLabel}) V2 must skip b.ps1`);
+        assert.equal(rV2.bPs1Invoked, true, `WinSim(${coreLabel}) V2 runs b.ps1 -VerifyAuth`);
+        assert.equal(rV2.prompted, false, `WinSim(${coreLabel}) V2 must not prompt on fresh host key`);
         assert.ok(fs.readFileSync(winKh, 'utf8').includes(`[127.0.0.1]:${port} ${keyAPub}`), `WinSim(${coreLabel}) V2 must save Key A`);
 
-        // V1: matching Key A -> skips b.ps1 cleanly
+        // V1: matching Key A -> b.ps1 StepA succeeds with zero prompt
         const rV1 = await simulateWindowsPipeline({ cmd: built.windowsPsCmd, khPath: winKh, answer: 'n', useNdmBase: ndmBaseUrl });
         assert.equal(rV1.ok, true, `WinSim(${coreLabel}) V1 must succeed`);
-        assert.equal(rV1.bPs1Invoked, false, `WinSim(${coreLabel}) V1 must skip b.ps1`);
+        assert.equal(rV1.prompted, false, `WinSim(${coreLabel}) V1 must not prompt on matching key`);
 
         // V4: Branch A key rotation (sshd switched to Key B) -> 'CHANGED!' triggers b.ps1 Step A!
         await startSshd(port, keyBPath);
@@ -11831,6 +11821,327 @@ printf '%s|%s|%s|%s\\n' \
       await stopSshd();
       if (rciServer) await new Promise((r) => rciServer.close(r));
       fs.rmSync(sshdTmp, { recursive: true, force: true });
+    }
+  });
+
+  test('j) Audit #257 (S1, S5, S6, N2, N3, N5-N10, N12, Nit 2-3) + Stage-0 (#260) & Readiness Checklist (#261) Regression Suite', async () => {
+    const { cfg } = loadAegisCfg();
+    const vlessNode = cfg.parseProxyUri(
+      'vless://11111111-2222-4333-8444-555555555555@audit-reg.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=AuditPbk1234567890abcdef&sid=abcd&fp=chrome&sni=gateway.icloud.com#AuditReg',
+    ).node;
+
+    // 1. S1: Updater script validates directly with xray run -test / mihomo -t before xkeen fallback
+    const updXray = cfg.buildXkeenFiles({ nodes: [vlessNode], lists: ['yandex'], act: 'direct', dom: true, ip: true, dns: 'cf' }).byName['aegis-xkeen-update.sh'];
+    assert.ok(
+      updXray.includes('XRAY_LOCATION_ASSET="$dir" "$xray_bin" run -test -confdir "$xray_cfg_dir"')
+        && updXray.includes('CLASH_HOME_DIR="$mihomo_dir" SSL_CERT_FILE="$ca_file" "$mihomo_bin" -t -d "$mihomo_dir" -f "$mihomo_cfg"'),
+      'S1: buildXkeenUpdaterScript must validate directly via xray run -test and mihomo -t',
+    );
+    assert.ok(
+      updXray.indexOf('"$xray_bin" run -test') < updXray.indexOf('xkeen -xtest')
+        && updXray.indexOf('"$mihomo_bin" -t') < updXray.indexOf('xkeen -mtest'),
+      'S1: direct core binary checks must precede xkeen -xtest/-mtest fallback',
+    );
+
+    // 2. S5: Remote DNS IP / DoH host rules precede list rules across ALL builders in direct / proxy / block
+    for (const act of ['direct', 'proxy', 'block']) {
+      for (const dns of ['cf', 'gg']) {
+        const wantIp = dns === 'cf' ? '1.1.1.1' : '8.8.8.8';
+        const wantDoh = dns === 'cf' ? 'cloudflare-dns.com' : 'dns.google';
+        const listTag = 'refilter';
+
+        const xk = JSON.parse(cfg.buildXkeenFiles({ nodes: [vlessNode], lists: [listTag], act, dom: true, ip: true, dns }).byName['05_routing.json']).routing.rules;
+        const xkDnsIdx = xk.findIndex((r) => Array.isArray(r.ip) && r.ip.includes(wantIp) && r.outboundTag === 'proxy');
+        const xkListIdx = xk.findIndex((r) => (Array.isArray(r.domain) && r.domain.some((d) => d.includes(listTag))) || (Array.isArray(r.ip) && r.ip.some((i) => i.includes(listTag))));
+        assert.ok(xkDnsIdx >= 0 && xkDnsIdx < xkListIdx, `S5 buildXkeenFiles(${act}/${dns}): ${wantIp}->proxy (${xkDnsIdx}) must precede ${listTag} (${xkListIdx})`);
+
+        const ow = cfg.buildOpenWrtXrayFiles({ nodes: [vlessNode], lists: [listTag], act, dom: true, ip: true, dns }).config.routing.rules;
+        const owDnsIdx = ow.findIndex((r) => Array.isArray(r.ip) && r.ip.includes(wantIp) && r.outboundTag === 'proxy');
+        const owListIdx = ow.findIndex((r) => (Array.isArray(r.domain) && r.domain.some((d) => d.includes(listTag))) || (Array.isArray(r.ip) && r.ip.some((i) => i.includes(listTag))));
+        assert.ok(owDnsIdx >= 0 && owDnsIdx < owListIdx, `S5 buildOpenWrtXrayFiles(${act}/${dns}): ${wantIp}->proxy must precede ${listTag}`);
+
+        const xc = cfg.buildXrayClientConfig({ nodes: [vlessNode], lists: [listTag], act, dom: true, ip: true, dns }).config.routing.rules;
+        const xcDnsIdx = xc.findIndex((r) => Array.isArray(r.ip) && r.ip.includes(wantIp) && r.outboundTag === 'proxy');
+        const xcListIdx = xc.findIndex((r) => (Array.isArray(r.domain) && r.domain.some((d) => d.includes(listTag))) || (Array.isArray(r.ip) && r.ip.some((i) => i.includes(listTag))));
+        assert.ok(xcDnsIdx >= 0 && xcDnsIdx < xcListIdx, `S5 buildXrayClientConfig(${act}/${dns}): ${wantIp}->proxy must precede ${listTag}`);
+
+        const v2 = cfg.buildV2rayARules({ lists: [listTag], act, dom: true, ip: true, dns, mode: 'ext' }).content;
+        const v2DnsIdx = v2.indexOf(`"${wantIp}/32"`);
+        const v2ListIdx = v2.indexOf(`aegis-site.dat:${listTag}`);
+        assert.ok(v2DnsIdx >= 0 && v2DnsIdx < v2ListIdx && v2.includes('-> proxy'), `S5 buildV2rayARules(${act}/${dns}): ${wantIp}/32 -> proxy must precede ${listTag}`);
+
+        const mh = cfg.buildMihomoConfig({ flavor: 'client', nodes: [vlessNode], lists: ['geoblock', 'refilter'], act, dom: true, ip: true, dns }).config.rules;
+        const mhIpIdx = mh.indexOf(`IP-CIDR,${wantIp}/32,PROXY,no-resolve`);
+        const mhDohIdx = mh.indexOf(`DOMAIN,${wantDoh},PROXY`);
+        const mhListIdx = mh.findIndex((r) => r.startsWith('RULE-SET,'));
+        assert.ok(mhIpIdx >= 0 && mhIpIdx < mhListIdx && mhDohIdx >= 0 && mhDohIdx < mhListIdx, `S5 buildMihomoConfig(${act}/${dns}): ${wantIp} & ${wantDoh} PROXY must precede RULE-SET`);
+      }
+    }
+    const srvGg = JSON.parse(cfg.buildServerRoutingFile({ lists: ['refilter'], dom: true, ip: true, dns: 'gg', outboundTag: 'blocked' }).content).routing.rules;
+    assert.ok(
+      Array.isArray(srvGg[0]?.ip) && srvGg[0].ip.includes('8.8.8.8') && srvGg[0].outboundTag === 'direct',
+      `S5 buildServerRoutingFile(gg+refilter): 8.8.8.8->direct must precede blocked rules, got ${JSON.stringify(srvGg)}`,
+    );
+
+    // 3. N2, N3, #260, #261: Wrapper hardening, Dropbear fallback, Stage-0 flags, <3500 matrix, PS1 contract
+    const os = cfg.buildXkeenOneshot({ nodes: [vlessNode], lists: ['yandex'], act: 'direct', dom: true, ip: true, dns: 'cf', routerHost: '192.168.10.1', routerPort: 222 });
+    assert.ok(os.macosLinuxCmd.startsWith('HISTFILE=/dev/null; ('), 'N3: macosLinuxCmd must prefix HISTFILE=/dev/null;');
+    assert.ok(os.offlineMacCmd.startsWith('HISTFILE=/dev/null; ('), 'N3: offlineMacCmd must prefix HISTFILE=/dev/null;');
+    assert.ok(os.windowsPsCmd.includes("trap '':>$D/b.aegis;rm -rf $D'' 0 1 2 15;"), 'N3: windowsPsCmd remote trap must cover 0 1 2 15');
+    assert.ok(os.offlineMacCmd.includes('ON_ROUTER=0') && os.offlineMacCmd.includes('USE_CM=0') && os.offlineMacCmd.includes('*[Dd]ropbear*'), 'N2: offlineMacCmd must include ON_ROUTER & Dropbear USE_CM fallback');
+    assert.ok(os.offlineMacCmd.includes('{ : > "$F" 2>/dev/null || true; }') && os.offlineMacCmd.includes('EXIT HUP INT TERM; rc=0; sh \'$R\' || rc=\\$?'), 'N3: offlineMacCmd must zero-truncate local $F, trap signals on remote $R, and preserve exit code');
+    assert.ok(os.offlineWinCmd.includes('[IO.File]::WriteAllBytes($F, [byte[]]@())') && os.offlineWinCmd.includes('EXIT HUP INT TERM; rc=0; sh \'$R\' || rc=`$?') && os.offlineWinCmd.includes('exit `$rc'), 'N3: offlineWinCmd must zero-truncate $F, trap signals on remote $R, and preserve exit code');
+    assert.ok(os.macosLinuxCmd.includes('--verify-auth') && os.macosLinuxCmd.includes('--out-opkg-pass "$T/opw"') && os.macosLinuxCmd.includes('SSH_ASKPASS="$T/ap.sh"'), '#260: macosLinuxCmd must wire Stage-0 --verify-auth & SSH_ASKPASS');
+    assert.ok(os.offlineMacCmd.includes('--verify-auth') && os.offlineMacCmd.includes('--out-opkg-pass "$T/opw"') && os.offlineMacCmd.includes('SSH_ASKPASS="$T/ap.sh"'), '#260: offlineMacCmd must wire Stage-0 --verify-auth & SSH_ASKPASS');
+
+    // Worst-case windowsPsCmd length < 3500 across ALL 4 local URL modes (prod, local-shared, local-only-sh, local-split)
+    const winLocalModes = [
+      ['prod', {}],
+      ['local-shared', { localSetupUrl: 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh', localPs1Url: 'http://127.0.0.1:8791/scripts/aegis-opkg-bootstrap.ps1' }],
+      ['local-only-sh', { localSetupUrl: 'http://127.0.0.1:8791/scripts/aegis-xkeen-setup.sh' }],
+      ['local-split', { localSetupUrl: 'http://127.0.0.1:8791/a/setup.sh', localPs1Url: 'http://127.0.0.1:8792/b/opkg.ps1' }],
+    ];
+    for (const [mName, extraUrl] of winLocalModes) {
+      for (const core of ['xray', 'mihomo']) {
+        for (const act of ['direct', 'proxy', 'block']) {
+          for (const scope of ['device', 'all', 'policy']) {
+            for (const lists of [['yandex', 'ru-services', 'vk', 'whitelist'], ['geoblock', 'refilter']]) {
+              for (const host of ['a'.repeat(31) + '.' + 'b'.repeat(32), '2001:0db8:85a3:0000:0000:8a2e:0370:7334']) {
+                const r = cfg.buildXkeenOneshot({ core, nodes: [vlessNode], lists, act, dom: true, ip: true, dns: 'cf', scope, routerHost: host, routerPort: 65535, ...extraUrl });
+                const strippedLen = r.windowsPsCmd.replace(r.bundle.text.replace(/\n$/, ''), '').length;
+                assert.ok(strippedLen < 3500, `windowsPsCmd (${mName}/${core}/${act}/${scope}/${host.length}) must be < 3500 chars, got ${strippedLen}`);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // #281 #1, #3, #6, #282: Pure-ASCII PS1 SSH_ASKPASS (zero .cmd), normalizeRouterHost URL error, offlineWinCmd UTF-8, updater SIGHUP/nohup
+    assert.ok(!os.windowsPsCmd.includes('.cmd') && !os.windowsPsCmd.includes('@type "%~dp0'), '#281 #1: windowsPsCmd must NOT use .cmd / @type "%~dp0');
+    assert.ok(os.windowsPsCmd.includes('powershell.exe -NoP -Ep Bypass -File `"$T\\a.ps1`"') && os.windowsPsCmd.includes("AEGIS_AP_PW"), '#281 #1: windowsPsCmd must launch a.ps1 via powershell.exe with AEGIS_AP_PW');
+    assert.ok(os.offlineWinCmd.includes('[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)'), '#281 #6: offlineWinCmd must set UTF-8 console OutputEncoding for PS 5.1');
+    const updSrc = cfg.unpackXkeenBundle(os.bundle.text).payload.files['aegis-xkeen-update.sh'];
+    assert.ok(updSrc.includes("trap '' HUP") && updSrc.includes('nohup env XKEEN_FOREGROUND=1 xkeen -restart'), '#282 W2.2: aegis-xkeen-update.sh must wrap xkeen -restart in trap HUP + nohup');
+    for (const urlHost of ['http://192.168.10.1/', 'https://192.168.10.1:8443/', '192.168.10.1:222', '192.168.10.1/auth']) {
+      const nr = cfg.normalizeRouterHost(urlHost);
+      assert.equal(nr.ok, false, `#281 #3: normalizeRouterHost must reject ${urlHost}`);
+      assert.ok(nr.error.includes('без http://, пути и порта') && !nr.error.includes('IPv6'), `#281 #3: ${urlHost} must show clear non-IPv6 error (got: ${nr.error})`);
+    }
+
+    // PS1 Stage-0 & #261 & #268 & #270 & #281 static contract
+    const ps1Content = fs.readFileSync(ps1ScriptLocalPath, 'utf8');
+    for (const needle of ['-VerifyAuth', '-OutPassFile', '-OutHostFile', '-OutPortFile', 'Get-DefaultIpv4Gateway', 'Порт 22 — это системная консоль Keenetic CLI', 'Вы ввели пароль от веб-панели роутера', 'Протокол IPv6 (ip6)', ',ip6,', 'перезагрузка роутера НЕ запускалась', '[{"parse":"components commit"}]', 'wget -qO /dev/null http://bin.entware.net/', 'password|\\u043f\\u0430\\u0440\\u043e\\u043b\\u044c', 'powershell.exe -NoP -Ep Bypass -File', 'AEGIS_AP_PW', 'Некорректный адрес -HostName', 'Некорректный порт -Port', 'Пароль не введён', '$ans.Trim() -match', '  [✓] Связь с роутером, прошивка NDMS и пароль веб-панели ... OK', '=== Чек-лист готовности (ШАГ 1/2) ===']) {
+      const checkStr = needle.startsWith('-') ? '$' + needle.slice(1) : needle;
+      assert.ok(ps1Content.includes(checkStr), `aegis-opkg-bootstrap.ps1 must contain "${checkStr}"`);
+    }
+    assert.ok(!ps1Content.includes('ap.cmd') && !ps1Content.includes('@type "%~dp0'), '#281 #1: aegis-opkg-bootstrap.ps1 must NOT use ap.cmd / @type "%~dp0');
+    assert.ok(ps1Content.indexOf('Assert-RouterInternetOverSsh -UsePassword $true') < ps1Content.indexOf('Write-OutFileNoNewline -Path $OutPassFile'), '#281 #7: aegis-opkg-bootstrap.ps1 must write -OutPassFile only AFTER router internet check passes');
+    assert.ok(!ps1Content.includes('[void]$parts.Add(\'{"parse":"components commit"}\')'), 'aegis-opkg-bootstrap.ps1 must NOT batch components commit with components install');
+    assert.ok(!ps1Content.includes('wget -q -T 8 --spider'), 'aegis-opkg-bootstrap.ps1 must NOT use --spider with BusyBox wget');
+    assert.ok(os.offlineMacCmd.includes('command -v setsid >/dev/null 2>&1 && _UP_PFX="setsid"'), '#270: offlineMacCmd must wrap initial ControlMaster upload in setsid when OPKG password file is present');
+
+    // 4. N12 & cache-buster in index.html
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert.ok(html.includes('(из списков рунета GitHub и Telegram исключены всегда)'), 'N12: index.html lead copy must scope GitHub/Telegram exclusion to Runet lists');
+    assert.ok(html.includes('aegis.css?v=20270102a') && html.includes('configurator.js?v=20270102a') && html.includes('app.js?v=20270102a'), 'index.html must bump cache-buster to ?v=20270102a');
+
+    // 5. DOM regression checks: S5, S6, N5, N6, N7, N8, N9, N10, Nit 2, Nit 3, #260 copy
+    const stats6 = makeStatsFixture();
+    stats6.lists.geoblock = {
+      title: 'Популярные сервисы и ИИ',
+      kind: 'bypass',
+      whole: 0,
+      point: 589,
+      v4: 923,
+      v6: 4,
+      domains: 1442,
+      sites: [],
+      outside: [],
+    };
+    stats6.lists.refilter = {
+      title: 'Расширенный список (Re:filter)',
+      kind: 'bypass',
+      whole: 0,
+      point: 20895,
+      v4: 25258,
+      v6: 0,
+      domains: 74996,
+      sites: [],
+      outside: [],
+    };
+    const env = createSandbox({ stats: stats6 });
+    try {
+      await flush();
+
+      // S6: xray & openwrt-xray rules mode (ext & inline x direct / proxy / block)
+      for (const appKey of ['xray', 'openwrt-xray']) {
+        selectApp(env, appKey, { plat: appKey === 'xray' ? 'windows' : 'router' });
+        if (appKey === 'openwrt-xray') {
+          const rulesBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="rules"]');
+          assert.ok(rulesBtn, 'openwrt-xray must have rules mode toggle');
+          rulesBtn.click();
+          await flush();
+        }
+        // ext + proxy
+        selectXrayMode(env, 'ext');
+        setDomIp(env, true, true);
+        selectDns(env, 'cf');
+        setLists(env, ['geoblock']);
+        selectAction(env, 'proxy');
+        await flush();
+        const extProxyText = env.$('out').textContent;
+        assert.ok(extProxyText.includes('"77.88.8.8"') && extProxyText.includes('"outboundTag":"direct"'), `S6 ${appKey} ext+proxy must include RU_DNS->direct (got: ${extProxyText.slice(0, 300)})`);
+        assert.ok(extProxyText.includes('"1.1.1.1"') && extProxyText.includes('"outboundTag":"proxy"'), `S6 ${appKey} ext+proxy must include d.v4->proxy`);
+        assert.ok(extProxyText.includes('"network":"tcp,udp","outboundTag":"direct"'), `S6 ${appKey} ext+proxy must include catch-all direct`);
+
+        // ext + direct -> skipFallback: true & [RU_DNS[0]] -> direct & d.v4 -> proxy
+        setLists(env, ['yandex']);
+        selectAction(env, 'direct');
+        await flush();
+        const extDirectText = env.$('out').textContent;
+        assert.ok(extDirectText.includes('"skipFallback": true'), `S6 ${appKey} ext+direct xrayDnsJson must include skipFallback: true`);
+        assert.ok(extDirectText.includes('{"type":"field","ip":["77.88.8.8"],"outboundTag":"direct"}'), `S6 ${appKey} ext+direct must include [77.88.8.8]->direct`);
+        assert.ok(extDirectText.includes('{"type":"field","ip":["1.1.1.1","1.0.0.1"],"outboundTag":"proxy"}'), `S6 ${appKey} ext+direct must include d.v4->proxy`);
+
+        // inline + proxy -> RU_DNS->direct, d.v4->proxy, catch-all direct, kv shows 77.88.8.8 (aligned with xrayDnsJson)
+        selectXrayMode(env, 'inline');
+        setLists(env, ['geoblock']);
+        selectAction(env, 'proxy');
+        await flush(16);
+        const inlProxyText = env.$('out').textContent;
+        assert.ok(inlProxyText.includes('"network":"tcp,udp","outboundTag":"direct"'), `S6 ${appKey} inline+proxy must append catch-all direct`);
+        assert.ok(inlProxyText.includes('"77.88.8.8","77.88.8.1"') && inlProxyText.includes('Прямой DNS (напрямую)'), `S6 ${appKey} inline+proxy kv & xrayDnsJson must align on direct 77.88.8.8`);
+        assert.ok(inlProxyText.includes('Раздельный DNS по доменам через ext:aegis-site.dat:*'), `S6 ${appKey} inline must show aligned split-DNS note`);
+        selectXrayMode(env, 'ext');
+      }
+
+      // S5 & N5: Standalone Mihomo mihomoYaml in rules mode (proxy, direct, block)
+      selectApp(env, 'mihomo', { plat: 'windows' });
+      const mhRulesBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="rules"]');
+      assert.ok(mhRulesBtn, 'mihomo must have rules mode toggle');
+      mhRulesBtn.click();
+      await flush();
+      setLists(env, ['geoblock']);
+      selectAction(env, 'proxy');
+      selectDns(env, 'cf');
+      setDomIp(env, true, true);
+      await flush();
+      const mhProxyYaml = env.$('out').textContent;
+      assert.ok(mhProxyYaml.includes('IP-CIDR,77.88.8.8/32,DIRECT,no-resolve') && mhProxyYaml.includes('IP-CIDR,77.88.8.1/32,DIRECT,no-resolve'), 'N5: mihomoYaml proxy must emit RU_DNS DIRECT rules');
+      assert.ok(mhProxyYaml.indexOf('DOMAIN,cloudflare-dns.com,PROXY') < mhProxyYaml.indexOf('RULE-SET,'), 'S5: mihomoYaml proxy must put cloudflare-dns.com PROXY before RULE-SET');
+      selectAction(env, 'block');
+      await flush();
+      const mhBlockYaml = env.$('out').textContent;
+      assert.ok(mhBlockYaml.includes('DOMAIN,cloudflare-dns.com,PROXY') && mhBlockYaml.indexOf('DOMAIN,cloudflare-dns.com,PROXY') < mhBlockYaml.indexOf('RULE-SET,'), 'S5: mihomoYaml block must put cloudflare-dns.com PROXY before REJECT RULE-SET');
+
+      // S5: 3xui & xray-s server snippets emit remote DNS -> direct before blocked
+      selectApp(env, '3xui');
+      setLists(env, ['refilter']);
+      selectDns(env, 'gg');
+      await flush();
+      const xuiTxt = env.$('out').textContent;
+      assert.ok(xuiTxt.indexOf('{"type":"field","ip":["8.8.8.8","8.8.4.4"],"outboundTag":"direct"}') < xuiTxt.indexOf('"outboundTag":"blocked"'), 'S5: 3xui snippet must put 8.8.8.8/8.8.4.4->direct before blocked');
+
+      // N6: v2raya in SPLIT_DNS_APPS + act='proxy' & dom=false shows direct Яндекс 77.88.8.8
+      selectApp(env, 'v2raya', { plat: 'router' });
+      setLists(env, ['geoblock']);
+      selectAction(env, 'proxy');
+      selectDns(env, 'cf');
+      setDomIp(env, true, true);
+      await flush();
+      assert.ok(env.$('flow').textContent.includes('1.1.1.1 (в туннеле)') && env.$('flow').textContent.includes('Яндекс 77.88.8.8'), 'N6: v2raya proxy+dom=true must show split DNS in #flow');
+      setDomIp(env, false, true);
+      await flush();
+      assert.ok(env.$('flow').textContent.includes('Яндекс 77.88.8.8') && !env.$('flow').textContent.includes('1.1.1.1 (в туннеле)'), 'N6: v2raya proxy+dom=false must show direct Яндекс 77.88.8.8');
+      selectApp(env, 'xkeen', { plat: 'router' });
+      setDomIp(env, false, true);
+      await flush();
+      assert.ok(env.$('flow').textContent.includes('Яндекс 77.88.8.8') && !env.$('flow').textContent.includes('1.1.1.1 (в туннеле)'), 'N6: xkeen proxy+dom=false must show direct Яндекс 77.88.8.8');
+      setDomIp(env, true, true);
+
+      // N7: #lookup in runet mode lazy-loads refilter on 0-hit miss instead of false "Нет ни в одном списке Aegis"
+      selectApp(env, 'xray', { plat: 'windows' });
+      selectXrayMode(env, 'ext');
+      setLists(env, ['yandex']);
+      selectAction(env, 'direct');
+      await flush();
+      const rfLookup = await runLookupQuery(env, 'blocked-refilter.example');
+      assert.ok(rfLookup.textContent.includes('Расширенный список (Re:filter)') && !rfLookup.textContent.includes('Нет ни в одном списке Aegis'), 'N7: #lookup in runet mode must lazy-load refilter and match blocked-refilter.example');
+
+      // N8: #lookup verdict for amnezia on IPv6 and wg compact on point /32 IP
+      selectApp(env, 'amnezia', { plat: 'windows' });
+      setLists(env, ['yandex']);
+      selectAction(env, 'direct');
+      await flush();
+      const amnV6 = await runLookupQuery(env, '2a02:6b8::1');
+      assert.ok(amnV6.querySelector('.ae-verdict')?.textContent.includes('только IPv4') && !/пойдёт напрямую/i.test(amnV6.querySelector('.ae-verdict')?.textContent || ''), 'N8: amnezia IPv6 must NOT claim direct routing and must explain IPv4-only');
+
+      selectApp(env, 'wg', { plat: 'windows' });
+      setLists(env, ['yandex']);
+      selectAction(env, 'direct');
+      // Ensure compact variant is active
+      const wgBtns = env.$('extra').querySelectorAll('[aria-labelledby="seg-wg"] button');
+      const compactBtn = wgBtns.find((b) => b.dataset.v === 'compact');
+      if (compactBtn) compactBtn.click();
+      await flush();
+      const wgPoint = await runLookupQuery(env, '77.88.55.242');
+      assert.ok(wgPoint.querySelector('.ae-verdict')?.textContent.includes('точечные адреса') && !/пойдёт напрямую/i.test(wgPoint.querySelector('.ae-verdict')?.textContent || ''), 'N8: wg compact on /32 point IP 77.88.55.242 must NOT claim direct routing');
+
+      // Nit 3: WireGuard mergeWireGuardConf in proxy mode on Linux/router does NOT emit PostUp warning
+      selectApp(env, 'wg', { plat: 'linux' });
+      setLists(env, ['geoblock']);
+      selectAction(env, 'proxy');
+      await flush(12);
+      const wgTa = env.$('out').querySelector('textarea');
+      if (wgTa) {
+        wgTa.value = '[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nEndpoint = 203.0.113.10:51820\nAllowedIPs = 0.0.0.0/0\n';
+        wgTa.dispatchEvent({ type: 'input' });
+        await flush(12);
+        assert.ok(!env.$('out').textContent.includes('добавьте статический маршрут'), 'Nit 3: WG proxy mode on Linux must NOT emit contradictory PostUp static-route warning');
+      }
+
+      // N9, N10, Nit 2, #260 copy on XKeen Lazy Mode
+      selectApp(env, 'xkeen', { plat: 'router' });
+      setLists(env, ['vk']);
+      selectAction(env, 'direct');
+      await flush();
+      const xkTa = env.$('cfg-keys');
+      xkTa.value = 'vless://11111111-2222-4333-8444-555555555555@audit-reg.example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=AuditPbk1234567890abcdef&sid=abcd&fp=chrome&sni=gateway.icloud.com#AuditReg';
+      xkTa.dispatchEvent({ type: 'input' });
+      await flush();
+      // Select Windows tab & set custom host/port
+      const osSegBtns = env.$('out').querySelectorAll('.ae-cfg__subopt button');
+      const winTabBtn = osSegBtns.find((b) => /Windows/i.test(b.textContent));
+      if (winTabBtn) winTabBtn.click();
+      await flush();
+      const hostIn = env.$('cfg-xk-host');
+      const portIn = env.$('cfg-xk-port');
+      if (hostIn && portIn) {
+        hostIn.value = '192.168.10.1';
+        hostIn.dispatchEvent({ type: 'input' });
+        portIn.value = '2222';
+        portIn.dispatchEvent({ type: 'input' });
+        await flush();
+      }
+      const xkWinTxt = env.$('out').textContent;
+      assert.ok(xkWinTxt.includes('Windows (PowerShell):') && !xkWinTxt.includes('PowerShell / cmd'), 'N9: offline Windows label must say Windows (PowerShell):, not cmd');
+      assert.ok(xkWinTxt.includes('OPKG и SSH (порт 2222) должны быть уже включены'), 'N9: offline Windows details must note OPKG/SSH prerequisite with actual port');
+      assert.ok(xkWinTxt.includes('ssh -p 2222 root@192.168.10.1 aegis-xkeen-diag') && xkWinTxt.includes('ssh -p 2222 root@192.168.10.1 aegis-xkeen-rollback'), 'N10: PC Details #3 must render ssh -p <port> root@<host> aegis-xkeen-diag/rollback');
+      assert.ok(xkWinTxt.includes('сначала скрипт проверит пароли роутера (admin) и SSH/OPKG'), '#260: step 1 hint must mention upfront password check');
+      assert.ok(xkWinTxt.includes('сверит VPN-туннель с этого ПК') && !xkWinTxt.includes('сверит VPN + Рунет'), 'Nit 2: vk-only direct must NOT claim VPN + Рунет check');
+
+      // Switch to SSH tab -> Details #3 shows (в SSH роутера) and offline shows Windows (PowerShell, с ПК):
+      const sshTabBtn = env.$('out').querySelectorAll('.ae-cfg__subopt button').find((b) => /Уже в SSH/i.test(b.textContent));
+      if (sshTabBtn) sshTabBtn.click();
+      await flush();
+      const xkSshTxt = env.$('out').textContent;
+      assert.ok(xkSshTxt.includes('Windows (PowerShell, с ПК):') && xkSshTxt.includes('(в SSH роутера):'), 'N9/N10: SSH tab must show Windows (PowerShell, с ПК): and (в SSH роутера):');
+      assert.ok(xkSshTxt.includes('модули Netfilter и IPv6'), '#281 #9: Direct-SSH tab prereq must mention Netfilter and IPv6');
+      const appSrcCheck = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+      assert.ok(appSrcCheck.includes("active.id === 'cfg-xk-host' || active.id === 'cfg-xk-port'"), '#281 #11: loadStats() focus restore must include cfg-xk-host and cfg-xk-port');
+    } finally {
+      env.cleanup();
     }
   });
 });

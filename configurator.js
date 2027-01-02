@@ -5,10 +5,10 @@
 (function initAegisCfg(root) {
   const DEFAULT_PUB_BASE = 'https://raw.githubusercontent.com/anten-ka/aegis/main/';
   // Pinned XKeen one-shot setup & OPKG bootstrap script coordinates (SHA-256 + upstream commit SHA).
-  const AEGIS_XKEEN_SETUP_COMMIT = 'ae8e1a5e3d3e6dc798a89861735767c5a6c4d22b';
-  const AEGIS_XKEEN_SETUP_SHA256 = '1f41344c4e5daaff80698dd1b5da24c6e1a0b5fa95a46e0d012e71c2a65ac703';
+  const AEGIS_XKEEN_SETUP_COMMIT = 'a4cf7555eb6fad6b9c89d2a6a2e0a826bcb01030';
+  const AEGIS_XKEEN_SETUP_SHA256 = '6d1914ce1ce2fc0a79ff3639ae96466facbca5f4e7322a0afbda8eac9393ba7c';
   const AEGIS_PAGES_SETUP_URL = 'https://aegis-routing.github.io/scripts/aegis-xkeen-setup.sh';
-  const AEGIS_OPKG_PS1_SHA256 = '18a6eacaa532a0a5abe4ffcb4fab49adc7ad46e867192e2d64edc44c88e0515c';
+  const AEGIS_OPKG_PS1_SHA256 = 'a4ebd11e1fc260adf2b0718ad9edd81964030a40d6b6046383a58f0906a53e70';
   const AEGIS_OPKG_PS1_PAGES_URL = 'https://aegis-routing.github.io/scripts/aegis-opkg-bootstrap.ps1';
 
   function getXkeenSetupPin() {
@@ -2064,15 +2064,23 @@
       'base="${AEGIS_BASE:-' + base + '}"',
       'if [ -n "${AEGIS_OPT:-}" ]; then',
       '    dir="${1:-$AEGIS_OPT/etc/xray/dat}"',
+      '    xray_bin="$AEGIS_OPT/sbin/xray"',
+      '    xray_cfg_dir="$AEGIS_OPT/etc/xray/configs"',
       '    mihomo_dir="$AEGIS_OPT/etc/mihomo"',
       '    mihomo_cfg="$mihomo_dir/config.yaml"',
+      '    mihomo_bin="$AEGIS_OPT/sbin/mihomo"',
+      '    ca_file="$AEGIS_OPT/etc/ssl/certs/ca-certificates.crt"',
       '    yq_bin="$AEGIS_OPT/sbin/yq"',
       '    s05_xkeen="$AEGIS_OPT/etc/init.d/S05xkeen"',
       '    PATH="$PATH:$AEGIS_OPT/bin:$AEGIS_OPT/sbin"',
       'else',
       '    dir="${1:-/opt/etc/xray/dat}"',
+      '    xray_bin="/opt/sbin/xray"',
+      '    xray_cfg_dir="/opt/etc/xray/configs"',
       '    mihomo_dir="/opt/etc/mihomo"',
       '    mihomo_cfg="/opt/etc/mihomo/config.yaml"',
+      '    mihomo_bin="/opt/sbin/mihomo"',
+      '    ca_file="/opt/etc/ssl/certs/ca-certificates.crt"',
       '    yq_bin="/opt/sbin/yq"',
       '    s05_xkeen="/opt/etc/init.d/S05xkeen"',
       '    PATH="$PATH:/opt/bin:/opt/sbin"',
@@ -2172,19 +2180,23 @@
       '        for f in $todo; do',
       '            mv -f "$tmp/$f" "$dir/$f" || die "не удалось обновить $f"',
       '        done',
-      '        if command -v xkeen >/dev/null 2>&1; then',
-      '            if ! is_mihomo_active; then',
-      '                if ! XKEEN_FOREGROUND=1 xkeen -xtest >/dev/null 2>&1; then',
-      '                    for f in $todo; do',
-      '                        if [ -f "$tmp/bak/$f" ]; then',
-      '                            mv -f "$tmp/bak/$f" "$dir/$f"',
-      '                        else',
-      '                            rm -f "$dir/$f"',
-      '                        fi',
-      '                    done',
-      '                    [ "$had_mark" -eq 0 ] && rm -f "$mark"',
-      '                    die "xkeen -xtest вернул ошибку — прежние файлы восстановлены"',
-      '                fi',
+      '        if ! is_mihomo_active; then',
+      '            _xok=1',
+      '            if [ -x "$xray_bin" ]; then',
+      '                XRAY_LOCATION_ASSET="$dir" "$xray_bin" run -test -confdir "$xray_cfg_dir" </dev/null >/dev/null 2>&1 || _xok=0',
+      '            elif command -v xkeen >/dev/null 2>&1; then',
+      '                XKEEN_FOREGROUND=1 xkeen -xtest </dev/null >/dev/null 2>&1 || _xok=0',
+      '            fi',
+      '            if [ "$_xok" -ne 1 ]; then',
+      '                for f in $todo; do',
+      '                    if [ -f "$tmp/bak/$f" ]; then',
+      '                        mv -f "$tmp/bak/$f" "$dir/$f"',
+      '                    else',
+      '                        rm -f "$dir/$f"',
+      '                    fi',
+      '                done',
+      '                [ "$had_mark" -eq 0 ] && rm -f "$mark"',
+      '                die "проверка конфигурации Xray (xray run -test) вернула ошибку — прежние файлы восстановлены"',
       '            fi',
       '        fi',
       '        CHANGED=1',
@@ -2260,8 +2272,24 @@
       '        mihomo_updated="$mihomo_updated $rel"',
       '    done < "$rp_list"',
       '    if [ -n "$mihomo_updated" ]; then',
-      '        if command -v xkeen >/dev/null 2>&1 && is_mihomo_active; then',
-      '            if ! XKEEN_FOREGROUND=1 xkeen -mtest >/dev/null 2>&1; then',
+      '        if is_mihomo_active; then',
+      '            _mok=1',
+      '            if [ -x "$mihomo_bin" ]; then',
+      '                _merr="$tmp/mtest.err"',
+      '                : > "$_merr"',
+      '                if CLASH_HOME_DIR="$mihomo_dir" SSL_CERT_FILE="$ca_file" "$mihomo_bin" -t -d "$mihomo_dir" -f "$mihomo_cfg" </dev/null >/dev/null 2>"$_merr"; then',
+      '                    _mok=1',
+      '                elif grep -Eiq \'unknown flag|flag provided but not defined|usage:\' "$_merr" 2>/dev/null \\',
+      '                     && CLASH_HOME_DIR="$mihomo_dir" SSL_CERT_FILE="$ca_file" "$mihomo_bin" -t </dev/null >/dev/null 2>&1; then',
+      '                    _mok=1',
+      '                else',
+      '                    _mok=0',
+      '                fi',
+      '                rm -f "$_merr"',
+      '            elif command -v xkeen >/dev/null 2>&1; then',
+      '                XKEEN_FOREGROUND=1 xkeen -mtest </dev/null >/dev/null 2>&1 || _mok=0',
+      '            fi',
+      '            if [ "$_mok" -ne 1 ]; then',
       '                for rel_u in $mihomo_updated; do',
       '                    bn_u="${rel_u#rule-set/}"',
       '                    if [ -f "$tmp/mh_bak/$bn_u" ]; then',
@@ -2271,7 +2299,7 @@
       '                    fi',
       '                done',
       '                [ "$had_mark" -eq 0 ] && [ "$xray_changed" -eq 0 ] && rm -f "$mark"',
-      '                die "xkeen -mtest вернул ошибку — прежние rule-set восстановлены"',
+      '                die "проверка конфигурации Mihomo (mihomo -t) вернула ошибку — прежние rule-set восстановлены"',
       '            fi',
       '        fi',
       '        echo "aegis-xkeen-update: обновлены mihomo$mihomo_updated" >&2',
@@ -2288,7 +2316,7 @@
       'fi',
       '',
       'if command -v xkeen >/dev/null 2>&1; then',
-      '    XKEEN_FOREGROUND=1 xkeen -restart || die "xkeen -restart не удался — следующий запуск повторит"',
+      '    ( trap \'\' HUP; if command -v nohup >/dev/null 2>&1; then nohup env XKEEN_FOREGROUND=1 xkeen -restart </dev/null >/dev/null 2>&1; else XKEEN_FOREGROUND=1 xkeen -restart </dev/null >/dev/null 2>&1; fi ) || die "xkeen -restart не удался — следующий запуск повторит"',
       '    rm -f "$mark"',
       'else',
       '    echo "aegis-xkeen-update: команда xkeen не найдена — перезапустите XKeen вручную" >&2',
@@ -2562,6 +2590,9 @@
       if (needsDomesticDnsDirect) {
         rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
       }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
+      }
       if (domainValues.length) {
         rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
       }
@@ -2767,6 +2798,13 @@
         ok: false,
         host: '192.168.1.1',
         error: 'Некорректный адрес роутера: допустимы только IPv4, IPv6 или ASCII-имя хоста (до 64 символов).',
+      };
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) || /^[^:\s/]+:\d{1,5}(?:\/.*)?$/.test(s) || s.includes('/')) {
+      return {
+        ok: false,
+        host: '192.168.1.1',
+        error: 'Укажите только IP или имя хоста без http://, пути и порта (например, 192.168.1.1).',
       };
     }
     if (s.includes(':')) {
@@ -3045,7 +3083,7 @@
 
     // (a) macOS / Linux 1-paste Lazy Mode command (ControlMaster 1 password, client-side check).
     const macLines = [
-      '(',
+      'HISTFILE=/dev/null; (',
       'set -eu',
       'umask 077',
       "H='" + routerHost + "'",
@@ -3069,9 +3107,15 @@
       'fi',
       'rssh() {',
       '  if [ "$USE_CM" -eq 1 ]; then',
-      '    ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
-      '      -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
-      '      -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '    if [ -s "$T/opw" ] && [ ! -S "$T/cm" ] && command -v setsid >/dev/null 2>&1; then',
+      '      setsid ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '        -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '        -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '    else',
+      '      ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '        -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '        -o "ControlPath=$T/cm" "root@$H" "$@"',
+      '    fi',
       '  else',
       '    ssh -p "$P" "root@$H" "$@"',
       '  fi',
@@ -3082,7 +3126,7 @@
       '      "if [ -f \'$R/b.aegis\' ]; then : > \'$R/b.aegis\'; fi; rm -rf \'$R\'" >/dev/null 2>&1 || true',
       '    ssh -O exit -p "$P" -o "ControlPath=$T/cm" "root@$H" >/dev/null 2>&1 || true',
       '  fi',
-      '  for f in "$T/b.aegis" "$T/s.sh"; do',
+      '  for f in "$T/b.aegis" "$T/s.sh" "$T/opw" "$T/ap.sh" "$T/h" "$T/pt"; do',
       '    if [ -f "$f" ]; then : > "$f"; fi',
       '  done',
       '  rm -rf "$T"',
@@ -3132,7 +3176,30 @@
         '  sh "$T/s.sh" --lazy --bundle "$T/b.aegis"',
         '  exit $?',
         'fi',
-        'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P"',
+        'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P" --verify-auth \\',
+        '  --out-opkg-pass "$T/opw" --out-host-file "$T/h" --out-port-file "$T/pt"',
+        '[ -s "$T/h" ] && H=$(tr -d \'\\r\\n \' < "$T/h")',
+        '[ -s "$T/pt" ] && P=$(tr -d \'\\r\\n \' < "$T/pt")',
+        'if [ -s "$T/opw" ]; then',
+        '  if [ "$USE_CM" -eq 1 ]; then',
+        "    cat <<'AEGIS_AP_EOF' > \"$T/ap.sh\"",
+        '#!/bin/sh',
+        'case "${1:-}" in',
+        '  *[Pp]assword*|*PASSWORD*|*[Пп]ароль*|*ПАРОЛЬ*) cat "$AEGIS_OPW_FILE"; printf \'\\n\' ;;',
+        '  *) exit 1 ;;',
+        'esac',
+        'AEGIS_AP_EOF',
+        '    chmod 700 "$T/ap.sh"',
+        '    AEGIS_OPW_FILE="$T/opw"',
+        '    SSH_ASKPASS="$T/ap.sh"',
+        '    SSH_ASKPASS_REQUIRE=force',
+        '    DISPLAY="${DISPLAY:-aegis:0}"',
+        '    export AEGIS_OPW_FILE SSH_ASKPASS SSH_ASKPASS_REQUIRE DISPLAY',
+        '  else',
+        '    DROPBEAR_PASSWORD=$(cat "$T/opw")',
+        '    export DROPBEAR_PASSWORD',
+        '  fi',
+        'fi',
         'rssh "umask 077; mkdir -p \'$R\' && chmod 700 \'$R\' && cat > \'$R/s.sh\' && chmod 700 \'$R/s.sh\'" < "$T/s.sh"',
         'RC=0',
         'if [ "$USE_CM" -eq 1 ]; then',
@@ -3287,9 +3354,6 @@
     const pagesBase = pin.pagesUrl.slice(0, pin.pagesUrl.lastIndexOf('/') + 1);
     const setupFile = pin.pagesUrl.slice(pin.pagesUrl.lastIndexOf('/') + 1);
     const ps1File = pin.ps1PagesUrl.slice(pin.ps1PagesUrl.lastIndexOf('/') + 1);
-    const tcpCtor = routerHost.includes(':')
-      ? '[Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)'
-      : '[Net.Sockets.TcpClient]::new()';
     const hasLocal = Boolean(localUrl || localPs1Url);
     const sharedLocalBase = (localUrl && localPs1Url
       && localUrl.endsWith('/' + setupFile) && localPs1Url.endsWith('/' + ps1File)
@@ -3297,41 +3361,35 @@
       ? localUrl.slice(0, -setupFile.length)
       : '';
     const dlBody = sharedLocalBase
-      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}"
+      ? "$dl={param($d,$k,$f)foreach($u in \"$lb$f\",\"$G$f\",\"$A$f\"){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if(!$LASTEXITCODE){break};rm $d -ea 0}if((Get-FileHash $d).Hash -ne $k){throw 'SHA'}}"
       : hasLocal
-        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if($u){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}"
-        : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if($LASTEXITCODE){rm $d -ea 0}else{break}}if((Get-FileHash -a SHA256 $d).Hash.ToLower() -ne $k){throw 'SHA'}}";
+        ? "$dl={param($d,$k,$f,$lu)foreach($u in $lu,\"$G$f\",\"$A$f\"){if($u){$x=@();if($u[4] -eq 's'){$x='--proto','=https','--tlsv1.2'};curl.exe -fsSL @x -m30 -o $d $u;if(!$LASTEXITCODE){break};rm $d -ea 0}}if((Get-FileHash $d).Hash -ne $k){throw 'SHA'}}"
+        : "$dl={param($d,$k,$f)foreach($u in \"$G$f\",\"$A$f\"){curl.exe -fsSL --proto '=https' --tlsv1.2 -m30 -o $d $u;if(!$LASTEXITCODE){break};rm $d -ea 0}if((Get-FileHash $d).Hash -ne $k){throw 'SHA'}}";
     const psLines = [
       '&{',
       "$ErrorActionPreference='Stop'",
       "$H='" + routerHost + "';$P=" + routerPort + ";$S='" + pin.sha256 + "';$PS='" + pin.ps1Sha256 + "'",
       "$G='" + rawBase + "';$A='" + pagesBase + "'" + (sharedLocalBase ? ";$lb='" + sharedLocalBase + "'" : ''),
-      '$T="$env:TEMP\\ae$(Get-Random)";$null=md $T,"$HOME\\.ssh" -ea 0;$p=$null;$hk=\'-oStrictHostKeyChecking=accept-new\'',
+      '$T="$env:TEMP\\ae$(Get-Random)";$null=md $T,"$HOME\\.ssh" -ea 0;$p=$null;$hk=\'-oStrictHostKeyChecking=accept-new\';$pf="$T\\p"',
       'try{',
       '$c={(curl.exe -4 -fsL -m8 @args)-join"`n"}',
       dlBody,
       '&$dl "$T\\s" $S ' + setupFile + (!sharedLocalBase && localUrl ? " '" + localUrl + "'" : ''),
-      '$tc=' + tcpCtor,
-      'try{',
-      'if(!$tc.ConnectAsync($H,$P).Wait(2500)){throw}',
-      "$ErrorActionPreference='Continue';try{$m=ssh.exe -p $P -oBatchMode=yes -oConnectTimeout=3 $hk root@$H true 2>&1}finally{$ErrorActionPreference='Stop'}",
-      "if($m -match 'CHANGED!|has changed'){throw}",
-      '}catch{',
-      '$bp="$T\\b.ps1"',
-      '&$dl $bp $PS ' + ps1File + (!sharedLocalBase && localPs1Url ? " '" + localPs1Url + "'" : ''),
-      'powershell -NoP -Ep Bypass -File $bp -HostName $H -Port $P',
+      '&$dl "$T\\b.ps1" $PS ' + ps1File + (!sharedLocalBase && localPs1Url ? " '" + localPs1Url + "'" : ''),
+      'powershell -NoP -Ep Bypass -File "$T\\b.ps1" -HostName $H -Port $P -VerifyAuth -OutPassFile $pf -OutHostFile "$T\\h" -OutPortFile "$T\\pt"',
       'if($LASTEXITCODE){throw 1}',
-      '}finally{$tc.Dispose()}',
+      'if($x=gc "$T\\h" -ea 0){$H="$x".Trim()};if($x=gc "$T\\pt" -ea 0){$P=+"$x"}',
     ].concat(
       act === 'proxy' ? [] : ['$i=(&$c https://icanhazip.com).Trim()'],
       [
         "$B=@'",
         bundleBody,
         "'@",
-        " $rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.a$$;mkdir $D;trap '':>$D/b.aegis;rm -rf $D'' 0;r(){ while IFS= read -r l&&[ \"$l\" != $1 ];do printf \"%s\\n\" \"$l\";done>$D/$2;};r __AEGIS_END_SCRIPT__ s.sh;r __AEGIS_END_BUNDLE__ b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h||({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h));[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
+        "$rc='umask 077;PATH=$PATH:/opt/bin:/opt/sbin;D=/tmp/.a$$;mkdir $D;trap '':>$D/b.aegis;rm -rf $D'' 0 1 2 15;r(){ while IFS= read -r l&&[ \"$l\" != $1 ];do printf \"%s\\n\" \"$l\";done>$D/$2;};r __AEGIS_END_SCRIPT__ s.sh;r __AEGIS_END_BUNDLE__ b.aegis;h(){ (sha256sum $D/s.sh||shasum -a 256 $D/s.sh)2>/dev/null;};G=$(h||({ opkg update&&opkg install coreutils-sha256sum;}</dev/null >/dev/null&&h));[ \"${G%% *}\" = '+$S+' ]||exit 1;sh $D/s.sh --lazy --wait-stdin-verdict --bundle $D/b.aegis'",
         '$e=[Text.UTF8Encoding]::new($false)',
         '$o=[Diagnostics.ProcessStartInfo]::new(\'ssh.exe\',"-T $hk -p $P root@$H `""+$rc.Replace(\'"\',\'\\"\')+"`"")',
-        '$o.UseShellExecute=$o.RedirectStandardError=$false;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$e',
+        '$o.UseShellExecute=0;$o.RedirectStandardInput=$o.RedirectStandardOutput=1;$o.StandardOutputEncoding=$e',
+        'if(Test-Path $pf){$z=$o.EnvironmentVariables;$z[\'AEGIS_AP_PW\']=$pf;$z[\'SSH_ASKPASS\']="powershell.exe -NoP -Ep Bypass -File `"$T\\a.ps1`"";$z[\'SSH_ASKPASS_REQUIRE\']=\'force\';$z[\'DISPLAY\']=\'1\'}',
         '$p=[Diagnostics.Process]::Start($o);$in=$p.StandardInput.BaseStream',
         '$w={param($x,$z)try{$in.Write($x,0,$x.Length);$in.Flush();if($z){$in.Close()}}catch [IO.IOException]{}}',
         '&$w ([IO.File]::ReadAllBytes("$T\\s"));&$w $e.GetBytes("__AEGIS_END_SCRIPT__`n"+($B -replace "`r")+"`n__AEGIS_END_BUNDLE__`n")',
@@ -3367,11 +3425,11 @@
     } else {
       psLines.push(
         "sleep 2;$ip=$v6='';if((&$c https://cloudflare.com/cdn-cgi/trace) -match '(?m)^ip=(\\S+)'){$ip=$Matches[1]}",
-        "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '(\\d+(\\.\\d+){3})'){$v6=$ip;$ip=$Matches[1]};$ok=$ip",
+        "if($ip -notmatch '^\\d+\\.' -and (&$c https://ipv4.icanhazip.com) -match '([\\d.]+)'){$v6=$ip;$ip=$Matches[1]};$ok=$ip",
       );
       if (scope !== 'policy') {
         psLines.push(
-          "if($ok){$ok=if($v -and $ip -in ($v -split ',')){1}elseif($q){$ip -ne $q}elseif($v){0}else{$ip -ne $i}}",
+          "if($ok){$ok=if($v -and $ip -in ($v -split ',')){1}elseif($q){$ip -ne $q}else{!$v -and $ip -ne $i}}",
         );
       }
       if (needRuCheck) {
@@ -3391,7 +3449,7 @@
       '}}',
       'try{$in.Close()}catch{};$p.WaitForExit()',
       'if($p.ExitCode -notin 0,20){throw $p.ExitCode}',
-      '}finally{if($p){$p.Dispose()};rm -r -fo $T -ea 0}',
+      '}finally{if($p){$p.Dispose()};clc $pf -ea 0;rm -r -fo $T -ea 0}',
       '}',
     );
     const windowsPsCmd = psLines.join('\n') + '\n';
@@ -3466,33 +3524,99 @@
 
     // (e) Offline desktop upload commands (delete local file ONLY via && after upload succeeds).
     const offlineMacCmd = [
-      '(',
+      'HISTFILE=/dev/null; (',
       'set -eu',
+      'umask 077',
       'F="$HOME/Downloads/' + offlineScriptName + '"',
-      'S="/tmp/aegis-cm-$$"',
+      'T=$(mktemp -d /tmp/aegis-off.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/ao.XXXXXX")',
+      'S="$T/cm"',
       'R="/tmp/.aegis-oneshot-$$.sh"',
       "H='" + routerHost + "'",
       "P='" + routerPort + "'",
+      'ON_ROUTER=0',
+      'if [ -n "${AEGIS_FORCE_ON_ROUTER:-}" ] || { [ -x /bin/ndmc ] && [ -d /opt/etc ]; }; then',
+      '  ON_ROUTER=1',
+      'fi',
+      'USE_CM=0',
+      'if [ "$ON_ROUTER" -eq 0 ]; then',
+      '  USE_CM=1',
+      '  case "$(ssh -V 2>&1 || true)" in',
+      '    *[Dd]ropbear*) USE_CM=0 ;;',
+      '  esac',
+      'fi',
       'cleanup() {',
-      '  ssh -O exit -p "$P" -o "ControlPath=$S" "root@$H" >/dev/null 2>&1 || true',
+      '  if [ "$USE_CM" -eq 1 ] && [ -S "$S" ]; then',
+      '    ssh -o ControlMaster=no -o BatchMode=yes -p "$P" -o "ControlPath=$S" "root@$H" \\',
+      '      "if [ -f \'$R\' ]; then : > \'$R\'; fi; rm -f \'$R\'" >/dev/null 2>&1 || true',
+      '    ssh -O exit -p "$P" -o "ControlPath=$S" "root@$H" >/dev/null 2>&1 || true',
+      '  fi',
+      '  for f in "$T/opw" "$T/ap.sh" "$T/h" "$T/pt"; do',
+      '    if [ -f "$f" ]; then : > "$f"; fi',
+      '  done',
+      '  rm -rf "$T"',
       '}',
       'trap cleanup EXIT',
+      "trap 'exit 129' HUP",
+      "trap 'exit 130' INT",
+      "trap 'exit 143' TERM",
       '[ -f "$F" ] || { echo "Файл не найден: $F" >&2; exit 1; }',
-      'sh "$F" --pc-bootstrap-opkg --host "$H" --port "$P"',
-      'ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
-      '  -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
-      '  -o "ControlPath=$S" "root@$H" \\',
-      '  "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F" \\',
+      'if [ "$ON_ROUTER" -eq 1 ]; then',
+      '  echo "[INFO] Команда запущена прямо в SSH роутера — выполняю офлайн-скрипт локально..."',
+      '  sh "$F"',
+      '  exit $?',
+      'fi',
+      'sh "$F" --pc-bootstrap-opkg --host "$H" --port "$P" --verify-auth \\',
+      '  --out-opkg-pass "$T/opw" --out-host-file "$T/h" --out-port-file "$T/pt"',
+      '[ -s "$T/h" ] && H=$(tr -d \'\\r\\n \' < "$T/h")',
+      '[ -s "$T/pt" ] && P=$(tr -d \'\\r\\n \' < "$T/pt")',
+      'if [ -s "$T/opw" ]; then',
+      '  if [ "$USE_CM" -eq 1 ]; then',
+      "    cat <<'AEGIS_AP_EOF' > \"$T/ap.sh\"",
+      '#!/bin/sh',
+      'case "${1:-}" in',
+      '  *[Pp]assword*|*PASSWORD*|*[Пп]ароль*|*ПАРОЛЬ*) cat "$AEGIS_OPW_FILE"; printf \'\\n\' ;;',
+      '  *) exit 1 ;;',
+      'esac',
+      'AEGIS_AP_EOF',
+      '    chmod 700 "$T/ap.sh"',
+      '    AEGIS_OPW_FILE="$T/opw"',
+      '    SSH_ASKPASS="$T/ap.sh"',
+      '    SSH_ASKPASS_REQUIRE=force',
+      '    DISPLAY="${DISPLAY:-aegis:0}"',
+      '    export AEGIS_OPW_FILE SSH_ASKPASS SSH_ASKPASS_REQUIRE DISPLAY',
+      '  else',
+      '    DROPBEAR_PASSWORD=$(cat "$T/opw")',
+      '    export DROPBEAR_PASSWORD',
+      '  fi',
+      'fi',
+      'if [ "$USE_CM" -eq 1 ]; then',
+      '  _UP_PFX=""',
+      '  [ -s "$T/opw" ] && [ ! -S "$S" ] && command -v setsid >/dev/null 2>&1 && _UP_PFX="setsid"',
+      '  $_UP_PFX ssh -p "$P" -o ControlMaster=auto -o ControlPersist=120 \\',
+      '    -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '    -o "ControlPath=$S" "root@$H" \\',
+      '    "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F"',
+      'else',
+      '  ssh -p "$P" "root@$H" \\',
+      '    "umask 077; cat > \'$R\' && chmod 700 \'$R\'" < "$F"',
+      'fi \\',
+      '  && { : > "$F" 2>/dev/null || true; } \\',
       '  && rm -f ~/Downloads/' + offlineScriptName,
-      'ssh -t -p "$P" -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
-      '  -o "ControlPath=$S" "root@$H" \\',
-      '  "sh \'$R\'; if [ -f \'$R\' ]; then : > \'$R\'; fi; rm -f \'$R\'"',
+      'if [ "$USE_CM" -eq 1 ]; then',
+      '  ssh -t -p "$P" -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \\',
+      '    -o "ControlPath=$S" "root@$H" \\',
+      '    "trap \': > $R 2>/dev/null || true; rm -f $R\' EXIT HUP INT TERM; rc=0; sh \'$R\' || rc=\\$?; : > \'$R\' 2>/dev/null || true; rm -f \'$R\'; exit \\$rc"',
+      'else',
+      '  ssh -t -p "$P" "root@$H" \\',
+      '    "trap \': > $R 2>/dev/null || true; rm -f $R\' EXIT HUP INT TERM; rc=0; sh \'$R\' || rc=\\$?; : > \'$R\' 2>/dev/null || true; rm -f \'$R\'; exit \\$rc"',
+      'fi',
       ')',
     ].join('\n') + '\n';
 
     const offlineWinCmd = [
       '& {',
       "$ErrorActionPreference = 'Stop'",
+      'try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch {}',
       "$H = '" + routerHost + "'",
       '$P = ' + routerPort,
       '$F = Join-Path $env:USERPROFILE "Downloads\\' + offlineScriptName + '"',
@@ -3530,11 +3654,15 @@
       '  try { $p.StandardInput.BaseStream.Close() } catch {}',
       '  $p.WaitForExit()',
       '  if ($p.ExitCode -eq 0) {',
+      '    try { [IO.File]::WriteAllBytes($F, [byte[]]@()) } catch {}',
       '    Remove-Item -LiteralPath $F -Force',
+      '    $sshRc = 0',
       "    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'",
       '    try {',
-      '      & ssh.exe -t -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new -p $P "root@$H" "sh $R; if [ -f $R ]; then : > $R; fi; rm -f $R"',
+      '      & ssh.exe -t -o ServerAliveInterval=15 -o ServerAliveCountMax=6 -o StrictHostKeyChecking=accept-new -p $P "root@$H" "trap \': > $R 2>/dev/null || true; rm -f $R\' EXIT HUP INT TERM; rc=0; sh \'$R\' || rc=`$?; : > \'$R\' 2>/dev/null || true; rm -f \'$R\'; exit `$rc"',
+      '      $sshRc = $LASTEXITCODE',
       '    } finally { $ErrorActionPreference = $prevEap }',
+      '    if ($sshRc -notin 0,20) { throw "Скрипт завершился с ошибкой (код $sshRc)" }',
       '  } else {',
       '    throw "Ошибка загрузки файла по SSH (код $($p.ExitCode))"',
       '  }',
@@ -3992,6 +4120,9 @@
       if (needsDomesticDnsDirect) {
         rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
       }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
+      }
       if (domainValues.length) {
         rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
       }
@@ -4101,22 +4232,22 @@
       'ip(' + LAN_CIDRS_V6.concat(['::1/128']).map((c) => '"' + c + '"').join(', ') + ') -> direct',
     ];
 
+    const dnsProv = resolveDnsProvider(dns, dnsProviders);
     if (act === 'proxy') {
       const dnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
       if (dnsCidrs.length) {
         lines.push('ip(' + dnsCidrs.map((c) => '"' + c + '"').join(', ') + ') -> direct');
       }
-      const dnsProv = resolveDnsProvider(dns, dnsProviders);
-      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
-        const remoteCidrs = dnsProv.v4.map(formatRoutingACidr).filter(Boolean);
-        if (remoteCidrs.length) {
-          lines.push('ip(' + remoteCidrs.map((c) => '"' + c + '"').join(', ') + ') -> proxy');
-        }
-      }
-    } else if (act === 'direct' && dns !== 'off') {
+    } else if (act === 'direct' && dnsProv) {
       const dnsCidrs = ruDns.map(formatRoutingACidr).filter(Boolean);
       if (dnsCidrs.length) {
         lines.push('ip(' + dnsCidrs.map((c) => '"' + c + '"').join(', ') + ') -> direct');
+      }
+    }
+    if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+      const remoteCidrs = dnsProv.v4.map(formatRoutingACidr).filter(Boolean);
+      if (remoteCidrs.length) {
+        lines.push('ip(' + remoteCidrs.map((c) => '"' + c + '"').join(', ') + ') -> proxy');
       }
     }
 
@@ -4308,6 +4439,9 @@
     } else {
       if (needsDomesticDnsDirect) {
         rules.push({ type: 'field', ip: [ruDns[0]], outboundTag: 'direct' });
+      }
+      if (dnsProv && Array.isArray(dnsProv.v4) && dnsProv.v4.length) {
+        rules.push(Object.assign({ type: 'field', ip: dnsProv.v4.slice() }, proxyRef));
       }
       if (domainValues.length) {
         rules.push({ type: 'field', domain: domainValues, outboundTag: listOutbound });
@@ -4607,22 +4741,22 @@
         if (isValidIPv4(ruIp)) rules.push('IP-CIDR,' + ruIp + '/32,DIRECT,no-resolve');
         else if (isValidIPv6(ruIp)) rules.push('IP-CIDR6,' + ruIp + '/128,DIRECT,no-resolve');
       }
-      if (dnsProv) {
-        const remoteV4 = Array.isArray(dnsProv.v4) ? dnsProv.v4 : [];
-        for (let i = 0; i < remoteV4.length; i++) {
-          const rIp = String(remoteV4[i] || '').trim();
-          if (isValidIPv4(rIp)) rules.push('IP-CIDR,' + rIp + '/32,PROXY,no-resolve');
-          else if (isValidIPv6(rIp)) rules.push('IP-CIDR6,' + rIp + '/128,PROXY,no-resolve');
-        }
-        const dohHost = extractDohHost(dnsProv);
-        if (dohHost) rules.push('DOMAIN,' + dohHost + ',PROXY');
-      }
     } else if (dnsProv && hasProxies && act === 'direct' && dom && lists.length) {
       for (let i = 0; i < ruDns.length; i++) {
         const ruIp = String(ruDns[i] || '').trim();
         if (isValidIPv4(ruIp)) rules.push('IP-CIDR,' + ruIp + '/32,DIRECT,no-resolve');
         else if (isValidIPv6(ruIp)) rules.push('IP-CIDR6,' + ruIp + '/128,DIRECT,no-resolve');
       }
+    }
+    if (dnsProv) {
+      const remoteV4 = Array.isArray(dnsProv.v4) ? dnsProv.v4 : [];
+      for (let i = 0; i < remoteV4.length; i++) {
+        const rIp = String(remoteV4[i] || '').trim();
+        if (isValidIPv4(rIp)) rules.push('IP-CIDR,' + rIp + '/32,PROXY,no-resolve');
+        else if (isValidIPv6(rIp)) rules.push('IP-CIDR6,' + rIp + '/128,PROXY,no-resolve');
+      }
+      const dohHost = extractDohHost(dnsProv);
+      if (dohHost) rules.push('DOMAIN,' + dohHost + ',PROXY');
     }
     const mihomoAction = act === 'proxy' ? 'PROXY' : (act === 'direct' ? 'DIRECT' : 'REJECT');
 
@@ -5503,6 +5637,13 @@
     }
 
     const rules = [];
+    if (prov && Array.isArray(prov.v4) && prov.v4.length && lists.length && (dom || ip)) {
+      rules.push({
+        type: 'field',
+        ip: prov.v4.slice(),
+        outboundTag: 'direct',
+      });
+    }
     if (dom && lists.length) {
       rules.push({
         type: 'field',

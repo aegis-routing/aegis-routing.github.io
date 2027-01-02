@@ -33,8 +33,10 @@ const DNS_PROVIDERS = {
   gg: { label: 'Google', v4: ['8.8.8.8', '8.8.4.4'], doh: 'https://dns.google/dns-query' },
 };
 const RU_DNS = ['77.88.8.8', '77.88.8.1'];
-const SPLIT_DNS_APPS = ['xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', 'xkeen', 'xkeen-mihomo', 'openwrt-xray', 'podkop'];
-const hasSplitDns = () => SPLIT_DNS_APPS.includes(st.app) && (!DOMIP.includes(st.app) || st.dom);
+const SPLIT_DNS_APPS = ['xray', 'mihomo', 'happ', 'incy', 'hiddify', 'karing', 'xkeen', 'xkeen-mihomo', 'openwrt-xray', 'v2raya', 'podkop'];
+const hasSplitDns = () => SPLIT_DNS_APPS.includes(st.app)
+  && (!DOMIP.includes(st.app) || st.dom)
+  && (!(st.app === 'xray' || st.app === 'openwrt-xray') || st.xray === 'ext');
 const STATIC_ANCHORS = new Set(['page', 'head', 'left', 'right', 's1', 's2', 's3', 'res', 'out', 'stats', 'flow', 'lookup', 'dog', 'jump', 'action', 'extra', 'presets-hub', 'presets-hub-slot']);
 const LOOKUP_SAMPLES = ['ya.ru', 'gosuslugi.ru', 'tbank.ru', 'vk.com', 'youtube.com'];
 const LOOKUP_SAMPLES_BYPASS = ['youtube.com', 'chatgpt.com', 'discord.com', 'ya.ru', 'gosuslugi.ru'];
@@ -1576,7 +1578,9 @@ function render(opts = {}) {
     : proxy
       ? (hasSplitDns()
         ? 'выбранные списки → ' + DNS_PROVIDERS[st.dns].v4.join(' и ') + ' (через VPN), остальное → Яндекс 77.88.8.8'
-        : 'через VPN → ' + DNS_PROVIDERS[st.dns].v4.join(' и '))
+        : SPLIT_DNS_APPS.includes(st.app)
+          ? 'напрямую → Яндекс ' + RU_DNS.join(' и ') + ' (раздельный DNS по доменам выключен)'
+          : 'через VPN → ' + DNS_PROVIDERS[st.dns].v4.join(' и '))
       : (hasSplitDns() && st.act === 'direct')
         ? 'списки → Яндекс 77.88.8.8, остальное → ' + DNS_PROVIDERS[st.dns].v4.join(' и ')
         : app.side === 's'
@@ -1611,10 +1615,29 @@ function steps(...list) {
 
 const happSuffix = () => (st.dns === 'gg' ? '-gg' : st.dns === 'off' ? '-nodns' : '');
 const dnsInfo = () => (st.dns === 'off' ? null : DNS_PROVIDERS[st.dns]);
-function xrayRules(outbound) {
+function xrayRules(outbound, opts = {}) {
   const r = [];
-  if (st.dom) r.push({ type: 'field', domain: sel().map((t) => 'ext:aegis-site.dat:' + t), outboundTag: outbound });
-  if (st.ip) r.push({ type: 'field', ip: sel().map((t) => 'ext:aegis-ip.dat:' + t), outboundTag: outbound });
+  const d = dnsInfo();
+  const lists = sel();
+  const server = Boolean(opts.server);
+  if (server) {
+    if (d && lists.length && (st.dom || st.ip)) {
+      r.push({ type: 'field', ip: d.v4.slice(), outboundTag: 'direct' });
+    }
+  } else if (outbound === 'proxy') {
+    if (RU_DNS.length) r.push({ type: 'field', ip: RU_DNS.slice(), outboundTag: 'direct' });
+    if (d) r.push({ type: 'field', ip: d.v4.slice(), outboundTag: 'proxy' });
+  } else {
+    if (outbound === 'direct' && d && st.dom && lists.length && RU_DNS[0]) {
+      r.push({ type: 'field', ip: [RU_DNS[0]], outboundTag: 'direct' });
+    }
+    if (d) r.push({ type: 'field', ip: d.v4.slice(), outboundTag: 'proxy' });
+  }
+  if (st.dom && lists.length) r.push({ type: 'field', domain: lists.map((t) => 'ext:aegis-site.dat:' + t), outboundTag: outbound });
+  if (st.ip && lists.length) r.push({ type: 'field', ip: lists.map((t) => 'ext:aegis-ip.dat:' + t), outboundTag: outbound });
+  if (!server && outbound === 'proxy') {
+    r.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
+  }
   return r.map((o) => JSON.stringify(o)).join(',\n');
 }
 function xrayDnsJson(direct, proxy = false) {
@@ -1629,8 +1652,8 @@ function xrayDnsJson(direct, proxy = false) {
     return JSON.stringify({ dns: { servers } }, null, 2);
   }
   const servers = [];
-  if (direct && st.dom && st.xray === 'ext') {
-    servers.push({ address: RU_DNS[0], domains: sel().map((t) => 'ext:aegis-site.dat:' + t) });
+  if (direct && st.dom && st.xray === 'ext' && sel().length) {
+    servers.push({ address: RU_DNS[0], domains: sel().map((t) => 'ext:aegis-site.dat:' + t), skipFallback: true });
   }
   servers.push(...d.v4);
   return JSON.stringify({ dns: { servers } }, null, 2);
@@ -1669,7 +1692,7 @@ function mihomoYaml(action) {
         '  nameserver:',
         ...d.v4.map((ip) => '    - ' + ip),
       ];
-      if (direct && st.dom) {
+      if (direct && st.dom && slugs.length) {
         dnsLines.push('  nameserver-policy:');
         for (const t of slugs) {
           dnsLines.push("    'rule-set:aegis-" + t + "-domain': [" + RU_DNS.join(', ') + ']');
@@ -1679,7 +1702,12 @@ function mihomoYaml(action) {
     }
   }
   const prov = [], rules = [];
-  if (proxy && d) {
+  if (proxy) {
+    for (const ip of RU_DNS) rules.push('  - IP-CIDR,' + ip + '/32,DIRECT,no-resolve');
+  } else if (direct && d && st.dom && slugs.length) {
+    for (const ip of RU_DNS) rules.push('  - IP-CIDR,' + ip + '/32,DIRECT,no-resolve');
+  }
+  if (d) {
     for (const ip of d.v4) rules.push('  - IP-CIDR,' + ip + '/32,PROXY,no-resolve');
     try {
       const dohHost = new URL(d.doh).hostname;
@@ -1702,7 +1730,7 @@ function mihomoYaml(action) {
 // Async parts go into a display:contents box, so they line up in the step like its other parts.
 const asyncBox = () => el('div', { class: 'ae-contents' });
 async function inlineXray(box, outbound, my, fresh = false) {
-  const lists = sel(), useDom = st.dom, useIp = st.ip;
+  const lists = sel(), useDom = st.dom, useIp = st.ip, d = dnsInfo();
   const domFiles = useDom ? lists.map((t) => 'mihomo/' + t + '-domain.txt') : [];
   const ipFiles = useIp ? lists.map((t) => 'mihomo/' + t + '-ip.txt') : [];
   box.replaceChildren(el('p', { class: 'ae-loading' }, 'Собираю правило из свежих списков…'));
@@ -1712,11 +1740,23 @@ async function inlineXray(box, outbound, my, fresh = false) {
       Promise.all(ipFiles.map((f) => getText(f, fresh))),
     ]);
     if (my !== gen) return;
-    const dom = domTexts.flatMap((t) => t.split(/\r?\n/).filter(Boolean).map((d) => 'domain:' + d.replace(/^\+\./, '')));
+    const dom = domTexts.flatMap((t) => t.split(/\r?\n/).filter(Boolean).map((dName) => 'domain:' + dName.replace(/^\+\./, '')));
     const ip = ipTexts.flatMap((t) => t.split(/\r?\n/).filter(Boolean));
     const r = [];
+    if (outbound === 'proxy') {
+      if (RU_DNS.length) r.push(JSON.stringify({ type: 'field', ip: RU_DNS.slice(), outboundTag: 'direct' }));
+      if (d) r.push(JSON.stringify({ type: 'field', ip: d.v4.slice(), outboundTag: 'proxy' }));
+    } else {
+      if (outbound === 'direct' && d && dom.length && RU_DNS[0]) {
+        r.push(JSON.stringify({ type: 'field', ip: [RU_DNS[0]], outboundTag: 'direct' }));
+      }
+      if (d) r.push(JSON.stringify({ type: 'field', ip: d.v4.slice(), outboundTag: 'proxy' }));
+    }
     if (dom.length) r.push(JSON.stringify({ type: 'field', domain: dom, outboundTag: outbound }));
     if (ip.length) r.push(JSON.stringify({ type: 'field', ip, outboundTag: outbound }));
+    if (outbound === 'proxy') {
+      r.push(JSON.stringify({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' }));
+    }
     box.replaceChildren(code(r.join(',\n')),
       el('p', { class: 'ae-note' }, 'В правиле ' + n(dom.length) + ' доменов и ' + n(ip.length) + ' сетей. Оно не обновляется само — пересоберите раз в неделю-две.'));
   } catch (e) {
@@ -2521,18 +2561,21 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
           ? 'До запуска (1 раз в роутере): '
           : 'Запускается на этом ПК: ';
         const prereqBody = cfgState.xkeenOs === 'ssh'
-          ? 'включены OPKG, SSH (порт 222) и модули Netfilter.'
+          ? 'включены OPKG, SSH (порт 222), модули Netfilter и IPv6.'
           : 'нужен диск ext4 (или встроенная память ≥ 90 МБ). Если OPKG на роутере ещё нет — скрипт сам зайдёт в веб-панель роутера и развернёт всё с нуля.';
         const step1Text = cfgState.xkeenOs === 'win'
-          ? '1. Вставьте команду в PowerShell: введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).'
+          ? '1. Вставьте команду в PowerShell: сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.'
           : (cfgState.xkeenOs === 'ssh'
             ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
-            : '1. Вставьте команду в Терминал на ПК (не входя заранее в SSH роутера): введите пароль root от SSH (если OPKG ещё нет — сначала пароль admin от роутера, затем root).');
+            : '1. Вставьте команду в Терминал на ПК (не входя заранее в SSH роутера): сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.');
+        const needRuCheck = st.act === 'direct' && lists.some((t) => t === 'yandex' || t === 'whitelist');
         const step2Text = cfgState.xkeenOs === 'ssh'
           ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
           : (st.act === 'proxy'
             ? '2. Скрипт проверит ключ, настроит роутер и сверит прямой канал + обход с этого ПК (автооткат за 180 сек).'
-            : '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).');
+            : needRuCheck
+              ? '2. Скрипт проверит ключ, настроит роутер и сверит VPN + Рунет с этого ПК (автооткат за 180 сек).'
+              : '2. Скрипт проверит ключ, настроит роутер и сверит VPN-туннель с этого ПК (автооткат за 180 сек).');
         const microSteps = el('div', { class: 'ae-cfg__lazy-steps' },
           el('p', { class: 'ae-cfg__lazy-prereq' },
             el('b', {}, prereqLead),
@@ -2580,11 +2623,15 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
       };
       offBtn.addEventListener('click', () => { runOfflineDownload(); });
 
+      const pNormOff = typeof cfg.normalizeRouterPort === 'function' ? cfg.normalizeRouterPort(cfgState.xkeenPort) : null;
+      const offPortDisp = (pNormOff && pNormOff.ok && pNormOff.port) ? pNormOff.port : '222';
       const offCmdNodes = [];
+      let showsWinOffline = false;
       if (cfgState.xkeenOs === 'win') {
         if (oneshot.offlineWinCmd) {
+          showsWinOffline = true;
           offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (PowerShell / cmd):'),
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (PowerShell):'),
             code(oneshot.offlineWinCmd)));
         }
       } else if (cfgState.xkeenOs === 'mac') {
@@ -2600,8 +2647,9 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
             code(oneshot.offlineMacCmd)));
         }
         if (oneshot.offlineWinCmd) {
+          showsWinOffline = true;
           offCmdNodes.push(el('div', { class: 'ae-cfg__lazy-cmd' },
-            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (с ПК):'),
+            el('span', { class: 'ae-cfg__opt-lbl' }, 'Windows (PowerShell, с ПК):'),
             code(oneshot.offlineWinCmd)));
         }
       }
@@ -2612,6 +2660,9 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
           offBtn,
           offStatus,
           ...offCmdNodes,
+          showsWinOffline
+            ? el('p', { class: 'ae-cfg__lazy-note' }, 'Для Windows в офлайн-режиме OPKG и SSH (порт ' + offPortDisp + ') должны быть уже включены на роутере.')
+            : null,
           el('p', { class: 'ae-cfg__lazy-note' }, 'Не оставляйте файл в «Загрузках» iCloud / OneDrive — внутри ваш VPN-ключ (команда выше удаляет его после переноса).')));
 
       blocks.push(offlineDetails);
@@ -2619,15 +2670,26 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
 
     // Details #3: ChatGPT / routing diagnostics and 1-command rollback (kept mounted while editing host/port).
     if (extracted.nodes.length > 0 || (isMihomo && extracted.subs.length > 0)) {
+      const hNormDiag = typeof cfg.normalizeRouterHost === 'function' ? cfg.normalizeRouterHost(cfgState.xkeenHost) : null;
+      const pNormDiag = typeof cfg.normalizeRouterPort === 'function' ? cfg.normalizeRouterPort(cfgState.xkeenPort) : null;
+      const diagHost = (hNormDiag && hNormDiag.ok && hNormDiag.host) ? hNormDiag.host : '192.168.1.1';
+      const diagPort = (pNormDiag && pNormDiag.ok && pNormDiag.port) ? pNormDiag.port : '222';
+      const isDirectSsh = cfgState.xkeenOs === 'ssh';
+      const diagCmd = isDirectSsh ? 'aegis-xkeen-diag' : ('ssh -p ' + diagPort + ' root@' + diagHost + ' aegis-xkeen-diag');
+      const rbCmd = isDirectSsh ? 'aegis-xkeen-rollback' : ('ssh -p ' + diagPort + ' root@' + diagHost + ' aegis-xkeen-rollback');
       const diagDetails = el('details', { class: 'ae-full' },
         el('summary', {}, 'Диагностика ChatGPT / маршрутов и откат'),
         el('div', { class: 'ae-cfg__lazy-det' },
           el('div', { class: 'ae-cfg__lazy-cmd' },
-            el('span', { class: 'ae-cfg__opt-lbl' }, 'Безопасный отчёт без секретов и IP сервера:'),
-            code('aegis-xkeen-diag')),
+            el('span', { class: 'ae-cfg__opt-lbl' }, isDirectSsh
+              ? 'Безопасный отчёт без секретов и IP сервера (в SSH роутера):'
+              : 'Безопасный отчёт без секретов и IP сервера (с ПК по SSH или в SSH роутера: aegis-xkeen-diag):'),
+            code(diagCmd)),
           el('div', { class: 'ae-cfg__lazy-cmd' },
-            el('span', { class: 'ae-cfg__opt-lbl' }, 'Полный откат в 1 команду:'),
-            code('aegis-xkeen-rollback'))));
+            el('span', { class: 'ae-cfg__opt-lbl' }, isDirectSsh
+              ? 'Полный откат в 1 команду (в SSH роутера):'
+              : 'Полный откат в 1 команду (с ПК по SSH или в SSH роутера: aegis-xkeen-rollback):'),
+            code(rbCmd))));
       blocks.push(diagDetails);
     }
 
@@ -3546,7 +3608,7 @@ function buildConfiguratorPanel(kind, my) {
       const extras = fileErr ? [al('warning', 'warn', 'Ошибка чтения файла:', fileErr)] : [];
       if (cfgState.wgConf.trim()) {
         const merged = proxy
-          ? cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, { act: 'proxy', dns: st.dns, dnsProviders: DNS_PROVIDERS, isLinuxRouter })
+          ? cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, { act: 'proxy', dns: st.dns, dnsProviders: DNS_PROVIDERS, isLinuxRouter: false })
           : cfg.mergeWireGuardConf(cfgState.wgConf, allowedLine, dnsList, isLinuxRouter);
         if (!merged.ok) {
           outBox.replaceChildren(
@@ -4142,7 +4204,7 @@ function renderOut() {
         ], cfgState.openwrtXrayMode, (v) => {
           cfgState.openwrtXrayMode = v;
           cfgState.activeTab = 0;
-          renderOut();
+          render();
         }));
       }
       if (cfg && cfgState.openwrtXrayMode === 'full') {
@@ -4159,20 +4221,25 @@ function renderOut() {
           t: 'Укажите DNS в PassWall2 / Xray (или добавьте блок "dns" в /etc/xray/config.json):',
           kv: proxy && xraySplit
             ? [['Удалённый DNS (VPN · обход)', d.v4.join(', '), true], ['Прямой DNS (остальное)', RU_DNS[0], true]]
-            : (direct && xraySplit
-              ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
-              : [['Удалённый DNS (VPN)', d.v4.join(', '), true]]),
+            : (proxy
+              ? [['Прямой DNS (напрямую)', RU_DNS.join(', '), true]]
+              : (direct && xraySplit
+                ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
+                : [['Удалённый DNS (VPN)', d.v4.join(', '), true]])),
           node: el('details', { class: 'ae-full' },
             el('summary', {}, 'Блок "dns" для config.json'),
-            code(xrayDnsJson(direct, proxy))),
+            code(xrayDnsJson(direct, proxy)),
+            ((direct || proxy) && st.dom && st.xray === 'inline')
+              ? el('p', { class: 'ae-note' }, proxy
+                ? 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo (или во вкладке «Готовый config.json»); в режиме «Правило целиком» указан прямой DNS (' + RU_DNS.join(', ') + ').'
+                : 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo (или во вкладке «Готовый config.json»); в режиме «Правило целиком» укажите прямой DNS (77.88.8.8) в настройках приложения.')
+              : null),
         } : null;
         if (st.xray === 'ext') {
           const urlRows = [];
           if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
           if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
-          const ruleCode = proxy
-            ? xrayRules('proxy') + ',\n' + JSON.stringify({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' })
-            : xrayRules(ob);
+          const ruleCode = xrayRules(ob);
           list = steps(
             { t: 'Положите файлы geo в /usr/share/xray/ на роутере OpenWrt:',
               btns: [st.dom ? dl('xray/aegis-site.dat') : null, st.ip ? dl('xray/aegis-ip.dat') : null],
@@ -4352,11 +4419,15 @@ function renderOut() {
             : 'HomeProxy (LuCI): Службы → HomeProxy → Routing Settings → Rule Set → Add: тип remote, формат binary (.srs), интервал 24h, выход ' + (direct ? 'direct-out' : 'block-out') + '.' },
           d ? {
             t: proxy
-              ? 'DNS: укажите ' + d.label + ' (в туннеле) для списков обхода и Яндекс DNS напрямую для всего остального:'
+              ? (st.dom
+                ? 'DNS: укажите ' + d.label + ' (в туннеле) для списков обхода и Яндекс DNS напрямую для всего остального:'
+                : 'DNS: при выключенном фильтре по доменам укажите Яндекс DNS напрямую:')
               : 'DNS: укажите ' + d.label + ' для VPN' + (direct && st.dom ? ' и Яндекс DNS для прямого маршрута:' : ':'),
             kv: (proxy || direct) && st.dom
               ? [['Удалённый DNS (VPN' + (proxy ? ' · обход' : '') + ')', d.doh, true], ['Прямой DNS (' + (proxy ? 'остальное' : 'списки') + ')', RU_DNS[0], true]]
-              : [['Удалённый DNS (VPN)', d.doh, true]],
+              : (proxy
+                ? [['Прямой DNS (напрямую)', RU_DNS[0], true]]
+                : [['Удалённый DNS (VPN)', d.doh, true]]),
           } : null,
         );
       }
@@ -4374,7 +4445,7 @@ function renderOut() {
           ['full', 'Готовый config.json'],
         ], cfgState.xrayMode, (v) => {
           cfgState.xrayMode = v;
-          renderOut();
+          render();
         }));
       }
       if (cfg && cfgState.xrayMode === 'full') {
@@ -4392,23 +4463,25 @@ function renderOut() {
           t: 'Укажите DNS в настройках приложения (или добавьте блок "dns" в config.json):',
           kv: proxy && xraySplit
             ? [['Удалённый DNS (VPN · обход)', d.v4.join(', '), true], ['Прямой DNS (остальное)', RU_DNS[0], true]]
-            : (direct && xraySplit
-              ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
-              : [['Удалённый DNS (VPN)', d.v4.join(', '), true]]),
+            : (proxy
+              ? [['Прямой DNS (напрямую)', RU_DNS.join(', '), true]]
+              : (direct && xraySplit
+                ? [['Прямой DNS', RU_DNS[0], true], ['Удалённый DNS (VPN)', d.v4.join(', '), true]]
+                : [['Удалённый DNS (VPN)', d.v4.join(', '), true]])),
           node: el('details', { class: 'ae-full' },
             el('summary', {}, 'Блок "dns" для config.json'),
             code(xrayDnsJson(direct, proxy)),
-            (xraySplit && st.xray === 'inline')
-              ? el('p', { class: 'ae-note' }, 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo; в режиме «Правило целиком» укажите прямой DNS (77.88.8.8) в настройках приложения.')
+            ((direct || proxy) && st.dom && st.xray === 'inline')
+              ? el('p', { class: 'ae-note' }, proxy
+                ? 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo (или во вкладке «Готовый config.json»); в режиме «Правило целиком» указан прямой DNS (' + RU_DNS.join(', ') + ').'
+                : 'Раздельный DNS по доменам через ext:aegis-site.dat:* работает с файлами geo (или во вкладке «Готовый config.json»); в режиме «Правило целиком» укажите прямой DNS (77.88.8.8) в настройках приложения.')
               : null),
         } : null;
         if (st.xray === 'ext') {
           const urlRows = [];
           if (st.ip) urlRows.push(['aegis-ip.dat', PUB + 'xray/aegis-ip.dat', true]);
           if (st.dom) urlRows.push(['aegis-site.dat', PUB + 'xray/aegis-site.dat', true]);
-          const ruleCode = proxy
-            ? xrayRules('proxy') + ',\n' + JSON.stringify({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' })
-            : xrayRules(ob);
+          const ruleCode = xrayRules(ob);
           list = steps(
             { t: 'Скачайте файлы в папку ресурсов Xray (v2rayN — bin; v2rayNG — «Файлы ресурсов» → «Добавить URL»):',
               btns: [st.ip ? dl('xray/aegis-ip.dat') : null, st.dom ? dl('xray/aegis-site.dat') : null],
@@ -4632,7 +4705,7 @@ function renderOut() {
       list = steps(
         u.install,
         { t: 'Откройте Настройки Xray → Правила маршрутизации и добавьте правило выше остальных:', kv: rows,
-          t2: 'Сохраните и перезапустите Xray.', note: 'То же в routing.rules шаблона:', code: xrayRules('blocked') },
+          t2: 'Сохраните и перезапустите Xray.', note: 'То же в routing.rules шаблона:', code: xrayRules('blocked', { server: true }) },
         st.dom ? { t: 'Включите Sniffing (http, tls, quic) во входящих подключениях — без него правило по доменам не сработает.' } : null,
         d ? { t: 'В разделе dns шаблона Xray укажите исходящий DNS сервера (' + d.label + '):', code: '{ "servers": ' + JSON.stringify(d.v4) + ' }' } : null,
         u.cron,
@@ -4667,7 +4740,7 @@ function renderOut() {
         { t: 'Добавьте выход-заглушку в outbounds (если ещё нет):', code: '{ "protocol": "blackhole", "tag": "blocked" }' },
         { t: 'Добавьте правило в начало routing.rules (или скачайте готовый JSON-фрагмент):',
           btns: dlServerBtn ? [dlServerBtn] : null,
-          code: xrayRules('blocked') },
+          code: xrayRules('blocked', { server: true }) },
         st.dom ? { t: 'Включите Sniffing во входящих: "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }.' } : null,
         d ? { t: 'В разделе dns config.json укажите исходящий DNS сервера (' + d.label + '):', code: '{ "servers": ' + JSON.stringify(d.v4) + ' }' } : null,
         u.cron,
@@ -4749,10 +4822,18 @@ function describeBranchDns(branch) {
   const dnsPrefix = st.app === 'xkeen' ? 'DNS Xray: ' : 'DNS: ';
   if (st.act === 'proxy') {
     if (st.dns === 'off') return 'DNS: настройки ' + targetWord;
+    if (hasSplitDns()) {
+      if (branch === 'match') {
+        return dnsPrefix + DNS_PROVIDERS[st.dns].label + ' ' + DNS_PROVIDERS[st.dns].v4[0] + ' (в туннеле)';
+      }
+      return dnsPrefix + 'Яндекс ' + RU_DNS[0];
+    }
+    if (SPLIT_DNS_APPS.includes(st.app)) {
+      return dnsPrefix + 'Яндекс ' + RU_DNS[0];
+    }
     if (branch === 'match') {
       return dnsPrefix + DNS_PROVIDERS[st.dns].label + ' ' + DNS_PROVIDERS[st.dns].v4[0] + ' (в туннеле)';
     }
-    if (hasSplitDns()) return dnsPrefix + 'Яндекс ' + RU_DNS[0];
     return dnsPrefix + DNS_PROVIDERS[st.dns].v4[0] + ' (туннель)';
   }
   if (branch === 'match') {
@@ -5169,7 +5250,10 @@ function getCachedIndex(keys) {
   return out;
 }
 function lookupKeysForMode(mode = st.mode) {
-  return mode === 'bypass' ? [...BYPASS_LIST_KEYS, ...LIST_KEYS] : [...LIST_KEYS, 'geoblock'];
+  if (mode === 'bypass') return [...BYPASS_LIST_KEYS, ...LIST_KEYS];
+  const base = [...LIST_KEYS, 'geoblock'];
+  if (listIdxCache.has('refilter')) base.push('refilter');
+  return base;
 }
 function ensureIndexForKeys(keys, fresh = false) {
   return Promise.all(keys.map((k) => ensureListEntry(k, fresh).then((b) => [k, b]))).then((entries) => Object.fromEntries(entries));
@@ -5177,10 +5261,7 @@ function ensureIndexForKeys(keys, fresh = false) {
 function ensureIndex(fresh = false, mode = st.mode) {
   return ensureIndexForKeys(lookupKeysForMode(mode), fresh);
 }
-function renderLookupMatch(res, q, idx, mode = st.mode) {
-  const keys = lookupKeysForMode(mode);
-  const proxy = st.act === 'proxy';
-  const direct = st.act === 'direct';
+function findLookupHits(q, idx, keys) {
   const hits = [];
   if (q.kind === 'domain') {
     for (const k of keys) {
@@ -5208,9 +5289,21 @@ function renderLookupMatch(res, q, idx, mode = st.mode) {
       if (best) hits.push({ k, rule: best.raw, isPoint: (best.v === 4 && best.pre === 32) || (best.v === 6 && best.pre === 128), isVkOutside: false });
     }
   }
-  const layerCovers = !DOMIP.includes(st.app) || (q.kind === 'domain' ? st.dom : st.ip);
+  return hits;
+}
+function renderLookupMatch(res, q, idx, mode = st.mode) {
+  const keys = lookupKeysForMode(mode);
+  if (idx.refilter && !keys.includes('refilter')) keys.push('refilter');
+  const proxy = st.act === 'proxy';
+  const direct = st.act === 'direct';
+  const hits = findLookupHits(q, idx, keys);
   const curSel = sel();
   const selectedHits = hits.filter((h) => curSel.includes(h.k));
+  const amneziaIpv6Miss = st.app === 'amnezia' && q.kind === 'ip' && q.v === 6;
+  const wgCompactPointMiss = st.app === 'wg' && st.act !== 'proxy' && st.wg === 'compact'
+    && q.kind === 'ip' && selectedHits.length > 0 && selectedHits.every((h) => h.isPoint);
+  const layerCovers = (!DOMIP.includes(st.app) || (q.kind === 'domain' ? st.dom : st.ip))
+    && !amneziaIpv6Miss && !wgCompactPointMiss;
   const activeHits = layerCovers ? selectedHits : [];
   const takesMatch = !resEmpty && activeHits.length > 0;
   const queryLabel = q.kind === 'domain' ? q.host : q.norm;
@@ -5228,9 +5321,13 @@ function renderLookupMatch(res, q, idx, mode = st.mode) {
         ? (direct ? 'Трафик пойдёт напрямую, мимо VPN' : 'Трафик будет заблокирован')
         : (APPS[st.app].side === 's' ? 'Трафик пройдёт через VPN-сервер' : 'Трафик пойдёт через VPN-сервер'));
     const layerWarn = selectedHits.length > 0 && !layerCovers
-      ? (q.kind === 'domain'
-        ? 'Список выбран, но в шаге 3 выключено «По доменам» — доменное правило не сработает.'
-        : 'Список выбран, но в шаге 3 выключено «По сетям» — правило по сетям не сработает.')
+      ? (amneziaIpv6Miss
+        ? 'Список выбран, но формат AmneziaVPN содержит только IPv4 — этот IPv6-адрес под правило не попадёт.'
+        : wgCompactPointMiss
+          ? 'Список выбран, но короткий вариант WireGuard не исключает точечные адреса (/32) — выберите «Полный» вариант в шаге 3.'
+          : (q.kind === 'domain'
+            ? 'Список выбран, но в шаге 3 выключено «По доменам» — доменное правило не сработает.'
+            : 'Список выбран, но в шаге 3 выключено «По сетям» — правило по сетям не сработает.'))
       : null;
     verdict = el('div', { class: 'ae-verdict ae-verdict--' + verdictTone },
       el('div', {}, el('b', {}, 'При текущих настройках: '), routeText, ' · ', describeBranchDns(branch)),
@@ -5284,6 +5381,26 @@ function renderLookupMatch(res, q, idx, mode = st.mode) {
   if (verdict) hitNodes.unshift(verdict);
   res.replaceChildren(...hitNodes);
 }
+function finishLookupMatch(res, q, idx, mode, my, fresh) {
+  const keys = lookupKeysForMode(mode);
+  const hits = findLookupHits(q, idx, keys);
+  if (mode === 'runet' && hits.length === 0 && !idx.refilter) {
+    if (listIdxCache.has('refilter')) {
+      renderLookupMatch(res, q, Object.assign({}, idx, { refilter: listIdxCache.get('refilter') }), mode);
+      return;
+    }
+    res.replaceChildren(el('div', { class: 'ae-match' }, el('span', { class: 'ae-loading' }, 'Проверяю расширенный список Re:filter…')));
+    ensureListEntry('refilter', fresh).then((refBucket) => {
+      if (my !== lookupGen || st.mode !== mode) return;
+      renderLookupMatch(res, q, Object.assign({}, idx, { refilter: refBucket }), mode);
+    }).catch(() => {
+      if (my !== lookupGen || st.mode !== mode) return;
+      renderLookupMatch(res, q, idx, mode);
+    });
+    return;
+  }
+  renderLookupMatch(res, q, idx, mode);
+}
 function runLookup(fresh = false) {
   const inp = $('lookup-in'), res = $('lookup-res');
   if (!inp || !res) return;
@@ -5308,13 +5425,13 @@ function runLookup(fresh = false) {
   }
   const cached = !fresh ? getCachedIndex(keys) : null;
   if (cached) {
-    renderLookupMatch(res, q, cached, mode);
+    finishLookupMatch(res, q, cached, mode, my, false);
     return;
   }
   res.replaceChildren(el('div', { class: 'ae-match' }, el('span', { class: 'ae-loading' }, 'Загружаю списки для проверки…')));
   ensureIndex(fresh, mode).then((idx) => {
     if (my !== lookupGen || st.mode !== mode) return;
-    renderLookupMatch(res, q, idx, mode);
+    finishLookupMatch(res, q, idx, mode, my, fresh);
   }).catch(() => {
     if (my !== lookupGen) return;
     renderFlow(null, null);
@@ -5328,8 +5445,13 @@ function refreshLookup() {
   if (!inp || !res) return;
   const q = parseQuery(inp.value);
   if (!q || q.kind === 'invalid') return;
-  const cached = getCachedIndex(lookupKeysForMode(st.mode));
+  const keys = lookupKeysForMode(st.mode);
+  const cached = getCachedIndex(keys);
   if (cached) {
+    if (st.mode === 'runet' && !cached.refilter && findLookupHits(q, cached, keys).length === 0) {
+      runLookup(false);
+      return;
+    }
     res.hidden = false;
     res.removeAttribute('hidden');
     renderLookupMatch(res, q, cached, st.mode);
@@ -5679,7 +5801,7 @@ function loadStats() {
       renderExplorer();
       if (stats) {
         const active = document.activeElement;
-        const focusId = (active && $('out') && $('out').contains(active) && (active.id === 'cfg-keys' || active.id === 'cfg-tag-in' || active.id === 'cfg-wg-in'))
+        const focusId = (active && $('out') && $('out').contains(active) && (active.id === 'cfg-keys' || active.id === 'cfg-tag-in' || active.id === 'cfg-wg-in' || active.id === 'cfg-xk-host' || active.id === 'cfg-xk-port'))
           ? active.id : null;
         renderOut();
         if (focusId && $(focusId) && typeof $(focusId).focus === 'function') {

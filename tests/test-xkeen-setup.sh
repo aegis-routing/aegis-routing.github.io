@@ -41,7 +41,7 @@ assert_eq() {
 }
 
 assert_file_contains() {
-    if ! grep -Fq "$2" "$1" 2>/dev/null; then
+    if ! grep -Fq -- "$2" "$1" 2>/dev/null; then
         printf -- '--- FILE %s ---\n' "$1" >&2
         cat "$1" >&2 || true
         printf -- '--- END ---\n' >&2
@@ -50,7 +50,7 @@ assert_file_contains() {
 }
 
 assert_file_not_contains() {
-    if grep -Fq "$2" "$1" 2>/dev/null; then
+    if grep -Fq -- "$2" "$1" 2>/dev/null; then
         fail "$3 (unexpected '$2' found in $1)"
     fi
 }
@@ -521,7 +521,10 @@ case "${1:-}" in
             jq -e . "$_f" >/dev/null 2>&1 || exit 1
         done
         if [ "$_test" -eq 1 ]; then
-            [ -n "${XRAY_LOCATION_ASSET:-}" ] && [ -f "${XRAY_LOCATION_ASSET}/aegis-site.dat" ] || exit 1
+            [ -f "${MOCK_STATE}/xray_test_fail" ] && exit 1
+            if grep -q 'aegis-site\.dat' "$_dir"/*.json 2>/dev/null; then
+                [ -n "${XRAY_LOCATION_ASSET:-}" ] && [ -f "${XRAY_LOCATION_ASSET}/aegis-site.dat" ] || exit 1
+            fi
             exit 0
         fi
         # Ephemeral loopback probe daemon: optional cold-start delay, register ports in mock ss, then sleep until killed
@@ -2462,6 +2465,8 @@ def execute_parse_locked(cmd):
 
     if cmd.startswith("components install "):
         comp = cmd[len("components install "):].strip()
+        if comp in cfg.get("fail_components_install", []):
+            return {"status": [{"status": "error", "message": f"unknown component {comp}"}]}
         if comp and comp not in state["pending_components"]:
             state["pending_components"].append(comp)
         return {"status": [{"status": "message", "message": f"queued {comp}"}]}
@@ -3519,7 +3524,7 @@ assert_eq "$(mode_str "${S_OPT}/etc/mihomo/config.yaml")" "-rw-------" "Scenario
 assert_file_contains "${S_OPT}/etc/mihomo/rule-set/aegis-yandex-domain.txt" "+.yandex.ru" "Scenario 24: rule-set domain file must be staged"
 assert_file_contains "${S_OPT}/etc/mihomo/rule-set/aegis-yandex-ip.txt" "77.88.0.0/18" "Scenario 24: rule-set ip file must be staged"
 assert_eq "$(mode_str "${S_OPT}/etc/mihomo/rule-set/aegis-yandex-domain.txt")" "-rw-r--r--" "Scenario 24: rule-set file must be 0644"
-assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -mtest" "Scenario 24: must run xkeen -mtest"
+assert_file_contains "${S_LOG}/mihomo.log" "-t -d ${S_OPT}/etc/mihomo -f ${S_OPT}/etc/mihomo/config.yaml" "Scenario 24: must validate live config directly with mihomo -t"
 assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip policy Policy0 permit global ISP" "Scenario 24: must create Policy0"
 assert_file_contains "${S_LOG}/ndmc.log" "CMD=ip hotspot host aa:bb:cc:dd:ee:01 policy Policy0" "Scenario 24: must bind caller MAC"
 [ -f "${S_TMP}/.aegis-canary-armed" ] || fail "Scenario 24: canary must be armed after --stage1"
@@ -3577,7 +3582,7 @@ run_setup --commit >"${CASE_DIR}/mh_c.out" 2>"${CASE_DIR}/mh_c.err" \
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -um v1.19.12" "Scenario 25b: must invoke xkeen -um"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -uy" "Scenario 25b: must invoke xkeen -uy when yq missing after -um"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -mihomo" "Scenario 25b: must invoke xkeen -mihomo"
-assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -mtest" "Scenario 25b: must invoke xkeen -mtest"
+assert_file_contains "${S_LOG}/mihomo.log" "-t -d ${S_OPT}/etc/mihomo -f ${S_OPT}/etc/mihomo/config.yaml" "Scenario 25b: must validate live config directly with mihomo -t"
 assert_file_contains "${S_OPT}/etc/init.d/S05xkeen" 'name_client="mihomo"' "Scenario 25b: S05xkeen must switch to mihomo"
 assert_eq "$(cat "${S_STATE}/mihomo_running")" "1" "Scenario 25b: mihomo must be running"
 assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 25b: xray must be stopped"
@@ -3597,7 +3602,7 @@ run_setup --commit >"${CASE_DIR}/xr_c.out" 2>"${CASE_DIR}/xr_c.err" \
     || fail "Scenario 25c: mihomo->xray --commit failed: $(cat "${CASE_DIR}/xr_c.err")"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -ux v25.3.6" "Scenario 25c: must invoke xkeen -ux when xray binary is absent"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -xray" "Scenario 25c: must invoke xkeen -xray"
-assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -xtest" "Scenario 25c: must invoke xkeen -xtest"
+assert_file_contains "${S_LOG}/xray.log" "run -test -confdir ${S_OPT}/etc/xray/configs" "Scenario 25c: must validate live config directly with xray run -test"
 assert_file_contains "${S_OPT}/etc/init.d/S05xkeen" 'name_client="xray"' "Scenario 25c: S05xkeen must switch back to xray"
 assert_eq "$(cat "${S_STATE}/xray_running")" "1" "Scenario 25c: xray must be running"
 assert_eq "$(cat "${S_STATE}/mihomo_running")" "0" "Scenario 25c: mihomo must be stopped"
@@ -3776,7 +3781,7 @@ assert_eq "$(sha256_of "${S_OPT}/etc/xray/configs/04_outbounds.json")" "$ORIG_26
 assert_eq "$(sha256_of "${S_OPT}/etc/xray/configs/05_routing.json")" "$ORIG_26_ROUT_SHA" "Scenario 26a: rollback must restore Xray 05_routing.json"
 [ ! -f "${S_OPT}/etc/mihomo/config.yaml" ] || fail "Scenario 26a: rollback must remove newly created /opt/etc/mihomo/config.yaml when had_mihomo_cfg=false"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -xray" "Scenario 26a: rollback must invoke xkeen -xray"
-assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -xtest" "Scenario 26a: rollback must validate restored Xray with xkeen -xtest"
+assert_file_contains "${S_LOG}/xray.log" "run -test -confdir ${S_OPT}/etc/xray/configs" "Scenario 26a: rollback must validate restored Xray directly with xray run -test"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -start" "Scenario 26a: rollback must restart Xray via xkeen -start"
 assert_eq "$(cat "${S_STATE}/xray_running")" "1" "Scenario 26a: xray must be running after rollback"
 assert_eq "$(cat "${S_STATE}/mihomo_running")" "0" "Scenario 26a: mihomo must be stopped after rollback"
@@ -3812,7 +3817,7 @@ assert_file_contains "${S_OPT}/etc/init.d/S05xkeen" 'name_client="mihomo"' "Scen
 assert_eq "$(sha256_of "${S_OPT}/etc/mihomo/config.yaml")" "$ORIG_26B_MH_SHA" "Scenario 26b: rollback must restore prior mihomo config byte-for-byte"
 assert_eq "$(mode_str "${S_OPT}/etc/mihomo/config.yaml")" "-rw-------" "Scenario 26b: restored mihomo config must be 0600"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -mihomo" "Scenario 26b: rollback must invoke xkeen -mihomo"
-assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -mtest" "Scenario 26b: rollback must validate restored mihomo with xkeen -mtest"
+assert_file_contains "${S_LOG}/mihomo.log" "-t -d ${S_OPT}/etc/mihomo -f ${S_OPT}/etc/mihomo/config.yaml" "Scenario 26b: rollback must validate restored mihomo directly with mihomo -t"
 assert_file_contains "${S_LOG}/xkeen.log" "FG=1 -start" "Scenario 26b: rollback must restart mihomo via xkeen -start"
 assert_eq "$(cat "${S_STATE}/mihomo_running")" "1" "Scenario 26b: mihomo must be running after rollback"
 pass "Scenario 26: aegis-xkeen-diag redacted all Mihomo secrets & bidirectional rollback restored core + configs (had_mihomo_cfg false & true)"
@@ -4112,4 +4117,644 @@ assert_eq "$_rc" "0" "Scenario 28c: --pc-bootstrap-opkg must exit 0 without call
 
 pass "Scenario 28: Fresh-install & stock-stub rollback write fail-safe direct passthrough configs + --pc-bootstrap-opkg skips on router"
 
-printf '\nALL %d/28 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
+# ===========================================================================
+# Scenario 29 (S1): Direct core binary validation (xray run -test / mihomo -t)
+#                   defeats upstream XKeen 2.2 xkeen -xtest/-mtest always-0 bug
+# ===========================================================================
+setup_sandbox "s29_direct_core_validation"
+printf '1\n' > "${S_STATE}/xray_running"
+printf '{"sentinel":"orig-s29-outb"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+printf '{"sentinel":"orig-s29-rout"}\n' > "${S_OPT}/etc/xray/configs/05_routing.json"
+make_payload_json "${CASE_DIR}/p29.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p29.json" "${CASE_DIR}/b29.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b29.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 29: initial stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/c.err" || fail "Scenario 29: initial commit failed"
+
+# 29a: Xray updater restores backup .dat when xkeen -xtest exits 0 but xray run -test exits 1
+_upd_sh="${S_OPT}/bin/aegis-xkeen-update.sh"
+node -e '
+const fs = require("node:fs");
+const vm = require("node:vm");
+const ctx = { window: {}, globalThis: null, TextEncoder, TextDecoder, btoa, atob };
+ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const cfg = ctx.window.AegisCfg;
+const parsed = cfg.parseProxyUri("vless://11111111-2222-4333-8444-555555555555@203.0.113.77:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=TEST_S29_PBK_1234567&sid=abcd1234&sni=example.org#NL");
+const one = cfg.buildXkeenMihomoOneshot({ nodes: [parsed.node], lists: ["yandex"], act: "direct", pubBase: "https://mock.aegis.test/" });
+const unpacked = cfg.unpackXkeenBundle(one.bundle.text);
+process.stdout.write(unpacked.payload.files["aegis-xkeen-update.sh"]);
+' "${REPO_ROOT}/configurator.js" > "$_upd_sh"
+chmod 755 "$_upd_sh"
+printf 'OLD-GOOD-SITE-DAT\n' > "${S_OPT}/etc/xray/dat/aegis-site.dat"
+printf 'OLD-GOOD-IP-DAT\n' > "${S_OPT}/etc/xray/dat/aegis-ip.dat"
+printf 'BROKEN-NEW-SITE-DAT\n' > "${S_STATE}/new_site.dat"
+printf 'BROKEN-NEW-IP-DAT\n' > "${S_STATE}/new_ip.dat"
+_new_site_sha="$(sha256_of "${S_STATE}/new_site.dat")"
+_new_ip_sha="$(sha256_of "${S_STATE}/new_ip.dat")"
+_s29_bin="${CASE_DIR}/bin29"
+mkdir -p "$_s29_bin"
+cat > "${_s29_bin}/curl" <<EOF
+#!/bin/sh
+_out=""
+_url=""
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -o) _out="\$2"; shift 2 ;;
+        http://*|https://*) _url="\$1"; shift ;;
+        *) shift ;;
+    esac
+done
+case "\$_url" in
+    *aegis-site.dat.sha256) printf '%s  aegis-site.dat\n' "${_new_site_sha}" > "\$_out" ;;
+    *aegis-ip.dat.sha256)   printf '%s  aegis-ip.dat\n' "${_new_ip_sha}" > "\$_out" ;;
+    *aegis-site.dat)        cp "${S_STATE}/new_site.dat" "\$_out" ;;
+    *aegis-ip.dat)          cp "${S_STATE}/new_ip.dat" "\$_out" ;;
+    *aegis-yandex-domain.txt) printf '+.broken.example\n' > "\$_out" ;;
+    *) exit 22 ;;
+esac
+exit 0
+EOF
+chmod 755 "${_s29_bin}/curl"
+
+# Ensure xkeen -xtest / -mtest ALWAYS exit 0 while xray_test_fail=1
+rm -f "${S_STATE}/xtest_fail" "${S_STATE}/mtest_fail"
+: > "${S_STATE}/xray_test_fail"
+: > "${S_LOG}/xkeen.log"
+_rc=0
+PATH="${_s29_bin}:${S_BIN}:${PATH}" AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    sh "$_upd_sh" >"${CASE_DIR}/upd_x.out" 2>"${CASE_DIR}/upd_x.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 29a: updater must fail when xray run -test fails even if xkeen -xtest exits 0"
+assert_file_contains "${S_OPT}/etc/xray/dat/aegis-site.dat" "OLD-GOOD-SITE-DAT" "Scenario 29a: updater must restore previous aegis-site.dat"
+assert_file_not_contains "${S_LOG}/xkeen.log" "-restart" "Scenario 29a: updater must NOT restart xkeen after xray run -test failure"
+
+# 29b: Rollback with was_running=true stays STOPPED when xray run -test fails even though xkeen -xtest exits 0
+: > "${S_LOG}/xkeen.log"
+_rc=0
+PATH="${S_BIN}:${PATH}" AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-rollback" >"${CASE_DIR}/rb_x.out" 2>"${CASE_DIR}/rb_x.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 29b: rollback itself must exit 0 while leaving broken core stopped"
+assert_file_not_contains "${S_LOG}/xkeen.log" "-start" "Scenario 29b: rollback must NOT start xkeen when xray run -test fails"
+assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 29b: xray must stay stopped after failed rollback validation"
+rm -f "${S_STATE}/xray_test_fail"
+
+# 29c: Mihomo updater restores backup rule-set when xkeen -mtest exits 0 but mihomo -t exits 1
+mkdir -p "${S_OPT}/etc/mihomo/rule-set"
+cat > "${S_OPT}/etc/mihomo/config.yaml" <<'EOF'
+proxies:
+  - { name: p1, type: vless, server: 1.2.3.4, port: 443, uuid: 11111111-2222-3333-4444-555555555555 }
+rule-providers:
+  aegis-yandex-domain:
+    type: http
+    behavior: domain
+    format: text
+    url: https://raw.githubusercontent.com/anten-ka/aegis/main/mihomo/yandex-domain.txt
+    path: ./rule-set/aegis-yandex-domain.txt
+    interval: 86400
+EOF
+chmod 600 "${S_OPT}/etc/mihomo/config.yaml"
+printf '+.old-good-yandex.ru\n' > "${S_OPT}/etc/mihomo/rule-set/aegis-yandex-domain.txt"
+sed 's/^name_client=.*/name_client="mihomo"/' "${S_OPT}/etc/init.d/S05xkeen" > "${S_OPT}/etc/init.d/S05xkeen.tmp"
+mv -f "${S_OPT}/etc/init.d/S05xkeen.tmp" "${S_OPT}/etc/init.d/S05xkeen"
+chmod 755 "${S_OPT}/etc/init.d/S05xkeen"
+write_mock_mihomo "${S_OPT}/sbin/mihomo"
+write_mock_yq "${S_OPT}/sbin/yq"
+: > "${S_STATE}/mihomo_test_fail"
+: > "${S_LOG}/xkeen.log"
+_rc=0
+PATH="${_s29_bin}:${S_BIN}:${PATH}" AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    sh "$_upd_sh" >"${CASE_DIR}/upd_m.out" 2>"${CASE_DIR}/upd_m.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 29c: updater must fail when mihomo -t fails even if xkeen -mtest exits 0"
+assert_file_contains "${S_OPT}/etc/mihomo/rule-set/aegis-yandex-domain.txt" "+.old-good-yandex.ru" "Scenario 29c: updater must restore previous mihomo rule-set"
+assert_file_not_contains "${S_LOG}/xkeen.log" "-restart" "Scenario 29c: updater must NOT restart xkeen after mihomo -t failure"
+rm -f "${S_STATE}/mihomo_test_fail"
+pass "Scenario 29 (S1): Direct xray run -test & mihomo -t gates caught broken updates/rollback even when xkeen -xtest/-mtest exited 0"
+
+# ===========================================================================
+# Scenario 30 (S2 + S3 + N11 + Nit 1 + Nit 4): JSONC comments + .xkeen.policy
+#             array + real KeeneticOS NDMS 5.01.C.9.0-0 / 4.03.C.10.0-0 block
+#             + low-RAM warning + Mihomo rule-set cron log + Netfilter UI path
+# ===========================================================================
+setup_sandbox "s30_s2_s3_n11"
+# 30a (S2): Commented xkeen.json with array .xkeen.policy + gh_proxy + rci_token
+printf '\357\273\277// XKeen 2.2 JSONC header comment\n{\n  /* block comment */\n  "xkeen": {\n    "rci_token": "SUPER_SECRET_RCI_TOKEN_999",\n    "policy": [{"name": "gaming", "port": "443"}],\n    "gh_proxy": "https://secret-jsonc-ghproxy.example/"\n  }\n}\n' > "${S_OPT}/etc/xkeen/xkeen.json"
+chmod 600 "${S_OPT}/etc/xkeen/xkeen.json"
+# Seed low RAM (128 MB total, 0 swap) to exercise N11
+cat > "${S_PROC}/meminfo" <<'EOF'
+MemTotal:       131072 kB
+MemAvailable:    20480 kB
+SwapTotal:           0 kB
+EOF
+make_payload_json "${CASE_DIR}/p30.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p30.json" "${CASE_DIR}/b30.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b30.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 30a: commented xkeen.json with array .xkeen.policy must succeed (stderr: $(cat "${CASE_DIR}/s1.err"))"
+assert_eq "$(jq -r '.xkeen.gh_proxy' "${S_OPT}/etc/xkeen/xkeen.json")" "https://secret-jsonc-ghproxy.example/" "Scenario 30a: JSONC xkeen.json must preserve gh_proxy without wiping"
+assert_eq "$(jq -r '.xkeen.policy[0].name' "${S_OPT}/etc/xkeen/xkeen.json")" "gaming" "Scenario 30a: JSONC xkeen.json must preserve .xkeen.policy array"
+assert_file_contains "${S_LOG}/ndmc.log" "ip policy Policy0 description xkeen" "Scenario 30a: POLICY_NAME must remain 'xkeen' (not array JSON)"
+assert_file_contains "${CASE_DIR}/s1.err" "geoblock" "Scenario 30a (N11): low-RAM warning must mention geoblock/refilter/swap"
+assert_file_not_contains "${CASE_DIR}/s1.err" "61 КБ" "Scenario 30a (N11): low-RAM warning must NOT contain stale '61 КБ'"
+assert_file_contains "${CASE_DIR}/s1.err" "[✓] Прошивка NDMS и локальный API роутера (RCI)" "Scenario 30a (#261): Stage-1 must print final readiness checklist"
+run_setup --commit >/dev/null 2>"${CASE_DIR}/c.err" || fail "Scenario 30a: commit failed"
+
+# Commented 04_outbounds.json + commented xkeen.json secret redaction in aegis-xkeen-diag
+printf '// user JSONC comment\n{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"address":"jsonc-vps.secret.example","port":443,"id":"99999999-8888-7777-6666-555555555555"}}]}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+printf '// comment\n{"xkeen":{"rci_token":"SUPER_SECRET_RCI_TOKEN_999","policy":[{"name":"g"}],"policy_name":"bad|inject\\nline","gh_proxy":"https://secret-jsonc-ghproxy.example/"}}\n' > "${S_OPT}/etc/xkeen/xkeen.json"
+chmod 600 "${S_OPT}/etc/xkeen/xkeen.json"
+PATH="${S_BIN}:${PATH}" AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" \
+    "${S_OPT}/bin/aegis-xkeen-diag" > "${CASE_DIR}/diag30.out" 2>"${CASE_DIR}/diag30.err" \
+    || fail "Scenario 30a: aegis-xkeen-diag failed on JSONC files"
+assert_file_not_contains "${CASE_DIR}/diag30.out" "jsonc-vps.secret.example" "Scenario 30a: diag must redact VPS host from JSONC 04_outbounds.json"
+assert_file_not_contains "${CASE_DIR}/diag30.out" "99999999-8888-7777-6666-555555555555" "Scenario 30a: diag must redact UUID from JSONC 04_outbounds.json"
+assert_file_not_contains "${CASE_DIR}/diag30.out" "secret-jsonc-ghproxy.example" "Scenario 30a: diag must redact gh_proxy from JSONC xkeen.json"
+assert_file_contains "${CASE_DIR}/diag30.out" "policy (xkeen):" "Scenario 30a: diag must reject malformed policy_name with | / newline and fall back to xkeen"
+
+# 30b (S3): Real KeeneticOS .release normalization (5.01.C.9.0-0 & 4.03.C.10.0-0 blocked; 5.01.C.10.0-0 & 5.02.C.0.0-0 pass)
+for _blk_rel in "5.01.C.9.0-0" "4.03.C.10.0-0"; do
+    setup_sandbox "s30b_blk_${_blk_rel}"
+    printf '%s\n' "$_blk_rel" > "${S_STATE}/ndms_release"
+    make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+    make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+    _rc=0
+    run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || _rc=$?
+    [ "$_rc" -ne 0 ] || fail "Scenario 30b: NDMS ${_blk_rel} must hard-fail preflight"
+    [ ! -f "${S_LOG}/xkeen.log" ] || fail "Scenario 30b: NDMS ${_blk_rel} must make 0 mutations"
+done
+for _ok_rel in "5.01.C.10.0-0" "5.02.C.0.0-0"; do
+    setup_sandbox "s30b_ok_${_ok_rel}"
+    printf '%s\n' "$_ok_rel" > "${S_STATE}/ndms_release"
+    case "$_ok_rel" in 5.01.*) printf '0\n' > "${S_STATE}/require_rci_token" ;; esac
+    make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+    make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+    _rc=0
+    run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || _rc=$?
+    assert_eq "$_rc" "0" "Scenario 30b: NDMS ${_ok_rel} must pass preflight (stderr: $(cat "${CASE_DIR}/err"))"
+    run_setup --commit >/dev/null 2>&1 || true
+done
+
+# 30c (Nit 1 + Nit 4 + #261 missing ip6tables/if_inet6 gate)
+setup_sandbox "s30c_nit4_netfilter"
+: > "${S_STATE}/lsmod"
+printf 'multiport\n' > "${S_PROC}/net/ip_tables_matches"
+rm -f "${S_SYS}/lib/modules/4.9-ndm-5/xt_comment.ko"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 30c: missing xt_comment must fail preflight"
+assert_file_contains "${CASE_DIR}/err" "Управление -> Общие настройки" "Scenario 30c (Nit 4): Netfilter hint must say 'Управление -> Общие настройки'"
+assert_file_not_contains "${CASE_DIR}/err" "Параметры системы" "Scenario 30c (Nit 4): stale 'Параметры системы' must be gone"
+
+setup_sandbox "s30c_ipv6_gate"
+rm -f "${S_BIN}/ip6tables" "${S_PROC}/net/if_inet6"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 30c: missing ip6tables & if_inet6 must fail preflight"
+assert_file_contains "${CASE_DIR}/err" "Протокол IPv6" "Scenario 30c (#261): missing IPv6/ip6tables must fail preflight with IPv6 component guidance"
+
+# Mihomo cron message says rule-set (Nit 1)
+setup_sandbox "s30c_mihomo_cron"
+write_sample_mihomo_yaml "${CASE_DIR}/mh30.yaml"
+make_mihomo_payload_json "${CASE_DIR}/pm30.json" "${CASE_DIR}/mh30.yaml"
+make_bundle "${CASE_DIR}/pm30.json" "${CASE_DIR}/bm30.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/bm30.aegis" >/dev/null 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 30c: mihomo stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+run_setup --commit >"${CASE_DIR}/c.out" 2>"${CASE_DIR}/c.err" || fail "Scenario 30c: mihomo commit failed"
+assert_file_contains "${CASE_DIR}/c.err" "Автообновление rule-set и cron" "Scenario 30c (Nit 1): Mihomo cron log must say 'rule-set', not '.dat'"
+pass "Scenario 30 (S2+S3+N11+Nit1+Nit4+#261): JSONC/array policy, NDMS 5.01.C.9.0-0/4.03.C.10.0-0 block, low-RAM copy, Mihomo rule-set & IPv6 preflight passed"
+
+# ===========================================================================
+# Scenario 31 (S4 + N1 + N4): No-controlling-TTY (setsid) piped stdin +
+#             stray bare Enter does NOT auto-commit + policy exit-20 restores
+#             already-running core + canary timeout rolls back start_auto="on"
+# ===========================================================================
+# 31a: Detached session (no controlling TTY via Python os.setsid) + stray bare Enter '\n' rolls back; '\n\ny\n' commits
+setup_sandbox "s31a_setsid_enter"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+PATH="${S_BIN}:${PATH}" \
+AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" AEGIS_NDMC="${S_BIN}/ndmc" \
+AEGIS_RCI_BASE="http://127.0.0.1:79" \
+AEGIS_PROC_MEMINFO="${S_PROC}/meminfo" AEGIS_PROC_MOUNTS="${S_PROC}/mounts" \
+AEGIS_KERNEL_RELEASE_FILE="${S_PROC}/osrelease" AEGIS_PROC_NET_DIR="${S_PROC}/net" \
+AEGIS_SYS_MOD_ROOT="$S_SYS" AEGIS_SKIP_UID_CHECK=1 AEGIS_CANARY_SECONDS=5 \
+MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" SSH_CLIENT="192.168.1.50 54321 222" \
+python3 -c '
+import os, subprocess, sys
+p = subprocess.run(
+    ["sh", sys.argv[1], "--lazy", "--bundle", sys.argv[2]],
+    input=b"\n",
+    preexec_fn=os.setsid,
+    stdout=open(sys.argv[3], "wb"),
+    stderr=open(sys.argv[4], "wb"),
+)
+sys.exit(p.returncode)
+' "$SETUP_SCRIPT" "${CASE_DIR}/b.aegis" "${CASE_DIR}/out1" "${CASE_DIR}/err1" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 31a: stray bare Enter in single-phase --lazy --bundle must NOT auto-commit"
+assert_file_not_contains "${CASE_DIR}/err1" "/dev/tty" "Scenario 31a (S4): must not fail with ENXIO /dev/tty error in detached setsid"
+assert_file_contains "${CASE_DIR}/err1" "Пустой Enter проигнорирован" "Scenario 31a (N1): must explicitly ignore empty Enter"
+assert_eq "$(cat "${S_STATE}/xray_running")" "0" "Scenario 31a: stray Enter + EOF must roll back and stop XKeen"
+
+# Now feed '\n\nДа\n' (mobile auto-capitalized Cyrillic 'Да' after stray Enters) and ' Yes \n' under setsid -> both must commit cleanly!
+for _confirm_tok in "Да" " Yes "; do
+    printf '0\n' > "${S_STATE}/xray_running"
+    _rc=0
+    PATH="${S_BIN}:${PATH}" \
+    AEGIS_OPT="$S_OPT" AEGIS_TMP="$S_TMP" AEGIS_NDMC="${S_BIN}/ndmc" \
+    AEGIS_RCI_BASE="http://127.0.0.1:79" \
+    AEGIS_PROC_MEMINFO="${S_PROC}/meminfo" AEGIS_PROC_MOUNTS="${S_PROC}/mounts" \
+    AEGIS_KERNEL_RELEASE_FILE="${S_PROC}/osrelease" AEGIS_PROC_NET_DIR="${S_PROC}/net" \
+    AEGIS_SYS_MOD_ROOT="$S_SYS" AEGIS_SKIP_UID_CHECK=1 AEGIS_CANARY_SECONDS=5 \
+    MOCK_STATE="$S_STATE" MOCK_LOG="$S_LOG" SSH_CLIENT="192.168.1.50 54321 222" \
+    python3 -c '
+import os, subprocess, sys
+p = subprocess.run(
+    ["sh", sys.argv[1], "--lazy", "--bundle", sys.argv[2]],
+    input=("\n\n" + sys.argv[5] + "\n").encode("utf-8"),
+    preexec_fn=os.setsid,
+    stdout=open(sys.argv[3], "wb"),
+    stderr=open(sys.argv[4], "wb"),
+)
+sys.exit(p.returncode)
+' "$SETUP_SCRIPT" "${CASE_DIR}/b.aegis" "${CASE_DIR}/out2" "${CASE_DIR}/err2" "$_confirm_tok" || _rc=$?
+    assert_eq "$_rc" "0" "Scenario 31a (#281 #2): '\\n\\n${_confirm_tok}\\n' under setsid must commit cleanly (stderr: $(cat "${CASE_DIR}/err2"))"
+    assert_eq "$(cat "${S_STATE}/xray_running")" "1" "Scenario 31a (#281 #2): '${_confirm_tok}' after stray Enter must leave XKeen running"
+done
+
+# 31b (N4a): Policy exit 20 when XKeen was ALREADY running restores previous config & running state
+setup_sandbox "s31b_exit20_running_restore"
+printf '1\n' > "${S_STATE}/xray_running"
+printf '{"sentinel":"pre-exit20-running-cfg"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+_rc=0
+TEST_SSH_CLIENT="fd00::99 54321 222" run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || _rc=$?
+assert_eq "$_rc" "20" "Scenario 31b: unconfirmed caller MAC must exit 20"
+assert_file_contains "${CASE_DIR}/out" "__AEGIS_POLICY_MANUAL__" "Scenario 31b: must print __AEGIS_POLICY_MANUAL__"
+assert_file_contains "${CASE_DIR}/err" "повторите команду установки" "Scenario 31b: must advise re-running install command (not bare xkeen -start)"
+assert_file_contains "${S_OPT}/etc/xray/configs/04_outbounds.json" "pre-exit20-running-cfg" "Scenario 31b: must roll back to previous config when XKeen was already running"
+assert_eq "$(cat "${S_STATE}/xray_running")" "1" "Scenario 31b: previously running XKeen must remain restored and running"
+
+# 31c (N4b): Canary timeout restores previous configs even when start_auto="on" predated the run
+setup_sandbox "s31c_canary_autostart_rollback"
+sed 's/^start_auto=.*/start_auto="on"/' "${S_OPT}/etc/init.d/S05xkeen" > "${S_OPT}/etc/init.d/S05xkeen.tmp"
+mv -f "${S_OPT}/etc/init.d/S05xkeen.tmp" "${S_OPT}/etc/init.d/S05xkeen"
+chmod 755 "${S_OPT}/etc/init.d/S05xkeen"
+printf '{"sentinel":"pre-canary-autostart-cfg"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+AEGIS_CANARY_SECONDS=2 run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" \
+    >"${CASE_DIR}/out" 2>"${CASE_DIR}/err" || fail "Scenario 31c: stage1 failed"
+_w31=0
+while [ -f "${S_TMP}/.aegis-canary-armed" ] && [ "$_w31" -lt 8 ]; do
+    sleep 1
+    _w31=$((_w31 + 1))
+done
+[ ! -f "${S_TMP}/.aegis-canary-armed" ] || fail "Scenario 31c: canary must disarm after firing"
+assert_file_contains "${S_OPT}/etc/xray/configs/04_outbounds.json" "pre-canary-autostart-cfg" "Scenario 31c: canary watchdog must roll back uncommitted configs under pre-existing start_auto=on"
+
+# 31d (#282 W2.2): SIGHUP immunity on xkeen -start (stage1 & rollback) — child spawned by xkeen must survive kill -HUP!
+setup_sandbox "s31d_sighup_immunity"
+printf '1\n' > "${S_STATE}/xray_running"
+printf '{"sentinel":"pre-sighup-cfg"}\n' > "${S_OPT}/etc/xray/configs/04_outbounds.json"
+chmod 600 "${S_OPT}/etc/xray/configs/04_outbounds.json"
+# Wrap mock xkeen so -start spawns a real background sleeper that only survives SIGHUP if SIG_IGN was inherited
+mv -f "${S_OPT}/sbin/xkeen" "${S_OPT}/sbin/xkeen.orig"
+cat > "${S_OPT}/sbin/xkeen" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "-start" ] || [ "\${1:-}" = "-restart" ]; then
+    sleep 30 >/dev/null 2>&1 &
+    printf '%s\n' "\$!" > "${S_STATE}/hup_child.pid"
+fi
+exec "${S_OPT}/sbin/xkeen.orig" "\$@"
+EOF
+chmod 755 "${S_OPT}/sbin/xkeen"
+make_payload_json "${CASE_DIR}/p.json" "device" "hybrid" 0
+make_bundle "${CASE_DIR}/p.json" "${CASE_DIR}/b.aegis" "V1"
+run_setup --lazy --two-phase --stage1 --bundle "${CASE_DIR}/b.aegis" >"${CASE_DIR}/s1.out" 2>"${CASE_DIR}/s1.err" \
+    || fail "Scenario 31d: stage1 failed: $(cat "${CASE_DIR}/s1.err")"
+_hup_pid="$(cat "${S_STATE}/hup_child.pid" 2>/dev/null || true)"
+[ -n "$_hup_pid" ] || fail "Scenario 31d: mock xkeen -start must record child PID"
+kill -HUP "$_hup_pid" 2>/dev/null || true
+sleep 1
+kill -0 "$_hup_pid" 2>/dev/null || fail "Scenario 31d (#282 W2.2): child spawned by xkeen -start died on SIGHUP (SIG_IGN not inherited!)"
+kill "$_hup_pid" 2>/dev/null || true
+# Also verify aegis-xkeen-rollback -start inherits SIG_IGN for SIGHUP
+rm -f "${S_STATE}/hup_child.pid"
+run_setup --abort >"${CASE_DIR}/ab.out" 2>"${CASE_DIR}/ab.err" || fail "Scenario 31d: abort/rollback failed"
+_hup_rb="$(cat "${S_STATE}/hup_child.pid" 2>/dev/null || true)"
+[ -n "$_hup_rb" ] || fail "Scenario 31d: rollback xkeen -start must record child PID"
+kill -HUP "$_hup_rb" 2>/dev/null || true
+sleep 1
+kill -0 "$_hup_rb" 2>/dev/null || fail "Scenario 31d (#282 W2.2): child spawned by rollback xkeen -start died on SIGHUP"
+kill "$_hup_rb" 2>/dev/null || true
+pass "Scenario 31 (S4+N1+N4+#281+#282): setsid no-TTY, stray Enter, Да/Yes confirm, exit-20 restore, canary rollback & SIGHUP immunity passed"
+
+# ===========================================================================
+# Scenario 32 (N2 + #260 Stage 0 + #261 Readiness Checklist):
+#             Dropbear client error/hostkey handling, --verify-auth fast-path,
+#             0a gateway discovery, 0b port 22->222, 0c web auth + ipv6 gate,
+#             0d OPKG SSH password confusion guard + [Enter = keenetic] + SSH_ASKPASS
+# ===========================================================================
+# 32a (N2): Dropbear pc_ssh_port_open ('Error resolving', 'Host key mismatch for') & plain-host known_hosts clearing
+setup_pc_case "s32a_dropbear_gaps"
+cat > "${PC_BIN}/ssh" <<'EOF'
+#!/bin/sh
+for _a in "$@"; do
+    [ "$_a" = "-V" ] && { echo "Dropbear SSH client v2024.86" >&2; exit 0; }
+done
+case "${MOCK_DB_MODE:-ok}" in
+    resolve_err)
+        echo "ssh: Exited: Error resolving 'bad.invalid' port '222'" >&2
+        exit 1
+        ;;
+    mismatch)
+        echo "Host key mismatch for 192.168.10.1" >&2
+        exit 1
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+chmod 755 "${PC_BIN}/ssh"
+_db_kh="${PC_CASE}/db_known_hosts"
+printf '192.168.10.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$_db_kh"
+jq -n --arg sf "$PC_SSH_STATE" '{ssh_state_file:$sf, ftp_enabled:false}' > "${PC_CASE}/cfg.json"
+start_mock_ndms "${PC_CASE}/cfg.json"
+# Error resolving must be treated as port-closed (not open), so it tries Web-API (fails with invalid creds -> non-zero, proves it did NOT silently skip OPKG!)
+_rc=0
+MOCK_DB_MODE="resolve_err" AEGIS_NDM_LOGIN="admin" AEGIS_NDM_PASS="wrong" \
+    run_pc_bootstrap >"${PC_CASE}/db1.out" 2>"${PC_CASE}/db1.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 32a: Dropbear 'Error resolving' must NOT be treated as open SSH port"
+assert_file_contains "${PC_CASE}/db1.err" "подключаюсь к веб-API" "Scenario 32a: Dropbear 'Error resolving' must fall through to Web-API"
+# Host key mismatch for Dropbear on port 222 clears plain host 192.168.10.1 when accepted
+cat > "${PC_BIN}/ssh" <<'EOF'
+#!/bin/sh
+for _a in "$@"; do
+    [ "$_a" = "-V" ] && { echo "Dropbear SSH client v2024.86" >&2; exit 0; }
+done
+if grep -q '^192\.168\.10\.1 ' "${AEGIS_KNOWN_HOSTS_FILE}" 2>/dev/null; then
+    echo "Host key mismatch for 192.168.10.1" >&2
+    exit 1
+fi
+exit 0
+EOF
+chmod 755 "${PC_BIN}/ssh"
+_rc=0
+PATH="${PC_BIN}:${PATH}" AEGIS_KNOWN_HOSTS_FILE="$_db_kh" AEGIS_ACCEPT_CHANGED_HOSTKEY=1 \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 192.168.10.1 --port 222 \
+    >"${PC_CASE}/db2.out" 2>"${PC_CASE}/db2.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 32a: Dropbear 'Host key mismatch for' with accept must clear plain host & exit 0 (stderr: $(cat "${PC_CASE}/db2.err"))"
+assert_file_not_contains "$_db_kh" "192.168.10.1 " "Scenario 32a: Dropbear known_hosts clear must remove plain host entry on port 222"
+stop_mock_ndms
+
+# 32b (#260 + #261): Full Stage 0 (--verify-auth):
+#     - missing ipv6 component fails closed when declined
+#     - with opkg,opkg-kmod-netfilter,ipv6:
+#       0a gateway switch (192.168.1.99 -> 192.168.10.1) writes --out-host-file
+#       0b port 22 -> 222 writes --out-port-file
+#       0c wrong web password retry -> succeeds on attempt 2
+#       0d admin-vs-root confusion guard -> then [Enter = keenetic] succeeds via SSH_ASKPASS -> writes --out-opkg-pass (0600, no trailing newline)
+#       + internet check & [✓] Stage-0 checklist!
+setup_pc_case "s32b_stage0_verify"
+jq -n --arg sf "$PC_SSH_STATE" '{
+    ssh_state_file: $sf,
+    ftp_enabled: false,
+    valid_user: "admin",
+    valid_pass: "WebAdminPass!99",
+    components: ["base", "opkg", "opkg-kmod-netfilter"]
+}' > "${PC_CASE}/cfg_noipv6.json"
+start_mock_ndms "${PC_CASE}/cfg_noipv6.json"
+cat > "${PC_BIN}/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh: connect to host 127.0.0.1 port 222: Connection refused" >&2
+exit 255
+EOF
+chmod 755 "${PC_BIN}/ssh"
+_rc=0
+printf 'n\n' | PATH="${PC_BIN}:${PATH}" AEGIS_NDM_BASE_URL="http://127.0.0.1:${MOCK_HTTP_PORT}" \
+    AEGIS_NDM_LOGIN="admin" AEGIS_NDM_PASS="WebAdminPass!99" AEGIS_VERIFY_PROMPT_STDIN=1 \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 127.0.0.1 --port 222 --verify-auth \
+    >"${PC_CASE}/noipv6.out" 2>"${PC_CASE}/noipv6.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 32b-1: missing ip6 in --verify-auth must fail closed when declined"
+assert_file_contains "${PC_CASE}/noipv6.err" "Протокол IPv6 (ip6)" "Scenario 32b-1: must report missing ip6 component with [✗]"
+stop_mock_ndms
+
+# 32b-1b (#268 Bug #2): When components install returns status:error, components commit MUST NEVER be sent!
+setup_pc_case "s32b_comp_install_err_nocommit"
+jq -n --arg sf "$PC_SSH_STATE" '{
+    ssh_state_file: $sf,
+    ftp_enabled: false,
+    valid_user: "admin",
+    valid_pass: "WebAdminPass!99",
+    components: ["base", "opkg", "opkg-kmod-netfilter"],
+    fail_components_install: ["ip6"]
+}' > "${PC_CASE}/cfg_failcomp.json"
+start_mock_ndms "${PC_CASE}/cfg_failcomp.json"
+cat > "${PC_BIN}/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh: connect to host 127.0.0.1 port 222: Connection refused" >&2
+exit 255
+EOF
+chmod 755 "${PC_BIN}/ssh"
+_rc=0
+PATH="${PC_BIN}:${PATH}" AEGIS_NDM_BASE_URL="http://127.0.0.1:${MOCK_HTTP_PORT}" \
+    AEGIS_NDM_LOGIN="admin" AEGIS_NDM_PASS="WebAdminPass!99" AEGIS_AUTO_COMPONENTS=1 \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 127.0.0.1 --port 222 --verify-auth \
+    >"${PC_CASE}/fc.out" 2>"${PC_CASE}/fc.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 32b-1b: failed components install must exit non-zero"
+assert_file_contains "${PC_CASE}/fc.err" "перезагрузка роутера НЕ запускалась" "Scenario 32b-1b: must explicitly report router was NOT rebooted"
+assert_file_contains "${PC_MOCK}/rci_commands.log" "components install ip6" "Scenario 32b-1b: must attempt components install ip6"
+assert_file_not_contains "${PC_MOCK}/rci_commands.log" "components commit" "Scenario 32b-1b (#268 Bug #2): must NEVER send components commit after failed components install"
+stop_mock_ndms
+
+# Now full happy Stage 0 with gateway switch (0a) + port 22->222 (0b) + web retry (0c) + admin/root confusion + Enter=keenetic (0d) + checklist (#261)
+setup_pc_case "s32b_stage0_full"
+jq -n --arg sf "$PC_SSH_STATE" '{
+    ssh_state_file: $sf,
+    ftp_enabled: false,
+    valid_user: "admin",
+    valid_pass: "WebAdminPass!99",
+    components: ["base", "opkg", "opkg-kmod-netfilter", "ip6"]
+}' > "${PC_CASE}/cfg_full.json"
+start_mock_ndms "${PC_CASE}/cfg_full.json"
+
+cat > "${PC_BIN}/ssh" <<'EOF'
+#!/bin/sh
+_port=""
+_host=""
+_batch=0
+_cmd=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -V) echo "OpenSSH_9.8p1" >&2; exit 0 ;;
+        -p) _port="$2"; shift ;;
+        -o)
+            case "$2" in
+                BatchMode=yes) _batch=1 ;;
+            esac
+            shift
+            ;;
+        root@*) _host="${1#root@}"; shift; _cmd="$*"; break ;;
+    esac
+    shift
+done
+# Only 192.168.10.1:222 is open (192.168.1.99 is dead; port 22 is closed)
+if [ "$_host" != "192.168.10.1" ] || [ "$_port" != "222" ]; then
+    echo "ssh: connect to host ${_host} port ${_port}: Connection refused" >&2
+    exit 255
+fi
+if [ "$_batch" -eq 1 ]; then
+    echo "root@${_host}: Permission denied (publickey,password)." >&2
+    exit 255
+fi
+# Password verification via SSH_ASKPASS!
+[ -n "${SSH_ASKPASS:-}" ] && [ -x "${SSH_ASKPASS}" ] || { echo "BUG: SSH_ASKPASS not set" >&2; exit 99; }
+_got_pw="$("$SSH_ASKPASS" "root@${_host}'s password: ")"
+if [ "$_got_pw" != "keenetic" ]; then
+    echo "Permission denied, please try again." >&2
+    exit 255
+fi
+case "$_cmd" in
+    *__AEGIS_INET_OK__*)
+        echo "__AEGIS_INET_OK__"
+        exit 0
+        ;;
+    *__AEGIS_SSH_OK__*)
+        echo "__AEGIS_SSH_OK__"
+        exit 0
+        ;;
+esac
+exit 0
+EOF
+chmod 755 "${PC_BIN}/ssh"
+
+_out_pw="${PC_CASE}/out_opkg.pw"
+_out_h="${PC_CASE}/out.host"
+_out_p="${PC_CASE}/out.port"
+_rc=0
+# Stdin sequence:
+# 1) Gateway switch [Y/n]: "  Да  " (tests #281 #2 auto-capitalized Cyrillic + whitespace trim)
+# 2) Web login attempt 1a: " admin " (tests #281 #5 whitespace trim) + "" empty pass -> warns once WITHOUT burning NDMS attempt!
+# 3) Web login attempt 1b: "" (admin), wrong web pass "WrongWeb1" (attempt 1/2)
+# 4) Web login attempt 2:  "" (admin), right web pass "WebAdminPass!99" (attempt 2/2 -> HTTP 200!)
+# 5) OPKG SSH attempt 1: "WebAdminPass!99" (triggers admin-vs-root confusion guard!)
+# 6) OPKG SSH attempt 2: "" (Enter = keenetic -> succeeds via SSH_ASKPASS!)
+printf '  Да  \n admin \n\n\nWrongWeb1\n\nWebAdminPass!99\nWebAdminPass!99\n\n' \
+    | env -u AEGIS_NDM_LOGIN -u AEGIS_NDM_PASS -u AEGIS_OPKG_PASS \
+      PATH="${PC_BIN}:${PATH}" \
+      AEGIS_NDM_BASE_URL="http://127.0.0.1:1" \
+      AEGIS_PC_DEFAULT_GW="192.168.10.1" \
+      AEGIS_NDM_GW_BASE_URL="http://127.0.0.1:${MOCK_HTTP_PORT}" \
+      AEGIS_VERIFY_PROMPT_STDIN=1 \
+      sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 192.168.1.99 --port 22 --verify-auth \
+          --out-opkg-pass "$_out_pw" --out-host-file "$_out_h" --out-port-file "$_out_p" \
+          >"${PC_CASE}/s0.out" 2>"${PC_CASE}/s0.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 32b-2: full Stage 0 flow must succeed (stderr: $(cat "${PC_CASE}/s0.err"))"
+assert_eq "$(cat "$_out_h")" "192.168.10.1" "Scenario 32b-2 (0a): --out-host-file must contain discovered gateway 192.168.10.1"
+assert_eq "$(cat "$_out_p")" "222" "Scenario 32b-2 (0b): --out-port-file must contain switched port 222"
+assert_eq "$(cat "$_out_pw")" "keenetic" "Scenario 32b-2 (0d): --out-opkg-pass must contain verified 'keenetic'"
+assert_eq "$(wc -c < "$_out_pw" | tr -d ' ')" "8" "Scenario 32b-2 (0d): --out-opkg-pass must have no trailing newline"
+assert_eq "$(mode_str "$_out_pw")" "-rw-------" "Scenario 32b-2 (0d): --out-opkg-pass must be mode 0600"
+assert_file_contains "${PC_CASE}/s0.err" "Порт 22 — это системная консоль Keenetic CLI" "Scenario 32b-2 (0b): must print Russian port-22 warning"
+assert_file_contains "${PC_CASE}/s0.err" "[ШАГ 1/2] Проверка паролей и готовности роутера" "Scenario 32b-2 (0c): must print Stage 0 banner"
+assert_file_contains "${PC_CASE}/s0.err" "Пароль не введён" "Scenario 32b-2 (#281 #5): accidental empty Enter on web password must warn once without burning NDMS attempt"
+assert_file_contains "${PC_CASE}/s0.err" "Вы ввели пароль от веб-панели роутера" "Scenario 32b-2 (0d): must trigger admin-vs-root confusion guard"
+assert_file_contains "${PC_CASE}/s0.err" "Компоненты прошивки opkg, opkg-kmod-netfilter и ip6 (IPv6) установлены." "Scenario 32b-2 (#268 Bug #3): must log all 3 verified components including ip6"
+assert_file_contains "${PC_CASE}/s0.err" "  [✓] Связь с роутером, прошивка NDMS и пароль веб-панели ... OK" "Scenario 32b-2 (#281 #8): Stage-0 checklist Line 2 must align at 64 cols"
+assert_file_contains "${PC_CASE}/s0.err" "  [✓] Доступ SSH OPKG (root, порт 222) и пароль ............. OK" "Scenario 32b-2 (#281 #8): Stage-0 checklist Line 5 must align at 64 cols"
+assert_file_contains "${PC_CASE}/s0.err" "[✓] Доступ роутера к интернету (DNS / HTTPS)" "Scenario 32b-2 (#261): must verify router internet over SSH"
+stop_mock_ndms
+
+# 32b-3 (#270): Fresh Entware router internet check with HTTP-only BusyBox wget (no curl, no ca-bundle, rejects https:// and --spider)
+setup_pc_case "s32b_fresh_entware_wget"
+jq -n --arg sf "$PC_SSH_STATE" '{
+    ssh_state_file: $sf,
+    ftp_enabled: false,
+    valid_user: "admin",
+    valid_pass: "WebAdminPass!99",
+    components: ["base", "opkg", "opkg-kmod-netfilter", "ip6"]
+}' > "${PC_CASE}/cfg_fresh.json"
+start_mock_ndms "${PC_CASE}/cfg_fresh.json"
+_fresh_rbin="${PC_CASE}/fresh_router_bin"
+mkdir -p "$_fresh_rbin"
+# Simulate real fresh Entware BusyBox wget: HTTP-only, rejects https:// and --spider!
+cat > "${_fresh_rbin}/wget" <<'EOF'
+#!/bin/sh
+_got_http=0
+for _wa in "$@"; do
+    case "$_wa" in
+        --spider) echo "wget: unrecognized option '--spider'" >&2; exit 1 ;;
+        https://*) echo "wget: not an http or ftp url: ${_wa}" >&2; exit 1 ;;
+        http://bin.entware.net*) _got_http=1 ;;
+    esac
+done
+[ "$_got_http" -eq 1 ] && [ "${MOCK_WGET_OFFLINE:-0}" = "0" ] && exit 0
+exit 1
+EOF
+chmod 755 "${_fresh_rbin}/wget"
+cat > "${PC_BIN}/ssh" <<EOF
+#!/bin/sh
+_batch=0
+_cmd=""
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -V) echo "OpenSSH_9.8p1" >&2; exit 0 ;;
+        -o)
+            case "\$2" in BatchMode=yes) _batch=1 ;; esac
+            shift
+            ;;
+        root@*) shift; _cmd="\$*"; break ;;
+    esac
+    shift
+done
+if [ "\$_batch" -eq 1 ]; then
+    echo "Permission denied (publickey,password)." >&2
+    exit 255
+fi
+case "\$_cmd" in
+    *__AEGIS_INET_OK__*)
+        # Execute the REAL remote probe command under a PATH that has ONLY HTTP-only BusyBox wget (no curl, no nslookup!)
+        PATH="${_fresh_rbin}" /bin/sh -c "\$_cmd"
+        exit \$?
+        ;;
+    *__AEGIS_SSH_OK__*)
+        echo "__AEGIS_SSH_OK__"
+        exit 0
+        ;;
+esac
+exit 0
+EOF
+chmod 755 "${PC_BIN}/ssh"
+_rc=0
+PATH="${PC_BIN}:${PATH}" AEGIS_NDM_BASE_URL="http://127.0.0.1:${MOCK_HTTP_PORT}" \
+    AEGIS_NDM_LOGIN="admin" AEGIS_NDM_PASS="WebAdminPass!99" AEGIS_OPKG_PASS="keenetic" \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 127.0.0.1 --port 222 --verify-auth \
+    >"${PC_CASE}/fw_ok.out" 2>"${PC_CASE}/fw_ok.err" || _rc=$?
+assert_eq "$_rc" "0" "Scenario 32b-3 (#270): fresh Entware HTTP-only BusyBox wget must pass internet check (stderr: $(cat "${PC_CASE}/fw_ok.err"))"
+assert_file_contains "${PC_CASE}/fw_ok.err" "[✓] Доступ роутера к интернету (DNS / HTTPS)" "Scenario 32b-3: must print Stage-0 checklist on fresh Entware"
+# Also confirm fail-closed when HTTP wget fails (offline router) AND --out-opkg-pass is NOT written (#281 #7)!
+_off_pw="${PC_CASE}/offline_opkg.pw"
+rm -f "$_off_pw"
+_rc=0
+MOCK_WGET_OFFLINE=1 PATH="${PC_BIN}:${PATH}" AEGIS_NDM_BASE_URL="http://127.0.0.1:${MOCK_HTTP_PORT}" \
+    AEGIS_NDM_LOGIN="admin" AEGIS_NDM_PASS="WebAdminPass!99" AEGIS_OPKG_PASS="keenetic" \
+    sh "$SETUP_SCRIPT" --pc-bootstrap-opkg --host 127.0.0.1 --port 222 --verify-auth --out-opkg-pass "$_off_pw" \
+    >"${PC_CASE}/fw_off.out" 2>"${PC_CASE}/fw_off.err" || _rc=$?
+[ "$_rc" -ne 0 ] || fail "Scenario 32b-3: offline fresh Entware router must fail internet check"
+assert_file_contains "${PC_CASE}/fw_off.err" "Доступ роутера к интернету (DNS / HTTPS) не подтверждён" "Scenario 32b-3: offline router must print clear [✗] internet error"
+[ ! -s "$_off_pw" ] || fail "Scenario 32b-3 (#281 #7): --out-opkg-pass must NOT be written when router internet check fails"
+stop_mock_ndms
+pass "Scenario 32 (N2+#260+#261+#268+#270+#281): Dropbear, Stage 0 (0a-0d, ip6, split commit, empty-pw guard, post-inet pass write), fresh-Entware HTTP wget & 64-col checklists passed"
+
+printf '\nALL %d/32 SCENARIOS PASSED (0 failures)\n' "$PASS_COUNT"
