@@ -3045,6 +3045,7 @@
         offlineMacCmd: '',
         offlineWinCmd: '',
         buildOfflineScript: () => '',
+        buildLazyLauncherFile: () => null,
       };
     }
 
@@ -3173,8 +3174,10 @@
         'if [ "$ON_ROUTER" -eq 1 ]; then',
         '  echo "[INFO] Команда запущена прямо в SSH роутера — выполняю установку на роутере..."',
         '  chmod 700 "$T/s.sh"',
-        '  sh "$T/s.sh" --lazy --bundle "$T/b.aegis"',
-        '  exit $?',
+        '  _OR_RC=0',
+        '  sh "$T/s.sh" --lazy --bundle "$T/b.aegis" || _OR_RC=$?',
+        '  if [ "$_OR_RC" -eq 0 ] && [ -n "${AEGIS_DONE_MARK:-}" ]; then : > "$AEGIS_DONE_MARK" 2>/dev/null || true; fi',
+        '  exit "$_OR_RC"',
         'fi',
         'sh "$T/s.sh" --pc-bootstrap-opkg --host "$H" --port "$P" --verify-auth \\',
         '  --out-opkg-pass "$T/opw" --out-host-file "$T/h" --out-port-file "$T/pt"',
@@ -3271,6 +3274,7 @@
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
         '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --commit"; else rssh "rc=0; sh \'$R/s.sh\' --commit || rc=\\$?; rm -rf \'$R\'; exit \\$rc"; fi',
+        '  if [ -n "${AEGIS_DONE_MARK:-}" ]; then : > "$AEGIS_DONE_MARK" 2>/dev/null || true; fi',
         '  echo "Готово! XKeen настроен (точечный обход, VPN-узел: ${VPN_IP:-OK})."',
         'else',
         '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --abort" || true; else rssh "sh \'$R/s.sh\' --abort; rm -rf \'$R\'" || true; fi',
@@ -3334,6 +3338,7 @@
       macLines.push(
         'if [ "$OK" -eq 1 ]; then',
         '  if [ "$USE_CM" -eq 1 ]; then rssh "sh \'$R/s.sh\' --commit"; else rssh "rc=0; sh \'$R/s.sh\' --commit || rc=\\$?; rm -rf \'$R\'; exit \\$rc"; fi',
+        '  if [ -n "${AEGIS_DONE_MARK:-}" ]; then : > "$AEGIS_DONE_MARK" 2>/dev/null || true; fi',
         '  CF_SHOW="$CF_IP"',
         '  if [ -n "$CF_V6" ] && [ "$CF_V6" != "$CF_IP" ]; then CF_SHOW="$CF_IP, IPv6: $CF_V6"; fi',
         '  echo "Готово! XKeen настроен и прошёл проверку (IP через VPN: $CF_SHOW)."',
@@ -3486,7 +3491,10 @@
       'chmod 700 "$F"',
       'G=$(sha256sum "$F" | awk \'{print $1}\')',
       '[ "$G" = "$S_SHA" ] || { echo "Ошибка: SHA-256 скрипта не совпал" >&2; exit 1; }',
-      'sh "$F" --lazy --bundle "$B"',
+      '_RS_RC=0',
+      'sh "$F" --lazy --bundle "$B" || _RS_RC=$?',
+      'if [ "$_RS_RC" -eq 0 ] && [ -n "${AEGIS_DONE_MARK:-}" ]; then : > "$AEGIS_DONE_MARK" 2>/dev/null || true; fi',
+      'exit "$_RS_RC"',
       ')',
     ]);
     const routerSshCmd = routerSshLines.join('\n') + '\n';
@@ -3736,6 +3744,159 @@
       ].join('\n') + '\n';
     }
 
+    function buildLazyLauncherFile(osTarget) {
+      const target = String(osTarget || 'mac').trim().toLowerCase();
+      if (target === 'win') {
+        let doneReplaced = 0;
+        let manualReplaced = 0;
+        const winLines = psLines.map((line) => {
+          if (line.includes('if($ok){"Готово')) {
+            doneReplaced += 1;
+            return line.replace('if($ok){"Готово', 'if($ok){$aegisState.done=1;"Готово');
+          }
+          if (line.includes("'Нужна политика xkeen'")) {
+            manualReplaced += 1;
+            return line.replace("'Нужна политика xkeen'", "$aegisState.manual=1;'Нужна политика xkeen'");
+          }
+          return line;
+        });
+        if (doneReplaced !== 1 || manualReplaced !== 1) return null;
+        const cmdLines = [
+          '@echo off',
+          'chcp 65001 >nul 2>&1',
+          'setlocal',
+          'set "AEGIS_SELF=%~f0"',
+          'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:AEGIS_SELF,[Text.UTF8Encoding]::new($false));$m=[char]10+\'#__AEGIS_\'+\'PS1__\';$i=$c.IndexOf($m);if($i -lt 0){exit 1};Invoke-Expression $c.Substring($i+$m.Length)" & (if errorlevel 0 if not errorlevel 1 (del /f /q "%~f0" >nul 2>&1 & exit /b 0)) & (if errorlevel 22 if not errorlevel 23 exit /b 0) & exit /b',
+          '#__AEGIS_PS1__',
+          '# AEGIS_LAZY_LAUNCHER_V1',
+          'try {',
+          '  $aegisUtf8 = [Text.UTF8Encoding]::new($false)',
+          '  [Console]::InputEncoding = $aegisUtf8',
+          '  [Console]::OutputEncoding = $aegisUtf8',
+          '  $OutputEncoding = $aegisUtf8',
+          '} catch {}',
+          '$aegisState = @{ done = 0; manual = 0 }',
+          '$aegisRc = 0',
+          'try {',
+          ...winLines,
+          '} catch {',
+          '  $aegisRc = 1',
+          '  $aegisErr = [string]$_.Exception.Message',
+          "  if ($aegisErr -eq 'SHA') {",
+          "    [Console]::Error.WriteLine('[FAIL] Контрольная сумма SHA-256 скрипта установки не совпала.')",
+          "  } elseif ($aegisErr -match '^\\d+$') {",
+          '    [Console]::Error.WriteLine("[FAIL] Установка не завершена (код $aegisErr).")',
+          '  } else {',
+          '    [Console]::Error.WriteLine("[FAIL] $aegisErr")',
+          '  }',
+          '}',
+          '$aegisExit = 1',
+          'if ($aegisRc -eq 0 -and $aegisState.done -eq 1 -and $aegisState.manual -eq 0) {',
+          '  $aegisWiped = $false',
+          '  $aegisSelf = $env:AEGIS_SELF',
+          '  if ($aegisSelf -and (Test-Path -LiteralPath $aegisSelf -PathType Leaf)) {',
+          '    try {',
+          '      $aegisFi = Get-Item -LiteralPath $aegisSelf -Force',
+          '      $aegisIsLink = (($aegisFi.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)',
+          '      if (-not $aegisIsLink) {',
+          '        $aegisTxt = [IO.File]::ReadAllText($aegisSelf, [Text.UTF8Encoding]::new($false))',
+          "        if ($aegisTxt.Contains('# AEGIS_LAZY_LAUNCHER_V1')) {",
+          '          [IO.File]::WriteAllBytes($aegisSelf, [byte[]]@())',
+          '          $aegisWiped = $true',
+          "          [Console]::Out.WriteLine('[INFO] Файл установщика с VPN-ключом очищен и будет удалён.')",
+          '        }',
+          '      }',
+          '    } catch {}',
+          '  }',
+          '  if ($aegisWiped) {',
+          '    $aegisExit = 0',
+          '  } else {',
+          "    [Console]::Error.WriteLine('[WARN] Не удалось очистить файл установщика — удалите его вручную (внутри ваш VPN-ключ).')",
+          '    $aegisExit = 22',
+          '  }',
+          '} elseif ($aegisRc -eq 0 -and $aegisState.manual -eq 1) {',
+          "  [Console]::Out.WriteLine('[INFO] Создайте политику xkeen в веб-интерфейсе роутера и запустите этот файл повторно.')",
+          "  [Console]::Out.WriteLine('[INFO] Файл установщика сохранён для повторного запуска. После завершения удалите его вручную (внутри ваш VPN-ключ).')",
+          '  $aegisExit = 20',
+          '} else {',
+          "  [Console]::Error.WriteLine('[INFO] Файл установщика сохранён для повторного запуска. Если он больше не нужен — удалите его вручную (внутри ваш VPN-ключ).')",
+          '  $aegisExit = 1',
+          '}',
+          'if (-not $env:AEGIS_NO_PAUSE) {',
+          "  try { [void](Read-Host 'Нажмите Enter, чтобы закрыть окно') } catch {}",
+          '}',
+          'exit $aegisExit',
+        ];
+        return {
+          filename: 'install-aegis-xkeen.cmd',
+          content: (cmdLines.join('\n') + '\n').replace(/\r?\n/g, '\r\n'),
+          mime: 'application/x-bat;charset=utf-8',
+        };
+      }
+
+      if (target !== 'mac' && target !== 'ssh') return null;
+      const isRouter = target === 'ssh';
+      const innerCmd = (isRouter ? routerSshCmd : macosLinuxCmd).replace(/\n$/, '');
+      const shLines = [
+        '#!/bin/sh',
+        '# AEGIS_LAZY_LAUNCHER_V1',
+        '# Aegis Routing · Lazy mode (' + (isRouter ? 'router SSH' : 'macOS / Linux') + ')',
+        'umask 077',
+        'unset HISTFILE 2>/dev/null || true',
+        'HISTSIZE=0',
+        'HISTFILESIZE=0',
+        'export HISTSIZE HISTFILESIZE',
+        'AEGIS_SELF=""',
+        'case "$0" in',
+        '  /*) AEGIS_SELF="$0" ;;',
+        '  */*) AEGIS_SELF="$(pwd)/$0" ;;',
+        '  *) [ -f "$0" ] && AEGIS_SELF="$(pwd)/$0" ;;',
+        'esac',
+        'AEGIS_DM_DIR=$(mktemp -d /tmp/aegis-dm.XXXXXX 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/adm.XXXXXX" 2>/dev/null || { _d="/tmp/.aegis-dm.$$"; mkdir -m 700 "$_d" 2>/dev/null && printf \'%s\' "$_d"; } || true)',
+        'AEGIS_DONE_MARK=""',
+        '[ -n "$AEGIS_DM_DIR" ] && AEGIS_DONE_MARK="$AEGIS_DM_DIR/ok"',
+        'aegis_dm_cleanup() {',
+        '  [ -n "$AEGIS_DM_DIR" ] && rm -rf "$AEGIS_DM_DIR" 2>/dev/null || true',
+        '}',
+        'trap aegis_dm_cleanup EXIT',
+        "trap 'aegis_dm_cleanup; exit 129' HUP",
+        "trap 'aegis_dm_cleanup; exit 130' INT",
+        "trap 'aegis_dm_cleanup; exit 143' TERM",
+        innerCmd,
+        'AEGIS_RC=$?',
+        'if [ "$AEGIS_RC" -eq 0 ] && [ -n "$AEGIS_DONE_MARK" ] && [ -f "$AEGIS_DONE_MARK" ]; then',
+        '  _aegis_removed=0',
+        '  if [ -n "$AEGIS_SELF" ] && [ -f "$AEGIS_SELF" ] && [ ! -L "$AEGIS_SELF" ]; then',
+        '    case "$(basename "$AEGIS_SELF" 2>/dev/null || true)" in',
+        '      install-aegis-xkeen*.sh)',
+        "        if [ -r \"$AEGIS_SELF\" ] && grep -q '^# AEGIS_LAZY_LAUNCHER_V1$' \"$AEGIS_SELF\" 2>/dev/null; then",
+        '          if ( : > "$AEGIS_SELF" ) 2>/dev/null && rm -f "$AEGIS_SELF" 2>/dev/null; then',
+        '            _aegis_removed=1',
+        '            echo "[INFO] Файл установщика с VPN-ключом очищен и удалён."',
+        '          fi',
+        '        fi',
+        '        ;;',
+        '    esac',
+        '  fi',
+        '  if [ "$_aegis_removed" -eq 0 ]; then',
+        '    echo "[WARN] Не удалось очистить/удалить файл установщика — удалите его вручную (внутри ваш VPN-ключ)." >&2',
+        '  fi',
+        '  exit 0',
+        'fi',
+        'if [ "$AEGIS_RC" -eq 0 ] || [ "$AEGIS_RC" -eq 20 ]; then',
+        '  echo "[INFO] Файл установщика сохранён для повторного запуска. После завершения удалите его вручную (внутри ваш VPN-ключ)."',
+        'else',
+        '  echo "[INFO] Файл установщика сохранён для повторного запуска. Если он больше не нужен — удалите его вручную (внутри ваш VPN-ключ)." >&2',
+        'fi',
+        'exit "$AEGIS_RC"',
+      ];
+      return {
+        filename: isRouter ? 'install-aegis-xkeen-router.sh' : 'install-aegis-xkeen.sh',
+        content: shLines.join('\n') + '\n',
+        mime: 'text/x-shellscript;charset=utf-8',
+      };
+    }
+
     return {
       ok: true,
       core,
@@ -3761,6 +3922,7 @@
       offlineMacCmd,
       offlineWinCmd,
       buildOfflineScript,
+      buildLazyLauncherFile,
     };
   }
 

@@ -772,6 +772,7 @@ button.ae-cfg__dl-main { justify-content: center; }
 .ae-cfg__lazy-acts > .ga-btn { min-width: 0; }
 .ae-cfg__lazy-acts > .ga-btn--primary { flex: 1 1 200px; }
 .ae-cfg__lazy-acts > .ga-btn--tertiary { flex: 0 1 auto; }
+.ae-cfg__lazy-acts > .ae-cfg__lazy-dl { flex: 1 1 170px; }
 .ae-cfg__lazy-acts > .ga-btn--ghost { flex: 0 1 auto; color: var(--text-2); }
 .ae-cfg__lazy-acts > .ga-btn--ghost:hover { color: var(--foreground); }
 [data-device="phone"] .ae-cfg__lazy-acts {

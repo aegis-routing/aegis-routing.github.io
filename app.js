@@ -2257,7 +2257,7 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
       el('span', { class: 'ae-cfg__opt-lbl' }, 'SSH-порт'),
       portInp));
 
-  const osSubopt = cfgSubopt('Куда вставите команду', 'xk-os', [
+  const osSubopt = cfgSubopt('Где запускаете', 'xk-os', [
     ['mac', 'Терминал Mac\u00a0/ Linux'],
     ['win', 'Windows (PowerShell)'],
     ['ssh', 'Уже в SSH роутера\u00a0/ телефон'],
@@ -2272,20 +2272,22 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
   });
 
   let activeCopyBtn = null;
+  let activeDlBtn = null;
   let activeClearClipBtn = null;
   let activeConsentHint = null;
   const syncConsentUi = () => {
     const okConsent = Boolean(cfgState.xkeenConsent);
     if (okConsent) consentChk.removeAttribute('aria-invalid');
-    if (activeCopyBtn) {
+    for (const btn of [activeCopyBtn, activeDlBtn]) {
+      if (!btn) continue;
       if (okConsent) {
-        activeCopyBtn.removeAttribute('aria-disabled');
-        activeCopyBtn.removeAttribute('title');
-        activeCopyBtn.removeAttribute('aria-describedby');
+        btn.removeAttribute('aria-disabled');
+        btn.removeAttribute('title');
+        btn.removeAttribute('aria-describedby');
       } else {
-        activeCopyBtn.setAttribute('aria-disabled', 'true');
-        activeCopyBtn.setAttribute('title', 'Отметьте согласие выше');
-        activeCopyBtn.setAttribute('aria-describedby', 'cfg-xk-consent-hint');
+        btn.setAttribute('aria-disabled', 'true');
+        btn.setAttribute('title', 'Отметьте согласие выше');
+        btn.setAttribute('aria-describedby', 'cfg-xk-consent-hint');
       }
     }
     if (activeClearClipBtn) {
@@ -2316,6 +2318,7 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
   function updateXkeenLazy(freshInline) {
     if (my !== gen) return;
     activeCopyBtn = null;
+    activeDlBtn = null;
     activeClearClipBtn = null;
     activeConsentHint = null;
 
@@ -2341,8 +2344,8 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
         el('div', { class: 'ae-cfg__lazy-empty' },
           icon('info', true),
           el('span', {}, isMihomo
-            ? '1. Вставьте ключ или подписку выше → 2. Отметьте согласие → 3. Скопируйте команду установки.'
-            : '1. Вставьте ключ выше → 2. Отметьте согласие → 3. Скопируйте команду установки.')),
+            ? '1. Вставьте ключ или подписку выше → 2. Отметьте согласие → 3. Скачайте файл или скопируйте команду.'
+            : '1. Вставьте ключ выше → 2. Отметьте согласие → 3. Скачайте файл или скопируйте команду.')),
         sshErrors.length ? al('warning', 'warn', 'Проверьте SSH:', sshErrors.join(' ')) : null,
       ];
       outBox.replaceChildren(...blocks.filter(Boolean));
@@ -2449,11 +2452,11 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
       let previewDetails = null;
       if (!isInline) {
         previewDetails = el('details', { class: 'ae-full' },
-          el('summary', {}, 'Посмотреть команду'),
+          el('summary', {}, 'Показать содержимое команды (вставить вручную)'),
           el('div', { class: 'gx-code' }, el('code', {}, selectedCmd)));
 
         const copyIc = icon('copy', false);
-        const copyTxt = el('span', {}, 'Скопировать автоустановку');
+        const copyTxt = el('span', {}, 'Скопировать команду');
         const copyLazyBtn = el('button', {
           type: 'button',
           id: 'cfg-xk-copy',
@@ -2473,7 +2476,7 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
             if (typeof consentChk.focus === 'function') consentChk.focus();
             copyTimer = setTimeout(() => {
               copyIc.className = iconCls('copy', false);
-              copyTxt.textContent = 'Скопировать автоустановку';
+              copyTxt.textContent = 'Скопировать команду';
             }, 2000);
             return;
           }
@@ -2487,7 +2490,7 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
             copyTxt.textContent = 'Не вышло — откройте команду ниже';
             copyTimer = setTimeout(() => {
               copyIc.className = iconCls('copy', false);
-              copyTxt.textContent = 'Скопировать автоустановку';
+              copyTxt.textContent = 'Скопировать команду';
             }, 2400);
             return;
           }
@@ -2507,9 +2510,59 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
             copyTimer = setTimeout(() => {
               copyLazyBtn.classList.remove('is-done');
               copyIc.className = iconCls('copy', false);
-              copyTxt.textContent = 'Скопировать автоустановку';
+              copyTxt.textContent = 'Скопировать команду';
             }, 2000);
           });
+        });
+
+        const dlLabel = cfgState.xkeenOs === 'win' ? 'Скачать файл (.cmd)' : 'Скачать файл (.sh)';
+        const dlIc = icon('download', false);
+        const dlTxt = el('span', {}, dlLabel);
+        const dlLazyBtn = el('button', {
+          type: 'button',
+          id: 'cfg-xk-dl-lazy',
+          class: 'ga-btn ga-btn--tertiary ae-cfg__lazy-dl',
+        }, dlIc, dlTxt);
+        let dlTimer = 0;
+        dlLazyBtn.addEventListener('click', () => {
+          if (!cfgState.xkeenConsent) {
+            clearTimeout(dlTimer);
+            consentChk.setAttribute('aria-invalid', 'true');
+            dlIc.className = iconCls('warn', false);
+            dlTxt.textContent = 'Отметьте согласие выше';
+            if (typeof consentRow.scrollIntoView === 'function') {
+              consentRow.scrollIntoView({ block: 'nearest' });
+            }
+            if (typeof consentChk.focus === 'function') consentChk.focus();
+            dlTimer = setTimeout(() => {
+              dlIc.className = iconCls('download', false);
+              dlTxt.textContent = dlLabel;
+            }, 2000);
+            return;
+          }
+          clearTimeout(dlTimer);
+          const launcher = typeof oneshot.buildLazyLauncherFile === 'function'
+            ? oneshot.buildLazyLauncherFile(cfgState.xkeenOs)
+            : null;
+          if (!launcher || !launcher.filename || !launcher.content) {
+            if (previewDetails) previewDetails.open = true;
+            dlIc.className = iconCls('warn', false);
+            dlTxt.textContent = 'Не вышло — откройте команду ниже';
+            dlTimer = setTimeout(() => {
+              dlIc.className = iconCls('download', false);
+              dlTxt.textContent = dlLabel;
+            }, 2400);
+            return;
+          }
+          downloadTextFile(launcher.filename, launcher.content, launcher.mime || 'text/plain;charset=utf-8');
+          dlLazyBtn.classList.add('is-done');
+          dlIc.className = iconCls('check', false);
+          dlTxt.textContent = 'Скачано: ' + launcher.filename;
+          dlTimer = setTimeout(() => {
+            dlLazyBtn.classList.remove('is-done');
+            dlIc.className = iconCls('download', false);
+            dlTxt.textContent = dlLabel;
+          }, 2200);
         });
 
         const clearIc = icon('xmark', false);
@@ -2549,14 +2602,15 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
         const consentHint = el('p', {
           id: 'cfg-xk-consent-hint',
           class: 'ae-cfg__lazy-note ae-cfg__lazy-note--warn',
-        }, 'Отметьте согласие выше, чтобы скопировать команду.');
+        }, 'Отметьте согласие выше, чтобы скачать файл или скопировать команду.');
         activeCopyBtn = copyLazyBtn;
+        activeDlBtn = dlLazyBtn;
         activeClearClipBtn = clearClipBtn;
         activeConsentHint = consentHint;
         syncConsentUi();
 
-        const actsRow = el('div', { class: 'ae-cfg__lazy-acts' }, copyLazyBtn, clearClipBtn);
-        const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Историю буфера ОС (Win+V, Maccy) очистите отдельно');
+        const actsRow = el('div', { class: 'ae-cfg__lazy-acts' }, copyLazyBtn, dlLazyBtn, clearClipBtn);
+        const clipNote = el('p', { class: 'ae-cfg__lazy-note' }, 'Файл с VPN-ключом сам очистится после успешной установки. Историю буфера ОС (Win+V, Maccy) очистите отдельно.');
         const prereqLead = cfgState.xkeenOs === 'ssh'
           ? 'До запуска (1 раз в роутере): '
           : 'Запускается на этом ПК: ';
@@ -2564,10 +2618,10 @@ function buildXkeenLazyPanel(cfg, core, head, lists, my) {
           ? 'включены OPKG, SSH (порт 222), модули Netfilter и IPv6.'
           : 'нужен диск ext4 (или встроенная память ≥ 90 МБ). Если OPKG на роутере ещё нет — скрипт сам зайдёт в веб-панель роутера и развернёт всё с нуля.';
         const step1Text = cfgState.xkeenOs === 'win'
-          ? '1. Вставьте команду в PowerShell: сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.'
+          ? '1. Запустите скачанный install-aegis-xkeen.cmd (двойной клик; если Windows покажет SmartScreen → «Подробнее → Выполнить») или вставьте команду в PowerShell: сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.'
           : (cfgState.xkeenOs === 'ssh'
-            ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду.'
-            : '1. Вставьте команду в Терминал на ПК (не входя заранее в SSH роутера): сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.');
+            ? '1. Войдите на роутер по SSH (root, порт 222) в Termius / терминале и вставьте команду — либо перенесите install-aegis-xkeen-router.sh на роутер и выполните sh install-aegis-xkeen-router.sh.'
+            : '1. Запустите скачанный файл в Терминале (sh ~/Downloads/install-aegis-xkeen.sh) или вставьте команду в Терминал на ПК (не входя заранее в SSH роутера): сначала скрипт проверит пароли роутера (admin) и SSH/OPKG (root, по умолчанию keenetic) до установки, затем настроит роутер без повторных запросов пароля.');
         const needRuCheck = st.act === 'direct' && lists.some((t) => t === 'yandex' || t === 'whitelist');
         const step2Text = cfgState.xkeenOs === 'ssh'
           ? '2. Скрипт проверит ключ, настроит XKeen и откатит изменения при сбое (таймер 180 сек).'
@@ -2713,7 +2767,7 @@ function buildConfiguratorPanel(kind, my) {
     const localSetupUrl = getLocalSetupUrl();
     const localPs1Url = getLocalPs1Url();
     const modeOpts = hasOneshot
-      ? [['lazy', 'В 1 клик'], ['full', 'Файлы'], ['rules', 'Без ключа']]
+      ? [['lazy', 'Lazy mode'], ['full', 'Файлы'], ['rules', 'Без ключа']]
       : [['full', 'Файлы'], ['rules', 'Без ключа']];
     const modeSeg = cfgSeg('Режим сборки XKeen', modeOpts, xkeenMode, (v) => {
       cfgState.xkeenMode = v;
@@ -2721,7 +2775,7 @@ function buildConfiguratorPanel(kind, my) {
       renderOut();
     });
     const head = el('div', { class: 'ae-cfg__head' },
-      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, xkeenMode === 'lazy' ? 'Автоустановка XKeen (Xray)' : 'Конфигуратор файлов XKeen (Xray)')),
+      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, xkeenMode === 'lazy' ? 'Lazy mode (режим ленивого) · XKeen (Xray)' : 'Конфигуратор файлов XKeen (Xray)')),
       modeSeg);
 
     if (xkeenMode === 'lazy') {
@@ -2956,7 +3010,7 @@ function buildConfiguratorPanel(kind, my) {
     });
     const modeSeg = (isXkeenFlavor && hasOneshot)
       ? cfgSeg('Режим сборки XKeen (mihomo)', [
-        ['lazy', 'В 1 клик'],
+        ['lazy', 'Lazy mode'],
         ['full', 'Файл config.yaml'],
       ], mihomoMode, (v) => {
         cfgState.xkeenMihomoMode = v;
@@ -2965,7 +3019,7 @@ function buildConfiguratorPanel(kind, my) {
       })
       : null;
     const head = el('div', { class: 'ae-cfg__head' },
-      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, (isXkeenFlavor && mihomoMode === 'lazy') ? 'Автоустановка XKeen (mihomo)' : 'Конфигуратор config.yaml (mihomo)')),
+      el('span', { class: 'ae-cfg__title' }, icon('key', true), el('span', {}, (isXkeenFlavor && mihomoMode === 'lazy') ? 'Lazy mode (режим ленивого) · XKeen (mihomo)' : 'Конфигуратор config.yaml (mihomo)')),
       flavorSeg,
       modeSeg);
 

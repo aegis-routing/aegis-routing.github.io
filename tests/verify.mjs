@@ -11200,7 +11200,7 @@ printf '%s|%s|%s|%s\\n' \
       const lazyBtn = env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]');
       assert.ok(lazyBtn, 'xkeen-mihomo (xkeen flavor) must render "lazy" mode button');
       assert.equal(lazyBtn.getAttribute('aria-pressed'), 'true', 'xkeen-mihomo default mode must be "lazy"');
-      assert.equal(lazyBtn.textContent.trim(), 'В 1 клик');
+      assert.equal(lazyBtn.textContent.trim(), 'Lazy mode');
       assert.equal(env.$('out').querySelector('ol.ae-steps'), null, 'xkeen-mihomo Lazy Mode empty state must NOT render ol.ae-steps');
       assert.ok(env.$('out').querySelector('.ae-cfg__lazy-pill')?.textContent.includes('1181/1182'));
       assert.equal(env.$('cfg-xk-consent').checked, false);
@@ -11944,7 +11944,7 @@ printf '%s|%s|%s|%s\\n' \
     // 4. N12 & cache-buster in index.html
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.ok(html.includes('(из списков рунета GitHub и Telegram исключены всегда)'), 'N12: index.html lead copy must scope GitHub/Telegram exclusion to Runet lists');
-    assert.ok(html.includes('aegis.css?v=20270102a') && html.includes('configurator.js?v=20270102a') && html.includes('app.js?v=20270102a'), 'index.html must bump cache-buster to ?v=20270102a');
+    assert.ok(html.includes('aegis.css?v=20270102b') && html.includes('configurator.js?v=20270102b') && html.includes('app.js?v=20270102b'), 'index.html must bump cache-buster to ?v=20270102b');
 
     // 5. DOM regression checks: S5, S6, N5, N6, N7, N8, N9, N10, Nit 2, Nit 3, #260 copy
     const stats6 = makeStatsFixture();
@@ -12140,6 +12140,450 @@ printf '%s|%s|%s|%s\\n' \
       assert.ok(xkSshTxt.includes('модули Netfilter и IPv6'), '#281 #9: Direct-SSH tab prereq must mention Netfilter and IPv6');
       const appSrcCheck = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
       assert.ok(appSrcCheck.includes("active.id === 'cfg-xk-host' || active.id === 'cfg-xk-port'"), '#281 #11: loadStats() focus restore must include cfg-xk-host and cfg-xk-port');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test('k) Lazy mode branding, consent-gated .cmd/.sh file launchers, POSIX live self-delete/preserve tests & Windows polyglot invariants', async () => {
+    const VLESS_KEY = 'vless://11111111-2222-4333-8444-555555555555@lazy-file.example.net:443?type=tcp&security=reality&flow=xtls-rprx-vision&pbk=LazyFilePbk0123456789ABCDEF&sid=beef&fp=chrome&sni=gateway.icloud.com#LazyFile';
+    const HY2_KEY = 'hy2://LazyHy2Pass99@lazy-hy2.example.net:8443/?sni=lazy-hy2.example.net&obfs=salamander&obfs-password=LazyObfs77#LazyHY2';
+    const pin = AegisCfg.getXkeenSetupPin();
+
+    // 1. CSS rule order: .ae-cfg__lazy-dl must come after .ga-btn--tertiary with flex: 1 1 170px
+    const cssText = fs.readFileSync(path.join(ROOT, 'aegis.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const idxTert = cssText.indexOf('.ae-cfg__lazy-acts > .ga-btn--tertiary');
+    const idxDl = cssText.indexOf('.ae-cfg__lazy-acts > .ae-cfg__lazy-dl');
+    assert.ok(idxTert > 0 && idxDl > idxTert, 'aegis.css must place .ae-cfg__lazy-acts > .ae-cfg__lazy-dl after .ga-btn--tertiary');
+    assert.match(cssText, /\.ae-cfg__lazy-acts\s*>\s*\.ae-cfg__lazy-dl\s*\{[^}]*flex\s*:\s*1\s+1\s+170px/i);
+
+    // 2. Unit checks across cores (xray / mihomo) and actions (direct / proxy / block)
+    const vlessNode = AegisCfg.extractInputs(VLESS_KEY).nodes[0];
+    const hy2Node = AegisCfg.extractInputs(HY2_KEY).nodes[0];
+
+    const badRes = AegisCfg.buildXkeenOneshot({ nodes: [vlessNode], lists: ['yandex'], routerHost: 'bad host;rm' });
+    assert.equal(badRes.ok, false);
+    assert.equal(typeof badRes.buildLazyLauncherFile, 'function');
+    assert.equal(badRes.buildLazyLauncherFile('mac'), null);
+    assert.equal(badRes.buildLazyLauncherFile('win'), null);
+    const emptyMhRes = AegisCfg.buildXkeenOneshot({ core: 'mihomo', nodes: [], subs: [], lists: ['yandex'] });
+    assert.equal(emptyMhRes.ok, false);
+    assert.equal(emptyMhRes.buildLazyLauncherFile('ssh'), null);
+
+    for (const core of ['xray', 'mihomo']) {
+      const node = core === 'mihomo' ? hy2Node : vlessNode;
+      for (const act of ['direct', 'proxy', 'block']) {
+        const res = AegisCfg.buildXkeenOneshot({
+          core,
+          nodes: [node],
+          lists: act === 'proxy' ? ['geoblock'] : ['yandex', 'vk'],
+          act,
+          dom: true,
+          ip: true,
+          dns: 'cf',
+          scope: 'device',
+          routerHost: '192.168.10.1',
+          routerPort: 222,
+        });
+        assert.equal(res.ok, true, `buildXkeenOneshot(${core}/${act}) must succeed`);
+        assert.equal(res.buildLazyLauncherFile('unknown'), null);
+
+        // windowsPsCmd itself remains untouched & < 3500 without bundle
+        const winLen = res.windowsPsCmd.replace(res.bundle.text.replace(/\n$/, ''), '').length;
+        assert.ok(winLen < 3500, `windowsPsCmd (${core}/${act}) must stay < 3500 (got ${winLen})`);
+        assert.ok(!res.windowsPsCmd.includes('$aegisState'), 'windowsPsCmd must not be mutated by launcher builder');
+
+        // Windows polyglot .cmd invariants
+        const winFile = res.buildLazyLauncherFile('win');
+        assert.ok(winFile && winFile.filename === 'install-aegis-xkeen.cmd');
+        assert.equal(winFile.mime, 'application/x-bat;charset=utf-8');
+        assert.notEqual(winFile.content.charCodeAt(0), 0xfeff, '.cmd must NOT have UTF-8 BOM');
+        assert.ok(winFile.content.includes('\r\n'), '.cmd must use CRLF line endings');
+        assert.equal(winFile.content.replace(/\r\n/g, '').includes('\n'), false, '.cmd must have zero bare LF');
+
+        const cmdLines = winFile.content.split('\r\n');
+        const markerIdx = cmdLines.indexOf('#__AEGIS_PS1__');
+        assert.ok(markerIdx >= 4 && markerIdx <= 6, `Expected #__AEGIS_PS1__ around line 5-6, got index ${markerIdx}`);
+        const batchHeader = cmdLines.slice(0, markerIdx).join('\n');
+        assert.match(batchHeader, /^[\x00-\x7f]*$/, '.cmd batch header before #__AEGIS_PS1__ must be pure 7-bit ASCII');
+        assert.ok(!batchHeader.includes('#__AEGIS_PS1__'), 'Batch header must not literally embed #__AEGIS_PS1__ (self-match bug)');
+        assert.ok(batchHeader.includes('set "AEGIS_SELF=%~f0"'), '.cmd must capture %~f0 into AEGIS_SELF');
+        assert.ok(
+          batchHeader.includes('(if errorlevel 0 if not errorlevel 1 (del /f /q "%~f0" >nul 2>&1 & exit /b 0)) & (if errorlevel 22 if not errorlevel 23 exit /b 0) & exit /b'),
+          '.cmd must use exact zero-only errorlevel gate (no negative-exit deletion, preserves RC=20/errors)',
+        );
+        assert.ok(!/if errorlevel 1 \(exit \/b 1\) else \(del/i.test(batchHeader), '.cmd must NOT use buggy if errorlevel 1 else del');
+        assert.ok(!/%ERRORLEVEL%/i.test(batchHeader) && !/EnableDelayedExpansion/i.test(batchHeader), '.cmd must avoid %ERRORLEVEL% and EnableDelayedExpansion');
+
+        const psPart = cmdLines.slice(markerIdx + 1).join('\n');
+        assert.ok(psPart.includes('# AEGIS_LAZY_LAUNCHER_V1'), '.cmd PS body must carry launcher marker');
+        assert.ok(psPart.includes('$aegisState.done=1') && psPart.includes('$aegisState.manual=1'), '.cmd PS body must track done/manual states');
+        assert.ok(psPart.includes('$aegisWiped = $true') && psPart.includes('$aegisExit = 22'), '.cmd PS body must gate exit 0 on successful wipe and return 22 when un-wiped');
+        assert.ok(psPart.includes('ReparsePoint') && psPart.includes('AEGIS_NO_PAUSE'), '.cmd PS body must guard symlinks and support AEGIS_NO_PAUSE');
+        assert.ok(/^'@$/m.test(psPart), '.cmd here-string terminator must sit at column 0');
+        assert.ok(psPart.includes(pin.sha256) && psPart.includes(pin.ps1Sha256), '.cmd must preserve pinned SHA-256 hashes');
+        assert.equal(AegisCfg.unpackXkeenBundle(psPart).ok, true, `.cmd (${core}/${act}) must embed valid bundle`);
+
+        // POSIX .sh launchers (mac & ssh)
+        for (const [osKey, expectedName] of [['mac', 'install-aegis-xkeen.sh'], ['ssh', 'install-aegis-xkeen-router.sh']]) {
+          const shFile = res.buildLazyLauncherFile(osKey);
+          assert.ok(shFile && shFile.filename === expectedName);
+          assert.equal(shFile.mime, 'text/x-shellscript;charset=utf-8');
+          assert.ok(shFile.content.startsWith('#!/bin/sh\n# AEGIS_LAZY_LAUNCHER_V1\n'));
+          assert.equal(shFile.content.includes('\r'), false, `${expectedName} must use LF line endings`);
+          assert.equal(shFile.content.includes('export AEGIS_DONE_MARK'), false, `${expectedName} must keep AEGIS_DONE_MARK unexported`);
+          assert.ok(shFile.content.includes('mkdir -m 700 "$_d"') && !shFile.content.includes('mkdir -p "$_d"'), `${expectedName} fallback must use atomic mkdir -m 700 without -p`);
+          assertPosixSyntaxOk(shFile.content, `${core}/${act}/${expectedName}`);
+          assert.equal(AegisCfg.unpackXkeenBundle(shFile.content).ok, true, `${expectedName} (${core}/${act}) must embed valid bundle`);
+        }
+      }
+    }
+
+    // 3. Live /bin/sh execution tests of install-aegis-xkeen.sh & install-aegis-xkeen-router.sh
+    // Proves: self-scrubs & deletes on full commit (RC=0 + AEGIS_DONE_MARK); preserves file on RC=20 (manual policy), RC=1 (failure), and non-matching filename / symlink!
+    const liveOneshot = AegisCfg.buildXkeenOneshot({
+      core: 'xray',
+      nodes: [vlessNode],
+      lists: ['yandex', 'vk'],
+      act: 'direct',
+      dom: true,
+      ip: true,
+      dns: 'cf',
+      scope: 'device',
+      routerHost: '192.168.10.1',
+      routerPort: 222,
+    });
+    const macLauncher = liveOneshot.buildLazyLauncherFile('mac');
+    const routerLauncher = liveOneshot.buildLazyLauncherFile('ssh');
+
+    function runLauncherScenario(launcherObj, scenario, opts = {}) {
+      const { fileOverrideName = null, viaSymlink = false, readOnly = false, forceOnRouter = false, failMktempAndFallback = false } = opts;
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-lazy-sh-'));
+      try {
+        const binDir = path.join(tmp, 'bin');
+        const dmParent = path.join(tmp, 'dm');
+        const runDir = path.join(tmp, 'run');
+        fs.mkdirSync(binDir);
+        fs.mkdirSync(dmParent);
+        fs.mkdirSync(runDir);
+
+        // Redirect mktemp -d /tmp/aegis-dm.* into dmParent so dmLeft cleanup assertion is genuinely exercised
+        const realMktemp = cp.spawnSync('which', ['mktemp'], { encoding: 'utf8' }).stdout.trim() || '/usr/bin/mktemp';
+        fs.writeFileSync(
+          path.join(binDir, 'mktemp'),
+          failMktempAndFallback
+            ? `#!/bin/sh
+case "$*" in
+  *aegis-dm*|*adm.*) exit 1 ;;
+esac
+exec "${realMktemp}" "$@"
+`
+            : `#!/bin/sh
+case "$*" in
+  *aegis-dm*) exec "${realMktemp}" -d "${dmParent}/adm.XXXXXX" ;;
+esac
+exec "${realMktemp}" "$@"
+`,
+          { mode: 0o755 },
+        );
+
+        if (failMktempAndFallback) {
+          const realMkdir = cp.spawnSync('which', ['mkdir'], { encoding: 'utf8' }).stdout.trim() || '/bin/mkdir';
+          fs.writeFileSync(
+            path.join(binDir, 'mkdir'),
+            `#!/bin/sh
+case "$*" in
+  */tmp/.aegis-dm.*) exit 1 ;;
+esac
+exec "${realMkdir}" "$@"
+`,
+            { mode: 0o755 },
+          );
+        }
+
+        // Mock curl: returns local setup script (matches pin.sha256!) + deterministic checks
+        fs.writeFileSync(
+          path.join(binDir, 'curl'),
+          `#!/bin/sh
+_out=""
+_url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) _out="$2"; shift ;;
+    -w|--max-time|--proto) shift ;;
+    http://*|https://*) _url="$1" ;;
+  esac
+  shift
+done
+case "$_url" in
+  *aegis-xkeen-setup.sh) cp "${setupScriptLocalPath}" "$_out"; exit 0 ;;
+  https://icanhazip.com) printf '198.51.100.10\\n'; exit 0 ;;
+  https://cloudflare.com/cdn-cgi/trace) printf 'fl=m\\nip=%s\\nwarp=off\\n' "${scenario === 'fail' ? '198.51.100.10' : '203.0.113.55'}"; exit 0 ;;
+  https://yandex.ru/internet) printf '{"ipv4":{"value":"198.51.100.10"}}\\n'; exit 0 ;;
+  https://ya.ru) exit 0 ;;
+esac
+exit 0
+`,
+          { mode: 0o755 },
+        );
+        fs.writeFileSync(path.join(binDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+        fs.writeFileSync(
+          path.join(binDir, 'sh'),
+          `#!/bin/sh
+case "\${1:-}" in
+  */s.sh|*/.aegis-s.*.sh)
+    case "\${2:-}" in
+      --pc-bootstrap-opkg) exit 0 ;;
+      --lazy)
+        case "${scenario}" in
+          commit) exit 0 ;;
+          manual20) echo "__AEGIS_POLICY_MANUAL__"; exit 20 ;;
+          fail) exit 1 ;;
+        esac
+        ;;
+    esac
+    ;;
+esac
+exec /bin/sh "$@"
+`,
+          { mode: 0o755 },
+        );
+
+        fs.writeFileSync(
+          path.join(binDir, 'ssh'),
+          `#!/bin/sh
+if [ "\${1:-}" = "-V" ]; then
+  echo "OpenSSH_9.0p1" >&2
+  exit 0
+fi
+if [ "\${1:-}" = "-O" ]; then
+  exit 0
+fi
+_cmd=""
+for _a in "$@"; do _cmd="$_a"; done
+case "$_cmd" in
+  *--stage1*)
+    case "${scenario}" in
+      commit|commitFail|fail)
+        printf '__AEGIS_WAN_IP__=198.51.100.10\\n__AEGIS_VPN_IP__=203.0.113.55\\n__AEGIS_STAGE1_OK__\\n'
+        exit 0
+        ;;
+      manual20)
+        printf '__AEGIS_POLICY_MANUAL__\\n'
+        exit 20
+        ;;
+    esac
+    ;;
+  *--commit*)
+    [ "${scenario}" = "commitFail" ] && exit 1
+    exit 0
+    ;;
+  *--abort*) exit 0 ;;
+esac
+exit 0
+`,
+          { mode: 0o755 },
+        );
+
+        // Mock opkg & sha256sum for routerLauncher path
+        fs.writeFileSync(path.join(binDir, 'opkg'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const realShasum = cp.spawnSync('which', ['shasum'], { encoding: 'utf8' }).stdout.trim() || '/usr/bin/shasum';
+        fs.writeFileSync(path.join(binDir, 'sha256sum'), `#!/bin/sh\nexec "${realShasum}" -a 256 "$@"\n`, { mode: 0o755 });
+
+        const targetPath = path.join(runDir, fileOverrideName || launcherObj.filename);
+        fs.writeFileSync(targetPath, launcherObj.content, { mode: readOnly ? 0o400 : 0o700 });
+        if (readOnly) fs.chmodSync(runDir, 0o500);
+        let runTarget = targetPath;
+        if (viaSymlink) {
+          runTarget = path.join(runDir, launcherObj.filename);
+          fs.symlinkSync(targetPath, runTarget);
+        }
+
+        const envVars = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TMPDIR: dmParent,
+        };
+        if (forceOnRouter) envVars.AEGIS_FORCE_ON_ROUTER = '1';
+
+        const r = cp.spawnSync('/bin/sh', [runTarget], {
+          cwd: runDir,
+          encoding: 'utf8',
+          env: envVars,
+          timeout: 15000,
+        });
+        if (readOnly) {
+          fs.chmodSync(runDir, 0o700);
+          if (fs.existsSync(targetPath)) fs.chmodSync(targetPath, 0o600);
+        }
+        return {
+          status: r.status,
+          stdout: r.stdout,
+          stderr: r.stderr,
+          targetExists: fs.existsSync(targetPath),
+          targetContent: fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '',
+          dmLeft: fs.readdirSync(dmParent).filter((n) => n.startsWith('adm.')),
+        };
+      } finally {
+        try { fs.chmodSync(path.join(tmp, 'run'), 0o700); } catch {}
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
+    // 3a. macLauncher: full commit -> exit 0 + self-deleted + dmLeft cleaned
+    const macCommit = runLauncherScenario(macLauncher, 'commit');
+    assert.equal(macCommit.status, 0, `macLauncher commit must exit 0 (stderr: ${macCommit.stderr})`);
+    assert.equal(macCommit.targetExists, false, 'macLauncher must scrub and self-delete on full commit');
+    assert.deepEqual(macCommit.dmLeft, [], 'macLauncher must clean AEGIS_DM_DIR on exit');
+    assert.ok(macCommit.stdout.includes('очищен и удалён'));
+
+    // 3b. macLauncher: RC=20 manual policy -> exit 0 + file PRESERVED intact
+    const macManual = runLauncherScenario(macLauncher, 'manual20');
+    assert.equal(macManual.status, 0, `macLauncher manual20 must exit 0 (stderr: ${macManual.stderr})`);
+    assert.equal(macManual.targetExists, true, 'macLauncher must preserve file when manual policy (RC=20) is required');
+    assert.equal(macManual.targetContent, macLauncher.content, 'Preserved macLauncher must remain unmodified');
+    assert.deepEqual(macManual.dmLeft, []);
+
+    // 3c. macLauncher: verification rollback fail & --commit fail -> non-zero + file PRESERVED intact
+    const macFail = runLauncherScenario(macLauncher, 'fail');
+    assert.notEqual(macFail.status, 0, 'macLauncher fail must exit non-zero');
+    assert.equal(macFail.targetExists, true, 'macLauncher must preserve file on failure/rollback');
+    assert.equal(macFail.targetContent, macLauncher.content);
+    assert.deepEqual(macFail.dmLeft, []);
+
+    const macCommitFail = runLauncherScenario(macLauncher, 'commitFail');
+    assert.notEqual(macCommitFail.status, 0, 'macLauncher --commit failure must exit non-zero');
+    assert.equal(macCommitFail.targetExists, true, 'macLauncher must preserve file when --commit fails');
+    assert.equal(macCommitFail.targetContent, macLauncher.content);
+
+    // 3d. macLauncher: renamed non-matching file, symlink, read-only dir & failed mktemp -> fail-closed (never silently deleted / never false-positive)
+    const macRenamed = runLauncherScenario(macLauncher, 'commit', { fileOverrideName: 'custom-keep.sh' });
+    assert.equal(macRenamed.status, 0);
+    assert.equal(macRenamed.targetExists, true, 'Launcher must not delete file with non-matching basename');
+    assert.ok(!macRenamed.stdout.includes('очищен и удалён') && macRenamed.stderr.includes('удалите его вручную'));
+
+    const macSymlink = runLauncherScenario(macLauncher, 'commit', { fileOverrideName: 'real-target.sh', viaSymlink: true });
+    assert.equal(macSymlink.status, 0);
+    assert.equal(macSymlink.targetExists, true, 'Launcher must never follow/delete symlink target');
+
+    const macReadOnly = runLauncherScenario(macLauncher, 'commit', { readOnly: true });
+    assert.equal(macReadOnly.status, 0);
+    assert.equal(macReadOnly.targetExists, true, 'Read-only file cannot be deleted');
+    assert.ok(!macReadOnly.stdout.includes('очищен и удалён'), 'Read-only failure must NOT claim file was scrubbed and deleted');
+    assert.ok(macReadOnly.stderr.includes('Не удалось очистить/удалить'), 'Read-only failure must warn user to delete manually');
+
+    const macNoDm = runLauncherScenario(macLauncher, 'commit', { failMktempAndFallback: true });
+    assert.equal(macNoDm.status, 0);
+    assert.equal(macNoDm.targetExists, true, 'When AEGIS_DM_DIR cannot be created, launcher must fail closed (never write /ok or delete)');
+
+    // 3e. macLauncher with AEGIS_FORCE_ON_ROUTER=1: commit deletes, manual20 exits 20 & preserves, fail exits 1 & preserves
+    const macOnRtrCommit = runLauncherScenario(macLauncher, 'commit', { forceOnRouter: true });
+    assert.equal(macOnRtrCommit.status, 0);
+    assert.equal(macOnRtrCommit.targetExists, false, 'AEGIS_FORCE_ON_ROUTER=1 commit must self-delete');
+    const macOnRtrManual = runLauncherScenario(macLauncher, 'manual20', { forceOnRouter: true });
+    assert.equal(macOnRtrManual.status, 20);
+    assert.equal(macOnRtrManual.targetExists, true, 'AEGIS_FORCE_ON_ROUTER=1 manual20 must preserve file');
+    const macOnRtrFail = runLauncherScenario(macLauncher, 'fail', { forceOnRouter: true });
+    assert.equal(macOnRtrFail.status, 1);
+    assert.equal(macOnRtrFail.targetExists, true, 'AEGIS_FORCE_ON_ROUTER=1 fail must preserve file');
+
+    // 3f. routerLauncher: commit -> self-delete; manual20 (exit 20) -> preserved; fail (exit 1) -> preserved
+    const rtrCommit = runLauncherScenario(routerLauncher, 'commit');
+    assert.equal(rtrCommit.status, 0, `routerLauncher commit must exit 0 (stderr: ${rtrCommit.stderr})`);
+    assert.equal(rtrCommit.targetExists, false, 'routerLauncher must self-delete on full commit');
+    assert.deepEqual(rtrCommit.dmLeft, []);
+
+    const rtrManual = runLauncherScenario(routerLauncher, 'manual20');
+    assert.equal(rtrManual.status, 20, `routerLauncher manual20 must exit 20 (stderr: ${rtrManual.stderr})`);
+    assert.equal(rtrManual.targetExists, true, 'routerLauncher must preserve file on RC=20');
+    assert.equal(rtrManual.targetContent, routerLauncher.content);
+    assert.deepEqual(rtrManual.dmLeft, []);
+
+    const rtrFail = runLauncherScenario(routerLauncher, 'fail');
+    assert.equal(rtrFail.status, 1, 'routerLauncher fail must exit 1');
+    assert.equal(rtrFail.targetExists, true, 'routerLauncher must preserve file on error');
+    assert.deepEqual(rtrFail.dmLeft, []);
+
+    // 4. DOM verification: Lazy mode naming, consent-gated #cfg-xk-dl-lazy, manual preview without ungated copy button
+    const env = createSandbox({ hash: '#fe' });
+    try {
+      await flush();
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]').textContent.trim(), 'Lazy mode');
+      assert.equal(env.$('out').querySelector('.ae-cfg__title').textContent.trim(), 'Lazy mode (режим ленивого) · XKeen (Xray)');
+      assert.equal(env.$('cfg-xk-dl-lazy'), null, 'Empty Lazy mode must keep #cfg-xk-dl-lazy unmounted');
+
+      // Paste VLESS key
+      env.$('cfg-keys').value = VLESS_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+
+      assert.equal(env.$('cfg-xk-copy').textContent.trim(), 'Скопировать команду');
+      const dlBtn = env.$('cfg-xk-dl-lazy');
+      assert.ok(dlBtn, '#cfg-xk-dl-lazy must render once valid key is pasted');
+      assert.equal(dlBtn.textContent.trim(), 'Скачать файл (.sh)');
+      assert.equal(dlBtn.getAttribute('aria-disabled'), 'true', '#cfg-xk-dl-lazy must be consent-gated before checkbox');
+
+      // Preview details summary & security invariant: zero ungated .ga-btn--copy inside previewDetails
+      const previewSummary = env.$('out').querySelectorAll('details.ae-full > summary').find((s) => s.textContent.includes('Показать содержимое команды'));
+      assert.ok(previewSummary, 'Lazy mode must render "Показать содержимое команды (вставить вручную)" details');
+      assert.equal(previewSummary.parentElement.querySelector('.ga-btn--copy'), null, 'Preview details must NOT inject ungated .ga-btn--copy');
+
+      // Click #cfg-xk-dl-lazy BEFORE consent -> blocked, scrolls consentRow, sets aria-invalid, zero downloads
+      let scrolled = false;
+      env.$('cfg-xk-consent').parentElement.scrollIntoView = () => { scrolled = true; };
+      const dlBefore = env.downloadClicks.length;
+      dlBtn.click();
+      await flush();
+      assert.equal(env.downloadClicks.length, dlBefore, 'Clicking #cfg-xk-dl-lazy without consent must NOT download');
+      assert.equal(scrolled, true, 'Gated #cfg-xk-dl-lazy click must scroll consentRow into view');
+      assert.equal(env.$('cfg-xk-consent').getAttribute('aria-invalid'), 'true');
+
+      // Check consent -> downloads install-aegis-xkeen.sh / .cmd / -router.sh per OS tab
+      env.$('cfg-xk-consent').checked = true;
+      env.$('cfg-xk-consent').dispatchEvent(new MockEvent('change', { bubbles: true }));
+      await flush();
+      assert.equal(env.$('cfg-xk-dl-lazy').getAttribute('aria-disabled'), null);
+
+      env.$('cfg-xk-dl-lazy').click();
+      await flush();
+      const macDl = await getLastDownloadedText(env);
+      assert.equal(macDl.filename, 'install-aegis-xkeen.sh');
+      assert.ok(macDl.text.startsWith('#!/bin/sh\n# AEGIS_LAZY_LAUNCHER_V1\n'));
+
+      env.$('out').querySelector('[data-xk-os="win"]').click();
+      await flush();
+      assert.equal(env.$('cfg-xk-dl-lazy').textContent.trim(), 'Скачать файл (.cmd)');
+      env.$('cfg-xk-dl-lazy').click();
+      await flush();
+      const winDl = await getLastDownloadedText(env);
+      assert.equal(winDl.filename, 'install-aegis-xkeen.cmd');
+      assert.ok(winDl.text.startsWith('@echo off\r\n'));
+
+      env.$('out').querySelector('[data-xk-os="ssh"]').click();
+      await flush();
+      assert.equal(env.$('cfg-xk-dl-lazy').textContent.trim(), 'Скачать файл (.sh)');
+      env.$('cfg-xk-dl-lazy').click();
+      await flush();
+      const sshDl = await getLastDownloadedText(env);
+      assert.equal(sshDl.filename, 'install-aegis-xkeen-router.sh');
+      assert.ok(sshDl.text.includes('--lazy --bundle'));
+
+      // Switch to xkeen-mihomo -> title & pill match Lazy mode branding & #cfg-xk-dl-lazy downloads mihomo launcher
+      selectApp(env, 'xkeen-mihomo', { plat: 'router', flavor: 'xkeen' });
+      await flush();
+      assert.equal(env.$('out').querySelector('.ae-cfg__mode [data-cfg-v="lazy"]').textContent.trim(), 'Lazy mode');
+      assert.equal(env.$('out').querySelector('.ae-cfg__title').textContent.trim(), 'Lazy mode (режим ленивого) · XKeen (mihomo)');
+      env.$('cfg-keys').value = HY2_KEY;
+      env.$('cfg-keys').dispatchEvent(new MockEvent('input', { bubbles: true }));
+      await flush();
+      env.$('out').querySelector('[data-xk-os="win"]').click();
+      await flush();
+      env.$('cfg-xk-dl-lazy').click();
+      await flush();
+      const mhWinDl = await getLastDownloadedText(env);
+      assert.equal(mhWinDl.filename, 'install-aegis-xkeen.cmd');
+      assert.equal(AegisCfg.unpackXkeenBundle(mhWinDl.text).payload.core, 'mihomo');
     } finally {
       env.cleanup();
     }
